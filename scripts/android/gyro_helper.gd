@@ -5,11 +5,13 @@ var enabled := false
 var _neutral := Vector2.ZERO
 var _smooth := Vector2.ZERO
 
+
 func set_enabled(on: bool) -> void:
 	enabled = on
 	_smooth = Vector2.ZERO
 	if on:
 		calibrate_neutral()
+
 
 func _angles() -> Vector2:
 	var g := Input.get_gravity()
@@ -21,9 +23,11 @@ func _angles() -> Vector2:
 	var pitch := atan2(g.z, -g.y)
 	return Vector2(roll, pitch)
 
+
 func calibrate_neutral() -> void:
 	_neutral = _angles()
 	_smooth = Vector2.ZERO
+
 
 # x = roll (kanan +), y = pitch (maju +)
 func get_tilt_pitch_roll(sensitivity: float = 1.6) -> Vector2:
