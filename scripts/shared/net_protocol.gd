@@ -263,13 +263,29 @@ static func get_local_ipv4_candidates() -> PackedStringArray:
 
 
 static func get_broadcast_addresses(ips: PackedStringArray) -> PackedStringArray:
-    var out: PackedStringArray = PackedStringArray()
+    var out: PackedStringArray = PackedStringArray(["255.255.255.255"])
     for ip: String in ips:
         var parts: PackedStringArray = ip.split(".")
-        if parts.size() != 4 or not ip.is_valid_ip_address() or ip.begins_with("127."):
+        if parts.size() != 4 or _ip_rank(ip) > 2:
             continue
         var broadcast: String = "%s.%s.%s.255" % [parts[0], parts[1], parts[2]]
         if not out.has(broadcast):
             out.append(broadcast)
-    out.append("255.255.255.255")
     return out
+
+
+## IP LAN privat, yang paling mungkin dipakai Wi-Fi di urutan pertama.
+## 192.168.56.x (VirtualBox) dan 172.x (WSL/Hyper-V) ditaruh di belakang.
+static func get_best_lan_ips() -> PackedStringArray:
+    var first: PackedStringArray = PackedStringArray()
+    var last: PackedStringArray = PackedStringArray()
+    for ip: String in get_local_ipv4_candidates():
+        var rank: int = _ip_rank(ip)
+        if rank > 2:
+            continue
+        if rank == 2 or ip.begins_with("192.168.56."):
+            last.append(ip)
+        else:
+            first.append(ip)
+    first.append_array(last)
+    return first

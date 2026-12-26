@@ -1,33 +1,34 @@
 class_name PCNetServer
 extends Node
+## Server UDP PC. Hanya SATU instance yang memegang socket (primary);
+## instance lain otomatis meneruskan panggilan ke primary agar port tidak bentrok.
 
 signal client_connected(dev_name: String, ip: String)
 signal client_disconnected(reason: String)
 signal pending_cancelled(dev_id: String)
+signal pairing_requested(dev_id: String, dev_name: String, ip: String, id_match: bool)
+signal status_changed(text: String)
 
-const PROTOCOL_PATH := "res://scripts/shared/net_protocol.gd"
 const TRUST_PATH := "user://trusted_devices.json"
-const DISCOVERY_PORT := 47777
-const CONTROL_PORT := 47778
-const TELEMETRY_PORT := 47779
 const BEACON_INTERVAL := 1.0
 const TIMEOUT_MS := 3000
 const PENDING_TTL_MS := 30000
 const DENY_COOLDOWN_MS := 10000
 const MAX_PENDING := 4
-const MAX_PACKET := 2048
 const MAX_PER_FRAME := 64
 const TEL_INTERVAL_MS := 50
-# true = re-connect otomatis WAJIB membawa token lama (lebih aman).
-# false = cukup pair_id, padahal pair_id terlihat di beacon LAN.
-const STRICT_RECONNECT := false
+
+static var primary: PCNetServer = null
+## Langsung terima jika Pairing ID cocok.
+static var auto_accept := true
 
 var discovery_udp: PacketPeerUDP
 var control_udp: PacketPeerUDP
 var telemetry_udp: PacketPeerUDP
 
-var _proto: Dictionary = {}
+var _delegate: PCNetServer = null
 var _running := false
+var _status := "Server belum jalan"
 var _trusted: Dictionary = {}
 var _pending: Dictionary = {}
 var _denied: Dictionary = {}
@@ -41,14 +42,12 @@ var _rx_count := 0
 var _rx_hz := 0.0
 var _rx_window := 0.0
 var _ping_ms := -1
+var _seen: Dictionary = {}
 
 
 func _ready() -> void:
     process_mode = Node.PROCESS_MODE_ALWAYS
-    if ResourceLoader.exists(PROTOCOL_PATH):
-        var script: Script = load(PROTOCOL_PATH)
-        if script != null:
-            _proto = script.get_script_constant_map()
+    add_to_group("pc_net_server")
     _load_trusted()
 
 
@@ -57,23 +56,35 @@ func _exit_tree() -> void:
 
 
 func start_server() -> bool:
+    if is_instance_valid(primary) and primary != self and primary._running:
+        _attach(primary)
+        return true
     stop_server()
     discovery_udp = PacketPeerUDP.new()
     control_udp = PacketPeerUDP.new()
     telemetry_udp = PacketPeerUDP.new()
-    var err_c := control_udp.bind(_port("CONTROL_PORT", CONTROL_PORT), "0.0.0.0")
-    var err_d := discovery_udp.bind(_port("DISCOVERY_PORT", DISCOVERY_PORT), "0.0.0.0")
-    if err_c != OK or err_d != OK:
-        push_error("PCNetServer: gagal bind UDP (control=%d, discovery=%d)" % [err_c, err_d])
-        stop_server()
-        return false
+    var err_d := discovery_udp.bind(NetProtocol.DISCOVERY_PORT, "0.0.0.0")
+    var err_c := control_udp.bind(NetProtocol.CONTROL_PORT, "0.0.0.0")
     discovery_udp.set_broadcast_enabled(true)
-    _running = true
-    regenerate_pair_id()
+    _running = err_d == OK or err_c == OK
+    _set_status("Port %d: %s | Port %d: %s" % [
+        NetProtocol.DISCOVERY_PORT, _bind_text(err_d),
+        NetProtocol.CONTROL_PORT, _bind_text(err_c)])
+    if not _running:
+        push_error("PCNetServer: " + _status)
+        return false
+    primary = self
+    # Jangan ganti kode yang sudah tampil di layar.
+    if str(GameState.session_pair_code).length() != NetProtocol.PAIR_ID_LEN:
+        regenerate_pair_id()
+    _beacon_timer = 0.0
     return true
 
 
 func stop_server() -> void:
+    if _delegate != null:
+        _detach()
+        return
     if _running and not _client.is_empty():
         _send(control_udp, _client.ip, _client.port, "UNPAIR", {})
     _end_session("server_stop")
@@ -84,38 +95,50 @@ func stop_server() -> void:
         if udp != null:
             udp.close()
     _running = false
+    if primary == self:
+        primary = null
+
+
+func is_running() -> bool:
+    if _delegate != null:
+        return is_instance_valid(_delegate) and _delegate.is_running()
+    return _running
 
 
 func regenerate_pair_id() -> String:
-    var bytes := Crypto.new().generate_random_bytes(4)
-    var code := "%06d" % (bytes.decode_u32(0) % 1000000)
+    var code := NetProtocol.generate_pair_id()
     GameState.session_pair_code = code
     _beacon_timer = 0.0
     return code
 
 
 func approve_pending_device(dev_id: String, remember: bool = true) -> void:
+    if _delegate != null:
+        _delegate.approve_pending_device(dev_id, remember)
+        return
     if not _pending.has(dev_id):
         return
     var req: Dictionary = _pending[dev_id]
     _pending.erase(dev_id)
-    var token := Crypto.new().generate_random_bytes(16).hex_encode()
-    if remember:
-        _trusted[dev_id] = {"name": req.name, "token": token}
-        _save_trusted()
-    _accept(dev_id, req.name, req.ip, req.port, req.tel_port, token)
+    _accept(dev_id, req.name, req.ip, req.port, req.tel_port, NetProtocol.generate_token(), remember)
 
 
 func deny_pending_device(dev_id: String) -> void:
+    if _delegate != null:
+        _delegate.deny_pending_device(dev_id)
+        return
     if not _pending.has(dev_id):
         return
     var req: Dictionary = _pending[dev_id]
     _pending.erase(dev_id)
     _denied[dev_id] = Time.get_ticks_msec() + DENY_COOLDOWN_MS
-    _send(control_udp, req.ip, req.port, "PAIR_DENY", {"reason": "denied"})
+    _reply(control_udp, req.ip, req.port, req.tel_port, "PAIR_DENY", {"reason": "denied"})
 
 
 func disconnect_client() -> void:
+    if _delegate != null:
+        _delegate.disconnect_client()
+        return
     if _client.is_empty():
         return
     _send(control_udp, _client.ip, _client.port, "UNPAIR", {})
@@ -123,6 +146,9 @@ func disconnect_client() -> void:
 
 
 func send_telemetry(telem: Dictionary) -> void:
+    if _delegate != null:
+        _delegate.send_telemetry(telem)
+        return
     if not _running or not _linked:
         return
     var now := Time.get_ticks_msec()
@@ -130,18 +156,59 @@ func send_telemetry(telem: Dictionary) -> void:
         return
     _last_tel_ms = now
     _send(telemetry_udp, _client.ip, _client.tel_port, "TEL", telem)
+    if _client.tel_port != NetProtocol.TELEMETRY_PORT:
+        _send(telemetry_udp, _client.ip, NetProtocol.TELEMETRY_PORT, "TEL", telem)
 
 
 func get_status() -> Dictionary:
+    if _delegate != null:
+        return _delegate.get_status()
     return {
         "connected": _linked,
         "dev_name": str(_client.get("name", "")),
         "dev_ip": str(_client.get("ip", "")),
         "pair_id": str(GameState.session_pair_code),
-        "local_ips": _local_ips(),
+        "local_ips": Array(NetProtocol.get_best_lan_ips()),
         "ping_ms": _ping_ms,
         "rx_hz": _rx_hz,
+        "server": _status,
     }
+
+
+func _attach(target: PCNetServer) -> void:
+    _detach()
+    _delegate = target
+    for sig: String in ["client_connected", "client_disconnected", "pending_cancelled", "pairing_requested", "status_changed"]:
+        target.connect(sig, Callable(self, "_relay_" + sig))
+
+
+func _detach() -> void:
+    if is_instance_valid(_delegate):
+        for sig: String in ["client_connected", "client_disconnected", "pending_cancelled", "pairing_requested", "status_changed"]:
+            var relay := Callable(self, "_relay_" + sig)
+            if _delegate.is_connected(sig, relay):
+                _delegate.disconnect(sig, relay)
+    _delegate = null
+
+
+func _relay_client_connected(n: String, ip: String) -> void:
+    client_connected.emit(n, ip)
+
+
+func _relay_client_disconnected(r: String) -> void:
+    client_disconnected.emit(r)
+
+
+func _relay_pending_cancelled(d: String) -> void:
+    pending_cancelled.emit(d)
+
+
+func _relay_pairing_requested(d: String, n: String, ip: String, m: bool) -> void:
+    pairing_requested.emit(d, n, ip, m)
+
+
+func _relay_status_changed(t: String) -> void:
+    status_changed.emit(t)
 
 
 func _process(delta: float) -> void:
@@ -163,19 +230,21 @@ func _process(delta: float) -> void:
 
 func _poll(udp: PacketPeerUDP) -> void:
     var handled := 0
-    while udp != null and udp.is_bound() and udp.get_available_packet_count() > 0 and handled < MAX_PER_FRAME:
+    while udp.is_bound() and udp.get_available_packet_count() > 0 and handled < MAX_PER_FRAME:
         handled += 1
         var bytes := udp.get_packet()
         var ip := udp.get_packet_ip()
         var port := udp.get_packet_port()
-        if bytes.size() > MAX_PACKET:
-            continue
         var msg := _decode(bytes)
         if msg.is_empty():
             continue
-        match _type_of(msg):
+        var type := str(msg.get("t", ""))
+        if type in ["DISCOVER", "PAIR_REQ"] and not _seen.has(type + ip):
+            _seen[type + ip] = true
+            _set_status("%s masuk dari %s:%d" % [type, ip, port])
+        match type:
             "DISCOVER":
-                _send(udp, ip, port, "BEACON", _beacon_data())
+                _reply(udp, ip, port, NetProtocol.DISCOVERY_PORT, "BEACON", _beacon_data())
             "PAIR_REQ":
                 _on_pair_req(msg, ip, port)
             "CTRL":
@@ -190,69 +259,88 @@ func _poll(udp: PacketPeerUDP) -> void:
 func _on_pair_req(msg: Dictionary, ip: String, port: int) -> void:
     var dev_id := str(msg.get("dev_id", "")).strip_edges().left(64)
     if dev_id.is_empty():
-        return
+        dev_id = "ip-" + ip
     var dev_name := str(msg.get("dev_name", "Android")).strip_edges().left(40)
-    var tel_port := int(_num(msg.get("tel_port"), TELEMETRY_PORT))
+    var tel_port := int(_num(msg.get("tel_port"), NetProtocol.TELEMETRY_PORT))
     if tel_port < 1024 or tel_port > 65535:
-        tel_port = _port("TELEMETRY_PORT", TELEMETRY_PORT)
-    var code_ok := _norm(msg.get("pair_id", "")) == str(GameState.session_pair_code)
-    var token := str(msg.get("token", ""))
+        tel_port = NetProtocol.TELEMETRY_PORT
+    var raw_code: Variant = msg.get("pair_id", "")
+    var code := "%06d" % int(raw_code) if raw_code is float else str(raw_code).strip_edges()
+    var code_ok := code == str(GameState.session_pair_code)
+    var token := _token_of(msg)
 
-    if not _client.is_empty() and _client.dev_id != dev_id and _linked:
-        _send(control_udp, ip, port, "PAIR_DENY", {"reason": "busy"})
+    if _linked and not _client.is_empty() and _client.dev_id != dev_id:
+        _reply(control_udp, ip, port, tel_port, "PAIR_DENY", {"reason": "busy"})
         return
 
-    # Sesi yang sama mengulang permintaan (misal PAIR_OK hilang).
+    # Permintaan ulang dari sesi yang sama (PAIR_OK hilang).
     if not _client.is_empty() and _client.dev_id == dev_id:
         if token == _client.token or (code_ok and ip == _client.ip):
-            _accept(dev_id, dev_name, ip, port, tel_port, _client.token)
+            _accept(dev_id, dev_name, ip, port, tel_port, _client.token, false)
             return
 
-    if _trusted.has(dev_id):
-        var saved := str(_trusted[dev_id].get("token", ""))
-        var token_ok := not saved.is_empty() and token == saved
-        if token_ok or (code_ok and not STRICT_RECONNECT):
-            _accept(dev_id, dev_name, ip, port, tel_port, saved)
-            return
-
-    if not code_ok:
-        _send(control_udp, ip, port, "PAIR_DENY", {"reason": "bad_id"})
+    var saved := str(_trusted.get(dev_id, {}).get("token", ""))
+    if not saved.is_empty() and (token == saved or code_ok):
+        _accept(dev_id, dev_name, ip, port, tel_port, saved, false)
         return
+
     if Time.get_ticks_msec() < int(_denied.get(dev_id, 0)):
-        _send(control_udp, ip, port, "PAIR_DENY", {"reason": "denied"})
+        _reply(control_udp, ip, port, tel_port, "PAIR_DENY", {"reason": "denied"})
         return
 
     var is_new := not _pending.has(dev_id)
+    if code_ok and auto_accept:
+        pairing_requested.emit(dev_id, dev_name, ip, true)
+        _accept(dev_id, dev_name, ip, port, tel_port, NetProtocol.generate_token(), true)
+        return
+
     if is_new and _pending.size() >= MAX_PENDING:
         return
     _pending[dev_id] = {
         "name": dev_name, "ip": ip, "port": port, "tel_port": tel_port,
-        "expires": Time.get_ticks_msec() + PENDING_TTL_MS,
+        "match": code_ok, "expires": Time.get_ticks_msec() + PENDING_TTL_MS,
     }
-    _send(control_udp, ip, port, "PAIR_WAIT", {})
+    _reply(control_udp, ip, port, tel_port, "PAIR_WAIT", {"msg": "Menunggu persetujuan di PC"})
     if is_new:
+        pairing_requested.emit(dev_id, dev_name, ip, code_ok)
         EventBus.pairing_request_received.emit(dev_id, dev_name, ip, tel_port)
 
 
-func _accept(dev_id: String, dev_name: String, ip: String, port: int, tel_port: int, token: String) -> void:
+## Untuk UI yang muncul setelah permintaan masuk.
+func get_pending() -> Dictionary:
+    if _delegate != null:
+        return _delegate.get_pending()
+    return _pending.duplicate(true)
+
+
+func _accept(dev_id: String, dev_name: String, ip: String, port: int, tel_port: int, token: String, remember: bool) -> void:
+    if remember:
+        _trusted[dev_id] = {"name": dev_name, "token": token}
+        _save_trusted()
     _client = {"dev_id": dev_id, "name": dev_name, "ip": ip, "port": port, "tel_port": tel_port, "token": token}
     _last_seq = -1
     _last_rx_ms = Time.get_ticks_msec()
     if _pending.erase(dev_id):
         pending_cancelled.emit(dev_id)
-    _send(control_udp, ip, port, "PAIR_OK", {"token": token, "tel_port": tel_port})
+    _reply(control_udp, ip, port, tel_port, "PAIR_OK", {"token": token, "tk": token, "tel_port": tel_port})
     _set_linked()
 
 
+## Terima dua format token: "tk" (NetProtocol) dan "token" (lama).
+func _token_of(msg: Dictionary) -> String:
+    return str(msg.get("tk", msg.get("token", "")))
+
+
 func _is_session(msg: Dictionary, ip: String) -> bool:
-    return not _client.is_empty() and ip == _client.ip and str(msg.get("token", "")) == _client.token
+    return not _client.is_empty() and ip == _client.ip and _token_of(msg) == _client.token
 
 
 func _on_ctrl(msg: Dictionary, ip: String) -> void:
     if not _is_session(msg, ip):
         return
     var seq := int(_num(msg.get("seq"), -1))
-    if seq <= _last_seq:
+    # Loncatan mundur besar = aplikasi HP restart, bukan paket telat.
+    if seq <= _last_seq and _last_seq - seq < 100:
         return
     _last_seq = seq
     _last_rx_ms = Time.get_ticks_msec()
@@ -260,39 +348,41 @@ func _on_ctrl(msg: Dictionary, ip: String) -> void:
     if msg.has("ping_ms"):
         _ping_ms = int(_num(msg.get("ping_ms"), -1))
     _set_linked()
+    var short := msg.has("th")
     EventBus.controller_input_updated.emit({
         "source": "android",
         "signal_lost": false,
-        "throttle": clampf(_num(msg.get("throttle"), 0.0), -1.0, 1.0),
-        "yaw": clampf(_num(msg.get("yaw"), 0.0), -1.0, 1.0),
-        "pitch": clampf(_num(msg.get("pitch"), 0.0), -1.0, 1.0),
-        "roll": clampf(_num(msg.get("roll"), 0.0), -1.0, 1.0),
+        "throttle": clampf(_num(msg.get("th" if short else "throttle"), 0.0), 0.0 if short else -1.0, 1.0),
+        "yaw": clampf(_num(msg.get("yw" if short else "yaw"), 0.0), -1.0, 1.0),
+        "pitch": clampf(_num(msg.get("pt" if short else "pitch"), 0.0), -1.0, 1.0),
+        "roll": clampf(_num(msg.get("rl" if short else "roll"), 0.0), -1.0, 1.0),
         "arm": _num(msg.get("arm"), 0.0) != 0.0,
-        "mode": msg.get("mode", 0),
-        "trigger_payload": _num(msg.get("trigger_payload"), 0.0) != 0.0,
+        "mode": msg.get("md", msg.get("mode", 0)),
+        "trigger_payload": _num(msg.get("trg", msg.get("trigger_payload")), 0.0) != 0.0,
         "rth": _num(msg.get("rth"), 0.0) != 0.0,
-        "cam_next": _num(msg.get("cam_next"), 0.0) != 0.0,
-        "respawn": _num(msg.get("respawn"), 0.0) != 0.0,
+        "cam_next": _num(msg.get("cam", msg.get("cam_next")), 0.0) != 0.0,
+        "respawn": _num(msg.get("rsp", msg.get("respawn")), 0.0) != 0.0,
     })
 
 
 func _on_ping(msg: Dictionary, ip: String, port: int) -> void:
     if _client.is_empty() or ip != _client.ip:
         return
-    var token := str(msg.get("token", ""))
+    var token := _token_of(msg)
     if not token.is_empty() and token != _client.token:
         return
     _last_rx_ms = Time.get_ticks_msec()
     if msg.has("ping_ms"):
         _ping_ms = int(_num(msg.get("ping_ms"), -1))
     _set_linked()
-    _send(control_udp, ip, port, "PONG", {"ts": msg.get("ts", 0), "seq": msg.get("seq", 0)})
+    _reply(control_udp, ip, port, _client.tel_port, "PONG", {"ts": msg.get("ts", 0), "seq": msg.get("seq", 0)})
 
 
 func _set_linked() -> void:
     if _linked:
         return
     _linked = true
+    _set_status("Terhubung: %s (%s)" % [_client.name, _client.ip])
     client_connected.emit(_client.name, _client.ip)
 
 
@@ -302,6 +392,7 @@ func _drop_link(reason: String) -> void:
     _linked = false
     _rx_hz = 0.0
     _ping_ms = -1
+    _set_status("Terputus (%s)" % reason)
     EventBus.controller_input_updated.emit({
         "source": "keyboard", "signal_lost": true,
         "throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
@@ -317,7 +408,6 @@ func _end_session(reason: String) -> void:
 
 func _check_timeouts() -> void:
     var now := Time.get_ticks_msec()
-    # Token tetap disimpan agar HP bisa lanjut setelah sinyal kembali.
     if _linked and now - _last_rx_ms > TIMEOUT_MS:
         _drop_link("timeout")
     for dev_id in _pending.keys():
@@ -329,60 +419,53 @@ func _check_timeouts() -> void:
 func _beacon_data() -> Dictionary:
     var pc_name := OS.get_environment("COMPUTERNAME")
     if pc_name.is_empty():
-        pc_name = OS.get_environment("HOSTNAME")
-    if pc_name.is_empty():
         pc_name = "PC-" + OS.get_name()
-    var ips := _local_ips()
+    var ips := Array(NetProtocol.get_best_lan_ips())
     return {
         "pair_id": str(GameState.session_pair_code),
         "name": pc_name,
+        "host": pc_name,
         "ip": ips[0] if not ips.is_empty() else "",
         "ips": ips,
-        "control_port": _port("CONTROL_PORT", CONTROL_PORT),
-        "telemetry_port": _port("TELEMETRY_PORT", TELEMETRY_PORT),
+        "control_port": NetProtocol.CONTROL_PORT,
+        "telemetry_port": NetProtocol.TELEMETRY_PORT,
     }
 
 
 func _broadcast_beacon() -> void:
-    var targets: Array[String] = ["255.255.255.255"]
-    for ip in _local_ips():
-        var subnet: String = ip.get_slice(".", 0) + "." + ip.get_slice(".", 1) + "." + ip.get_slice(".", 2) + ".255"
-        if not targets.has(subnet):
-            targets.append(subnet)
     var data := _beacon_data()
-    for target in targets:
-        _send(discovery_udp, target, _port("DISCOVERY_PORT", DISCOVERY_PORT), "BEACON", data)
+    for target in NetProtocol.get_broadcast_addresses(NetProtocol.get_best_lan_ips()):
+        _send(discovery_udp, target, NetProtocol.DISCOVERY_PORT, "BEACON", data)
 
 
-func _local_ips() -> Array[String]:
-    var result: Array[String] = []
-    for ip in IP.get_local_addresses():
-        if ip.contains(":") or ip.begins_with("127.") or ip.begins_with("169.254."):
-            continue
-        result.append(ip)
-    return result
+## Balas ke port asal, plus port dengar HP sebagai cadangan.
+func _reply(udp: PacketPeerUDP, ip: String, port: int, fallback_port: int, type: String, data: Dictionary) -> void:
+    _send(udp, ip, port, type, data)
+    if fallback_port != port:
+        _send(udp, ip, fallback_port, type, data)
 
 
-func _port(key: String, fallback: int) -> int:
-    return int(_proto.get(key, fallback))
+func _send(udp: PacketPeerUDP, ip: String, port: int, type: String, data: Dictionary) -> void:
+    if udp == null or ip.is_empty():
+        return
+    var msg := data.duplicate()
+    msg["t"] = type
+    if udp.set_dest_address(ip, port) == OK:
+        # encode_packet menambahkan "m" (MAGIC) dan "v".
+        udp.put_packet(NetProtocol.encode_packet(msg))
 
 
-func _wire_type(type_name: String) -> Variant:
-    return _proto.get("PKT_" + type_name, type_name)
-
-
-func _type_of(msg: Dictionary) -> String:
-    var raw := _norm(msg.get("t", ""))
-    for type_name in ["DISCOVER", "PAIR_REQ", "CTRL", "PING", "UNPAIR"]:
-        if raw == _norm(_wire_type(type_name)):
-            return type_name
-    return ""
-
-
-func _norm(value: Variant) -> String:
-    if value is float and value == floorf(value):
-        return str(int(value))
-    return str(value)
+func _decode(bytes: PackedByteArray) -> Dictionary:
+    if bytes.size() > NetProtocol.MAX_PACKET_BYTES:
+        return {}
+    var json := JSON.new()
+    if json.parse(bytes.get_string_from_utf8()) != OK or not (json.data is Dictionary):
+        return {}
+    var msg: Dictionary = json.data
+    # Tolak magic asing; paket tanpa "m" (klien lama) masih diterima.
+    if msg.has("m") and str(msg["m"]) != NetProtocol.MAGIC:
+        return {}
+    return msg
 
 
 func _num(value: Variant, fallback: float) -> float:
@@ -391,24 +474,16 @@ func _num(value: Variant, fallback: float) -> float:
     return fallback
 
 
-func _encode(type_name: String, data: Dictionary) -> PackedByteArray:
-    var msg := data.duplicate()
-    msg["t"] = _wire_type(type_name)
-    return JSON.stringify(msg).to_utf8_buffer()
+func _bind_text(err: int) -> String:
+    if err == OK:
+        return "OK"
+    return "GAGAL/BUSY (%s)" % error_string(err)
 
 
-func _decode(bytes: PackedByteArray) -> Dictionary:
-    var json := JSON.new()
-    if json.parse(bytes.get_string_from_utf8()) != OK or not (json.data is Dictionary):
-        return {}
-    return json.data
-
-
-func _send(udp: PacketPeerUDP, ip: String, port: int, type_name: String, data: Dictionary) -> void:
-    if udp == null or ip.is_empty():
-        return
-    if udp.set_dest_address(ip, port) == OK:
-        udp.put_packet(_encode(type_name, data))
+func _set_status(text: String) -> void:
+    _status = text
+    print("[PCNetServer] ", text)
+    status_changed.emit(text)
 
 
 func _load_trusted() -> void:
