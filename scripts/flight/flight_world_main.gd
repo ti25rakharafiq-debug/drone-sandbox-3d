@@ -62,6 +62,9 @@ var _payload_cooldown := 0.0
 var _warned_control := false
 
 
+const ZONE_IDS := {"kota": "city", "hutan": "forest", "militer": "military", "danau": "lake"}
+
+
 func _ready() -> void:
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
     _config = _load_config()
@@ -81,6 +84,10 @@ func _ready() -> void:
     _hud.action_requested.connect(_on_action)
 
     _setup_network()
+    var found: Variant = ZONE_IDS.find_key(GameState.selected_spawn_zone)
+    var key: String = found if found != null else "kota"
+    _zone_index = zones.keys().find(key)
+    _home = zones[key]
     _spawn_drone(_home)
     _setup_camera_spec()
     _connect_events()
@@ -216,8 +223,8 @@ func _build_world() -> void:
     _impact = _add_system("impact", [_world])
 
     for zone_name in zones.keys():
-        var pos: Variant = _call_any(_world, ["get_zone_position", "get_zone_center"], [zone_name])
-        if pos is Vector3 and (pos != Vector3.ZERO or zone_name == "kota"):
+        var pos: Variant = _call_any(_world, ["get_spawn_point"], [ZONE_IDS[zone_name]])
+        if pos is Vector3:
             zones[zone_name] = pos
 
     if _world == null:
@@ -393,34 +400,22 @@ func _on_net_input(data: Variant = null) -> void:
 
 
 func _is_connected() -> bool:
-    var state: Variant = _call_any(_server, ["is_client_connected", "has_client", "is_device_connected"])
-    if state == null:
-        state = _prop(_server, ["client_connected"])
-    if state == null:
-        return Time.get_ticks_msec() - _net_time < 1000 and _net_time > 0
-    return _truthy(state)
+    return _server != null and bool(_server.call("get_status").get("connected", false))
 
 
 func _gather_input(delta: float, connected: bool) -> Dictionary:
     var keys: Dictionary = _keyboard.poll_input(delta)
-    var pulled: Variant = _call_any(_server, ["get_latest_input", "get_control_input", "get_last_input"])
-    if pulled is Dictionary and not pulled.is_empty():
-        _net_input = pulled
-        _net_time = Time.get_ticks_msec()
-    # Input basi (> 500 ms) tidak dipakai.
-    if not connected or _net_input.is_empty() or Time.get_ticks_msec() - _net_time > 500:
+    if not connected or not (_bridge is Node):
         return keys
-
-    var merged: Variant = _call_any(_bridge,
-        ["merge_inputs", "merge", "resolve_input", "resolve"], [keys, _net_input])
-    var out: Dictionary
-    if merged is Dictionary and not merged.is_empty():
-        out = merged.duplicate()
-    else:
-        out = _net_input.duplicate()
-        out["source"] = "android"
+    _bridge.set_keyboard_input(keys)
+    var out: Dictionary = _bridge.consume_merged_input()
+    if out.get("source", "") != "android":
+        return keys
     for action in ACTIONS:
         out[action] = _truthy(out.get(action, false)) or _truthy(keys.get(action, false))
+    out["armed"] = out.get("arm", false)
+    if out.get("mode") is String:
+        out["flight_mode"] = out["mode"]
     return out
 
 
@@ -572,14 +567,9 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
 
     var source := "KEYBOARD"
     if str(control.get("source", "keyboard")).to_lower() != "keyboard":
-        var device: Variant = _call_any(_server, ["get_client_name", "get_device_name"])
-        if device == null:
-            device = _prop(_server, ["client_name", "device_name"], "HP")
-        source = "ANDROID: " + str(device)
+        source = "ANDROID: " + (str(_server.call("get_status").get("dev_name", "HP")) if _server != null else "HP")
 
-    var pairing: Variant = _call_any(_server, ["get_pairing_id", "get_pair_id", "get_pairing_code"])
-    if pairing == null:
-        pairing = _prop(_server, ["pairing_id", "pairing_code"], "")
+    var pairing: String = GameState.session_pair_code
 
     var range_m: Variant = _search(_config, ["range_m", "vtx_range_m"])
     var basis_now := _drone.global_transform.basis.orthonormalized()

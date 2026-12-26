@@ -21,11 +21,13 @@ func _ready() -> void:
 	if not _is_android_mode and start_mode == GameState.MODE_ANDROID:
 		start_mode = GameState.MODE_WORKBENCH
 	GameState.active_mode = start_mode
+	if not _is_android_mode:
+		add_child(load("res://scripts/net/trust_prompt_ui.gd").new())
 	_load_mode.call_deferred(start_mode)
 
 
 func _detect_android_mode() -> bool:
-	if OS.get_name() == "Android" or GameState.force_android_ui:
+	if OS.has_feature("mobile") or GameState.force_android_ui:
 		return true
 	var args: PackedStringArray = OS.get_cmdline_args() + OS.get_cmdline_user_args()
 	return args.has("--android-mode")

@@ -6,7 +6,7 @@ const MODE_WORKBENCH: String = "workbench"
 const MODE_FLIGHT: String = "flight"
 const MODE_ANDROID: String = "android_controller"
 const VALID_MODES: Array[String] = [MODE_WORKBENCH, MODE_FLIGHT, MODE_ANDROID]
-const SPAWN_ZONES: Array[String] = ["city", "forest", "military", "lake"]
+const SPAWN_ZONES: Array[String] = ["city", "forest", "military", "lake", "desert"]
 
 const DISCOVERY_PORT: int = 47777
 const CONTROL_PORT: int = 47778
@@ -18,7 +18,19 @@ const TRUSTED_DEVICES_PATH: String = "user://trusted_devices.json"
 
 var active_mode: String = MODE_WORKBENCH
 var active_drone_config: Dictionary = {}
+var drone_config: Dictionary:
+	get:
+		return active_drone_config
+	set(value):
+		active_drone_config = _sanitize(value)
 var selected_spawn_zone: String = "city"
+var active_zone: String:
+	get:
+		return selected_spawn_zone
+	set(value):
+		selected_spawn_zone = value if SPAWN_ZONES.has(value) else "city"
+var score: int = 0
+var kills: int = 0
 var force_android_ui: bool = false
 var is_armed: bool = false
 var session_pair_code: String = ""
@@ -55,6 +67,7 @@ func _ready() -> void:
 	generate_pair_code()
 	_load_trusted_devices()
 	EventBus.mode_changed.connect(_on_mode_changed)
+	EventBus.mode_change_requested.connect(set_mode)
 	EventBus.drone_config_changed.connect(_on_drone_config_changed)
 	EventBus.flight_spawn_requested.connect(_on_flight_spawn_requested)
 	EventBus.controller_input_updated.connect(_on_controller_input_updated)
@@ -62,6 +75,8 @@ func _ready() -> void:
 
 
 func set_mode(new_mode: String) -> void:
+	if new_mode == "android":
+		new_mode = MODE_ANDROID
 	if not VALID_MODES.has(new_mode):
 		push_warning("GameState.set_mode: mode tidak dikenal '%s'" % new_mode)
 		return
@@ -72,7 +87,7 @@ func set_mode(new_mode: String) -> void:
 
 
 func set_drone_config(config: Dictionary) -> void:
-	active_drone_config = config.duplicate(true)
+	active_drone_config = _sanitize(config)
 	EventBus.drone_config_changed.emit(active_drone_config.duplicate(true))
 
 
@@ -82,7 +97,7 @@ func get_drone_config() -> Dictionary:
 
 ## entity_type: "tank", "vehicle"/"car"/"motorcycle", "building",
 ## "npc"/"animal"/"wildlife"/"fish", atau "crash".
-func record_kill(entity_type: String) -> void:
+func record_kill(entity_type: String, points: int = 0, _pos: Vector3 = Vector3.ZERO, _source_type: String = "") -> void:
 	var key: String = ""
 	match entity_type.to_lower():
 		"tank":
@@ -99,6 +114,32 @@ func record_kill(entity_type: String) -> void:
 			push_warning("GameState.record_kill: tipe tidak dikenal '%s'" % entity_type)
 			return
 	sandbox_stats[key] = int(sandbox_stats.get(key, 0)) + 1
+	if key != "crashes":
+		kills += 1
+		score += points
+
+
+func reset_session() -> void:
+	reset_stats()
+	score = 0
+	kills = 0
+	is_armed = false
+
+
+## Hanya config berskema DroneSpecs ("parts") yang disanitasi; skema datar Workbench dibiarkan.
+func _sanitize(config: Dictionary) -> Dictionary:
+	var raw: Dictionary = config.duplicate(true)
+	if not raw.get("parts") is Dictionary:
+		return raw
+	var offset: Variant = raw.get("battery_offset")
+	if offset is Vector3:
+		raw["battery_offset"] = [offset.x, offset.y, offset.z]
+	var clean: Dictionary = DroneSpecs.sanitize_config(raw)
+	clean.merge(raw)
+	for k: String in ["parts", "wiring", "tuning"]:
+		if raw.get(k) is Dictionary:
+			clean[k].merge(raw[k])
+	return clean
 
 
 func reset_stats() -> void:
@@ -160,13 +201,12 @@ func _on_mode_changed(new_mode: String) -> void:
 
 
 func _on_drone_config_changed(config: Dictionary) -> void:
-	active_drone_config = config.duplicate(true)
+	active_drone_config = _sanitize(config)
 
 
 func _on_flight_spawn_requested(config: Dictionary, spawn_zone: String) -> void:
-	active_drone_config = config.duplicate(true)
-	if SPAWN_ZONES.has(spawn_zone):
-		selected_spawn_zone = spawn_zone
+	active_drone_config = _sanitize(config)
+	active_zone = spawn_zone
 
 
 func _on_controller_input_updated(input: Dictionary) -> void:

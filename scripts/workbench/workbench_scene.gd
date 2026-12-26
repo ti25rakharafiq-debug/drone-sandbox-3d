@@ -471,8 +471,8 @@ func _fly() -> void:
         return
     if _bus.has_signal("flight_spawn_requested"):
         _bus.emit_signal("flight_spawn_requested", cfg.duplicate(true), spawn_zone)
-    if _bus.has_method("set_mode"):
-        _bus.call("set_mode", "flight")
+    if _state != null:
+        _state.call("set_mode", "flight")
 
 func _save() -> void:
     var result: Dictionary = _storage.save_blueprint(cfg)
@@ -535,5 +535,5 @@ func _switch_android() -> void:
     _push_state()
     if _state != null and "force_android_ui" in _state:
         _state.set("force_android_ui", true)
-    if _bus != null and _bus.has_method("set_mode"):
-        _bus.call("set_mode", "android")
+    if _state != null:
+        _state.call("set_mode", "android_controller")

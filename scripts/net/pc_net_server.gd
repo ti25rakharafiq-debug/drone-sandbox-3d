@@ -304,6 +304,7 @@ func _on_pair_req(msg: Dictionary, ip: String, port: int) -> void:
     if is_new:
         pairing_requested.emit(dev_id, dev_name, ip, code_ok)
         EventBus.pairing_request_received.emit(dev_id, dev_name, ip, tel_port)
+        EventBus.pairing_requested.emit({"device_id": dev_id, "device_name": dev_name, "ip": ip, "port": tel_port})
 
 
 ## Untuk UI yang muncul setelah permintaan masuk.
@@ -384,6 +385,8 @@ func _set_linked() -> void:
     _linked = true
     _set_status("Terhubung: %s (%s)" % [_client.name, _client.ip])
     client_connected.emit(_client.name, _client.ip)
+    EventBus.pairing_status_changed.emit(true, _client.name, _client.ip)
+    EventBus.android_connection_changed.emit(true, _client.name, str(GameState.session_pair_code))
 
 
 func _drop_link(reason: String) -> void:
@@ -398,6 +401,8 @@ func _drop_link(reason: String) -> void:
         "throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
     })
     client_disconnected.emit(reason)
+    EventBus.pairing_status_changed.emit(false, str(_client.get("name", "")), str(_client.get("ip", "")))
+    EventBus.android_connection_changed.emit(false, str(_client.get("name", "")), str(GameState.session_pair_code))
 
 
 func _end_session(reason: String) -> void:
