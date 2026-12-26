@@ -1,12 +1,13 @@
 class_name MinimapWidget
 extends Control
 
-const WORLD_HALF := 400.0
+const WORLD_HALF := 800.0
 const ZONE_COLORS := {
     "kota": Color(0.55, 0.55, 0.58, 0.8),
     "danau": Color(0.2, 0.45, 0.9, 0.8),
     "militer": Color(0.95, 0.6, 0.55, 0.8),
     "hutan": Color(0.2, 0.6, 0.25, 0.8),
+    "gurun": Color(0.9, 0.7, 0.35, 0.8),
 }
 
 var zones := {}
