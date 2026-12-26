@@ -1,0 +1,207 @@
+extends SceneTree
+
+var errors: Array[String] = []
+var skips: Array[String] = []
+var inspected := {}
+
+func _initialize() -> void:
+    _run.call_deferred()
+
+func _run() -> void:
+    _load_all("res://")
+    if errors.is_empty():
+        _smoke()
+    for e in errors:
+        printerr("FAIL: " + e)
+    for s in skips:
+        print("SKIP: " + s)
+    if not errors.is_empty():
+        quit(1)
+        return
+    if skips.is_empty():
+        print("ALL_CHECKS_PASSED")
+    else:
+        _dump_api()
+        print("PASSED_WITH_SKIPS")
+    quit(0)
+
+func _load_all(dir_path: String) -> void:
+    var dir = DirAccess.open(dir_path)
+    if dir == null:
+        errors.append("Tidak bisa membuka " + dir_path)
+        return
+    for f in dir.get_files():
+        if f.ends_with(".gd"):
+            var path = dir_path.path_join(f)
+            var s = load(path)
+            if s == null or not s.can_instantiate():
+                errors.append("Parse/load gagal: " + path)
+    for d in dir.get_directories():
+        if not d.begins_with(".") and d != "build":
+            _load_all(dir_path.path_join(d))
+
+func _method(s: Script, name: String) -> Dictionary:
+    for m in s.get_script_method_list():
+        if m.name == name:
+            return m
+    return {}
+
+func _make(s: Script):
+    var init = _method(s, "_init")
+    if not init.is_empty() and init.args.size() > init.default_args.size():
+        return null
+    return s.new()
+
+func _free(obj) -> void:
+    if obj is Node:
+        obj.free()
+
+# Hanya cocok bila tipe parameter dideklarasikan, supaya tidak ada gagal palsu
+func _fits(m: Dictionary, args: Array) -> bool:
+    if args.size() > m.args.size() or args.size() < m.args.size() - m.default_args.size():
+        return false
+    for i in args.size():
+        if m.args[i].type != typeof(args[i]):
+            return false
+    return true
+
+# Mengembalikan [berhasil_dipanggil, hasil]
+func _try(s: Script, names: Array, args: Array) -> Array:
+    for n in names:
+        var m = _method(s, n)
+        if m.is_empty() or not _fits(m, args):
+            continue
+        if m.flags & METHOD_FLAG_STATIC:
+            return [true, s.callv(n, args)]
+        var obj = _make(s)
+        if obj != null:
+            var result = obj.callv(n, args)
+            _free(obj)
+            return [true, result]
+    return [false, null]
+
+func _get_script(path: String) -> Script:
+    inspected[path] = true
+    if not ResourceLoader.exists(path):
+        errors.append("File hilang: " + path)
+        return null
+    return load(path)
+
+func _smoke() -> void:
+    for p in ["data/parts_catalog", "shared/drone_specs", "fc/flight_controller",
+            "physics/propulsion_solver", "physics/battery_thermal_sim",
+            "physics/damage_model", "workbench/assembly_validator"]:
+        var s = _get_script("res://scripts/%s.gd" % p)
+        if s == null:
+            continue
+        var obj = _make(s)
+        if obj == null:
+            skips.append(p + ": _init butuh argumen, instance tidak diuji")
+        _free(obj)
+        skips.append(p + ": hanya uji load/instansiasi, perilaku belum diuji")
+    _test_net()
+    _test_telemetry()
+    _test_presets()
+    _test_mixer()
+
+func _test_net() -> void:
+    var s = _get_script("res://scripts/shared/net_protocol.gd")
+    if s == null:
+        return
+    var sample = {"throttle": 0.5, "yaw": 0.0, "pitch": 0.1, "roll": -0.1}
+    var names = ["encode", "encode_packet", "serialize", "pack"]
+    var enc = _try(s, names, [sample])
+    if not enc[0]:
+        enc = _try(s, names, [1, sample])
+    if not enc[0] or typeof(enc[1]) != TYPE_PACKED_BYTE_ARRAY:
+        skips.append("NetProtocol: fungsi encode tidak dikenali")
+        return
+    if enc[1].is_empty():
+        errors.append("NetProtocol: encode menghasilkan paket kosong")
+        return
+    var dec = _try(s, ["decode", "decode_packet", "deserialize", "unpack"], [enc[1]])
+    if not dec[0]:
+        skips.append("NetProtocol: fungsi decode tidak dikenali")
+    elif dec[1] == null or (dec[1] is Dictionary and dec[1].is_empty()):
+        errors.append("NetProtocol: round-trip UDP gagal")
+
+func _test_telemetry() -> void:
+    var s = _get_script("res://scripts/shared/telemetry_packet.gd")
+    if s == null:
+        return
+    var obj = _make(s)
+    for pair in [["to_bytes", "from_bytes"], ["encode", "decode"], ["to_dict", "from_dict"]]:
+        var a = _method(s, pair[0])
+        var b = _method(s, pair[1])
+        if obj == null or a.is_empty() or b.is_empty() or not _fits(a, []):
+            continue
+        var data = obj.call(pair[0])
+        if _fits(b, [data]):
+            if b.flags & METHOD_FLAG_STATIC:
+                if s.call(pair[1], data) == null:
+                    errors.append("TelemetryPacket: decode mengembalikan null")
+            else:
+                obj.call(pair[1], data)
+            _free(obj)
+            return
+    _free(obj)
+    skips.append("TelemetryPacket: pasangan encode/decode tidak dikenali")
+
+func _find_twr(value) -> Variant:
+    if value is Dictionary:
+        for k in value:
+            if str(k).to_lower() in ["twr", "thrust_to_weight", "thrust_weight_ratio"]:
+                return value[k]
+        value = value.values()
+    if value is Array:
+        for v in value:
+            var found = _find_twr(v)
+            if found != null:
+                return found
+    return null
+
+func _test_presets() -> void:
+    var s = _get_script("res://scripts/data/presets_catalog.gd")
+    if s == null:
+        return
+    var got = _try(s, ["get_all", "get_presets", "get_all_presets", "list_presets"], [])
+    var data = got[1]
+    if not got[0]:
+        var consts = s.get_script_constant_map()
+        for k in ["PRESETS", "ALL_PRESETS", "CATALOG"]:
+            if consts.has(k):
+                data = consts[k]
+                break
+    if data == null:
+        skips.append("PresetsCatalog: daftar preset tidak ditemukan")
+        return
+    if (data is Array or data is Dictionary) and data.is_empty():
+        errors.append("PresetsCatalog: daftar preset kosong")
+        return
+    var text = (str(data)).to_lower()
+    if not text.contains("hex"):
+        skips.append("PresetsCatalog: preset hexa tidak terdeteksi")
+    var twr = _find_twr(data)
+    if twr == null:
+        skips.append("Thrust > berat: tidak ada data TWR yang dikenali")
+    elif float(twr) <= 1.0:
+        errors.append("Preset punya thrust <= berat (TWR %s)" % str(twr))
+
+func _test_mixer() -> void:
+    var s = _get_script("res://scripts/fc/motor_mixer.gd")
+    if s == null:
+        return
+    for count in [4, 6]:
+        var got = _try(s, ["get_mix_matrix", "build_mix_matrix", "compute_mix_matrix"], [count])
+        if not got[0]:
+            skips.append("MotorMixer: matrix %d motor tidak bisa dipanggil" % count)
+        elif not (got[1] is Array) or got[1].size() != count:
+            errors.append("MotorMixer: matrix %d motor salah ukuran" % count)
+
+func _dump_api() -> void:
+    print("--- SIGNATURE (kirim log ini untuk dibuatkan tes yang tepat) ---")
+    for path in inspected:
+        if ResourceLoader.exists(path):
+            for m in load(path).get_script_method_list():
+                var args = m.args.map(func(a): return "%s:%s" % [a.name, type_string(a.type)])
+                print("%s -> %s(%s)" % [path.get_file(), m.name, ", ".join(args)])

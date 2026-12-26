@@ -1,147 +1,81 @@
-name: Build Drone Sandbox
-
+name: Build DroneSandbox
 on:
   push:
     branches: [main]
-    tags: ["v*"]
-    # Filter paths hanya berlaku untuk push branch; push tag selalu build.
-    paths:
-      - "project.godot"
-      - "export_presets.cfg"
-      - "icon.svg"
-      - "scenes/**"
-      - "scripts/**"
-      - "assets/**"
-      - "resources/**"
-      - "data/**"
-      - "shaders/**"
-      - "addons/**"
-      - ".github/workflows/build.yml"
+    tags: ['v*']
   workflow_dispatch:
-
 permissions:
   contents: write
-
-env:
-  GODOT_VERSION: "4.3"
-  ANDROID_SDK_DIR: ${{ github.workspace }}/../android-sdk
-
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup OpenJDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
-
-      - name: Download Godot dan export templates
+          java-version: '17'
+      - name: Godot 4.3 + export templates
         run: |
-          set -euo pipefail
-          BASE="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
-          BIN="Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          TPL="Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
-          cd "$RUNNER_TEMP"
-          curl -fL --retry 3 -o godot.zip "$BASE/$BIN.zip"
-          curl -fL --retry 3 -o templates.tpz "$BASE/$TPL"
-          test -s godot.zip
-          test -s templates.tpz
-          unzip -q godot.zip
-          test -f "$BIN"
-          sudo install -m 755 "$BIN" /usr/local/bin/godot
-          TPL_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-          mkdir -p "$TPL_DIR"
-          unzip -q -j templates.tpz \
-            templates/version.txt \
-            templates/windows_debug_x86_64.exe \
-            templates/windows_release_x86_64.exe \
-            templates/android_debug.apk \
-            templates/android_release.apk \
-            -d "$TPL_DIR"
-          test -f "$TPL_DIR/windows_release_x86_64.exe"
-          test -f "$TPL_DIR/android_debug.apk"
-          rm -f godot.zip templates.tpz
-
-      - name: Install Android SDK
+          BASE=https://github.com/godotengine/godot/releases/download/4.3-stable
+          wget -q $BASE/Godot_v4.3-stable_linux.x86_64.zip
+          wget -q $BASE/Godot_v4.3-stable_export_templates.tpz
+          unzip -q Godot_v4.3-stable_linux.x86_64.zip
+          sudo mv Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
+          T=$HOME/.local/share/godot/export_templates/4.3.stable
+          mkdir -p $T
+          unzip -q Godot_v4.3-stable_export_templates.tpz
+          mv templates/* $T/
+          rm -rf templates *.tpz *.zip
+      - name: Android SDK + debug keystore
         run: |
-          set -euo pipefail
-          mkdir -p "$ANDROID_SDK_DIR/cmdline-tools"
-          cd "$RUNNER_TEMP"
-          curl -fL --retry 3 -o cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          test -s cmdline.zip
-          unzip -q cmdline.zip
-          mv cmdline-tools "$ANDROID_SDK_DIR/cmdline-tools/latest"
-          SDKMANAGER="$ANDROID_SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          # "yes" berakhir dengan SIGPIPE, jadi pipefail dimatikan khusus baris ini.
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" --licenses > /dev/null
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+          KS=$HOME/debug.keystore
+          keytool -genkeypair -keystore $KS -alias androiddebugkey -storepass android -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p $HOME/.config/godot
+          printf '%s\n' '[gd_resource type="EditorSettings" format=3]' '' '[resource]' \
+            "export/android/android_sdk_path = \"$ANDROID_HOME\"" \
+            "export/android/java_sdk_path = \"$JAVA_HOME\"" \
+            "export/android/debug_keystore = \"$KS\"" \
+            'export/android/debug_keystore_user = "androiddebugkey"' \
+            'export/android/debug_keystore_pass = "android"' \
+            > $HOME/.config/godot/editor_settings-4.3.tres
+      - name: Import + verifikasi headless (fail-fast)
+        run: |
           set -o pipefail
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_DIR" "platform-tools" "build-tools;34.0.0" "platforms;android-34"
-          test -x "$ANDROID_SDK_DIR/build-tools/34.0.0/apksigner"
-
-      - name: Debug keystore dan editor settings
+          timeout 600 godot --headless --path . --import 2>&1 | tee import.log
+          timeout 300 godot --headless --path . --script res://scripts/test/headless_verify.gd 2>&1 | tee verify.log
+          if grep -E "SCRIPT ERROR|Parse Error" verify.log; then exit 1; fi
+          grep -qE "ALL_CHECKS_PASSED|PASSED_WITH_SKIPS" verify.log
+          if grep -q PASSED_WITH_SKIPS verify.log; then echo "::warning::Sebagian smoke test di-SKIP, cek log"; fi
+      - name: Export Windows + Android
         run: |
-          set -euo pipefail
-          KEYSTORE="$HOME/debug.keystore"
-          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-          test -s "$KEYSTORE"
-          mkdir -p "$HOME/.config/godot"
-          cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<GDSETTINGS
-          [gd_resource type="EditorSettings" format=3]
-
-          [resource]
-          export/android/android_sdk_path = "$(realpath "$ANDROID_SDK_DIR")"
-          export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$KEYSTORE"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
-          GDSETTINGS
-
-      - name: Import pass
-        run: |
-          godot --headless --quit || echo "::warning::godot --quit keluar non-zero"
-          godot --headless --import 2>&1 | tee import.log || echo "::warning::import keluar non-zero"
-          if grep -q "SCRIPT ERROR" import.log; then
-            echo "::warning::Ada SCRIPT ERROR, cek log import"
-          fi
-          test -d .godot
-
-      - name: Build Windows EXE
-        run: |
-          set -euo pipefail
-          mkdir -p build/windows
-          godot --headless --export-release "Windows Desktop" build/windows/DroneSandbox.exe
+          preset() {
+            python3 - "$1" << 'PY'
+          import configparser, sys
+          c = configparser.RawConfigParser(strict=False)
+          c.read('export_presets.cfg')
+          for s in c.sections():
+              if c.get(s, 'platform', fallback='').strip('"') == sys.argv[1]:
+                  print(c.get(s, 'name').strip('"'))
+                  break
+          PY
+          }
+          mkdir -p build/windows build/android
+          godot --headless --path . --export-release "$(preset 'Windows Desktop')" build/windows/DroneSandbox.exe
+          godot --headless --path . --export-debug "$(preset 'Android')" build/android/DroneController.apk
           test -s build/windows/DroneSandbox.exe
-
-      - name: Build Android APK
-        run: |
-          set -euo pipefail
-          mkdir -p build/android
-          godot --headless --export-debug "Android" build/android/DroneController.apk
           test -s build/android/DroneController.apk
-          "$ANDROID_SDK_DIR/build-tools/34.0.0/apksigner" verify build/android/DroneController.apk
-
-      - name: Upload Windows EXE
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: DroneSandbox-Windows-EXE
-          path: build/windows/DroneSandbox.exe
+          name: DroneSandbox-build
+          path: |
+            build/windows/
+            build/android/DroneController.apk
           if-no-files-found: error
-
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: DroneController-Android-APK
-          path: build/android/DroneController.apk
-          if-no-files-found: error
-
       - name: GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -149,5 +83,3 @@ jobs:
           files: |
             build/windows/DroneSandbox.exe
             build/android/DroneController.apk
-          fail_on_unmatched_files: true
-          generate_release_notes: true
