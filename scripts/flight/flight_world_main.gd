@@ -26,12 +26,19 @@ const ACTIONS: Array[String] = ["trigger_payload", "cam_next", "respawn", "world
 const CONTROL_METHODS := ["set_control_input", "apply_control_input", "set_control",
     "apply_control", "set_input", "set_controls"]
 
-var zones := {
-    "kota": Vector3(0, 0, 0),
-    "hutan": Vector3(-220, 0, -180),
-    "militer": Vector3(220, 0, -180),
-    "danau": Vector3(0, 0, 240),
+# Titik spawn (x, z) dan tinggi tanah cadangan per zona resmi.
+const ZONE_SPAWNS := {
+    "city": Vector3(0, 2.0, 0),
+    "forest": Vector3(-430, 0.0, -390),
+    "military": Vector3(320, 4.0, 340),
+    "lake": Vector3(-307, 0.8, 320),
+    "desert": Vector3(550, 0.0, -530),
 }
+const ZONE_ALIASES := {"kota": "city", "hutan": "forest", "militer": "military", "base": "military",
+    "danau": "lake", "gurun": "desert"}
+const SPAWN_CLEARANCE := 0.5
+
+var zones := ZONE_SPAWNS.duplicate()
 
 var _systems: Array[Node] = []
 var _world: Node = null
@@ -47,7 +54,10 @@ var _camera: Node3D
 var _hud: CanvasLayer
 
 var _config := {}
-var _home := Vector3(0, 2, 0)
+var _home := Vector3(0, 2.5, 0)
+var _zone := "city"
+var _settle_frames := 0
+var _using_net := false
 var _zone_index := 0
 var _last_pos := Vector3.ZERO
 var _speed := 0.0
@@ -60,9 +70,6 @@ var _stats_timer := 0.0
 var _stats_ready := false
 var _payload_cooldown := 0.0
 var _warned_control := false
-
-
-const ZONE_IDS := {"kota": "city", "hutan": "forest", "militer": "military", "danau": "lake"}
 
 
 func _ready() -> void:
@@ -84,10 +91,12 @@ func _ready() -> void:
     _hud.action_requested.connect(_on_action)
 
     _setup_network()
-    var found: Variant = ZONE_IDS.find_key(GameState.selected_spawn_zone)
-    var key: String = found if found != null else "kota"
-    _zone_index = zones.keys().find(key)
-    _home = zones[key]
+    _zone = _requested_zone()
+    _zone_index = zones.keys().find(_zone)
+    _home = zones[_zone] + Vector3(0, SPAWN_CLEARANCE, 0)
+    var tuning: Variant = _config.get("tuning", {})
+    if tuning is Dictionary:
+        _keyboard.flight_mode = str(tuning.get("flight_mode_default", "ANGLE")).to_upper()
     _spawn_drone(_home)
     _setup_camera_spec()
     _connect_events()
@@ -181,6 +190,68 @@ func _search(data: Variant, keys: Array) -> Variant:
     return null
 
 
+# ---------- Zona dan tinggi tanah ----------
+
+func _normalize_zone(zone_name: String) -> String:
+    var key := zone_name.to_lower()
+    key = ZONE_ALIASES.get(key, key)
+    return key if zones.has(key) else ""
+
+
+func _requested_zone() -> String:
+    var state := get_node_or_null("/root/GameState")
+    var value: Variant = _call_any(state, ["get_spawn_zone"])
+    if value == null:
+        value = _prop(state, ["spawn_zone", "current_spawn_zone", "selected_zone"])
+    var key := _normalize_zone(str(value)) if value != null else ""
+    return key if key != "" else "city"
+
+
+func _world_data() -> Dictionary:
+    var data: Variant = _call_any(_world, ["get_world_data"])
+    if data == null:
+        data = _prop(_world, ["world_data"])
+    return data if data is Dictionary else {}
+
+
+func _ground_height(zone_name: String) -> float:
+    var spot: Vector3 = zones[zone_name]
+    if _world == null:
+        return 0.0
+    var ground: float = spot.y
+    var top: float = 400.0
+    var fn: Variant = _world_data().get("height_fn")
+    if fn is Callable and fn.is_valid():
+        var h: Variant = fn.call(spot.x, spot.z)
+        if h is float or h is int:
+            # Dermaga berada di atas permukaan air, bukan dasar danau.
+            ground = maxf(float(h), spot.y) if zone_name == "lake" else float(h)
+            top = ground + 3.0
+    var query := PhysicsRayQueryParameters3D.create(
+        Vector3(spot.x, top, spot.z), Vector3(spot.x, -100.0, spot.z), 1)
+    if _drone is CollisionObject3D:
+        query.exclude = [_drone.get_rid()]
+    var hit := get_world_3d().direct_space_state.intersect_ray(query)
+    if not hit.is_empty():
+        var y: float = hit["position"].y
+        ground = maxf(ground, y) if top < 400.0 else y
+    return ground
+
+
+# Dipanggil setelah collision dunia sudah terdaftar di server fisika.
+func _finish_spawn() -> void:
+    _home = zones[_zone]
+    _home.y = _ground_height(_zone) + SPAWN_CLEARANCE
+    if _drone.has_method("repair_and_reset"):
+        _drone.call("repair_and_reset", _home, 0.0)
+        _drone.set("freeze", false)
+    else:
+        _drone.global_position = _home
+    _call_any(_fc, ["reset_controllers"])
+    _call_any(_fc, ["set_home_position", "set_home"], [_home])
+    _last_pos = _home
+
+
 # ---------- Konfigurasi ----------
 
 func _load_config() -> Dictionary:
@@ -200,7 +271,8 @@ func _setup_camera_spec() -> void:
     var fov: Variant = _search(_config, ["fov", "fov_deg", "camera_fov"])
     if fov == null:
         var parts: Variant = _make("parts")
-        var camera_id: Variant = _config.get("camera", _config.get("camera_id"))
+        var parts_cfg: Variant = _config.get("parts", {})
+        var camera_id: Variant = parts_cfg.get("camera") if parts_cfg is Dictionary else _config.get("camera")
         if camera_id is String:
             var spec: Variant = _call_any(parts, ["get_part", "get_part_by_id"], [camera_id])
             if spec == null:
@@ -221,11 +293,6 @@ func _build_world() -> void:
     for key in ["traffic", "npc", "fish"]:
         _add_system(key, [_world])
     _impact = _add_system("impact", [_world])
-
-    for zone_name in zones.keys():
-        var pos: Variant = _call_any(_world, ["get_spawn_point"], [ZONE_IDS[zone_name]])
-        if pos is Vector3:
-            zones[zone_name] = pos
 
     if _world == null:
         _add_fallback_ground()
@@ -297,11 +364,17 @@ func _spawn_drone(at: Vector3) -> void:
         _drone.add_child(_mesh)
 
     _drone.position = at
+    if _drone is RigidBody3D:
+        _drone.set("freeze", true)
     add_child(_drone)
 
-    for target in [_drone, _fc]:
-        _call_any(target, ["apply_config", "setup", "configure", "set_config", "load_config"], [_config])
-        _call_any(target, ["set_home_position", "set_home"], [_home])
+    if _drone.has_method("configure"):
+        _drone.call("configure", _config, _fc)
+    if _fc != null:
+        _call_any(_fc, ["configure"], [_config])
+    if _drone.has_signal("payload_detonated"):
+        _drone.connect("payload_detonated", _on_payload_detonated)
+    _settle_frames = 2
     _call_any(_mesh, ["build_from_config", "build", "build_drone", "apply_config"], [_config])
 
     for signal_name in ["crashed", "impacted", "collision_impact"]:
@@ -323,14 +396,13 @@ func respawn() -> void:
 
 
 func switch_zone(zone_name: String) -> void:
-    var key := zone_name.to_lower()
-    if key.contains("militer") or key.contains("base"):
-        key = "militer"
-    if not zones.has(key):
+    var key := _normalize_zone(zone_name)
+    if key == "":
         push_warning("[Flight] Zona tidak dikenal: " + zone_name)
         return
     _zone_index = zones.keys().find(key)
-    _home = zones[key] + Vector3(0, 8, 0)
+    _zone = key
+    _home = zones[key] + Vector3(0, SPAWN_CLEARANCE, 0)
     respawn()
     _hud.notify_event("Zona: " + key.to_upper())
 
@@ -346,31 +418,19 @@ func _fire_payload() -> void:
     if _payload_cooldown > 0.0:
         return
     _payload_cooldown = 0.6
-    var result: Variant = null
-    if _drone.has_method("trigger_payload"):
-        result = _drone.call("trigger_payload")
-    if result is bool and not result:
-        _hud.notify_event("Payload kosong")
+    if not _drone.has_method("trigger_payload"):
         return
+    var result: Variant = _drone.call("trigger_payload")
+    if result is Dictionary and not result.get("ok", false):
+        _hud.notify_event("Payload kosong")
 
-    var pos := _drone.global_position
-    var query := PhysicsRayQueryParameters3D.create(pos, pos + Vector3.DOWN * 200.0)
-    if _drone is CollisionObject3D:
-        query.exclude = [_drone.get_rid()]
-    var hit := get_world_3d().direct_space_state.intersect_ray(query)
-    if not hit.is_empty():
-        pos = hit["position"]
-    var radius := 8.0
-    var damage := 100.0
-    if result is Dictionary:
-        pos = result.get("position", pos)
-        radius = result.get("radius", radius)
-        damage = result.get("damage", damage)
 
-    _call_any(_impact, ["trigger_explosion"], [pos, radius, damage])
-    _call_any(_audio, ["play_explosion"])
-    var distance := pos.distance_to(_drone.global_position)
-    _camera.add_shake(clampf(1.0 - distance / 60.0, 0.15, 1.0))
+func _on_payload_detonated(pos: Vector3, radius: float, damage: float) -> void:
+    if damage > 0.0:
+        _call_any(_impact, ["trigger_explosion"], [pos, radius, damage])
+        _call_any(_audio, ["play_explosion"])
+        var distance := pos.distance_to(_drone.global_position)
+        _camera.add_shake(clampf(1.0 - distance / 60.0, 0.15, 1.0))
 
 
 # ---------- Jaringan dan input ----------
@@ -400,22 +460,46 @@ func _on_net_input(data: Variant = null) -> void:
 
 
 func _is_connected() -> bool:
-    return _server != null and bool(_server.call("get_status").get("connected", false))
+    var state: Variant = _call_any(_server, ["is_client_connected", "has_client", "is_device_connected"])
+    if state == null:
+        state = _prop(_server, ["client_connected"])
+    if state == null:
+        return Time.get_ticks_msec() - _net_time < 1000 and _net_time > 0
+    return _truthy(state)
 
 
 func _gather_input(delta: float, connected: bool) -> Dictionary:
     var keys: Dictionary = _keyboard.poll_input(delta)
-    if not connected or not (_bridge is Node):
+    var pulled: Variant = _call_any(_server, ["get_latest_input", "get_control_input", "get_last_input"])
+    if pulled is Dictionary and not pulled.is_empty():
+        _net_input = pulled
+        _net_time = Time.get_ticks_msec()
+    # Input basi (> 500 ms) tidak dipakai.
+    if not connected or _net_input.is_empty() or Time.get_ticks_msec() - _net_time > 500:
+        # HP sedang memegang kendali lalu hilang: jalankan failsafe,
+        # kecuali pilot PC mengambil alih dengan menekan R.
+        if _using_net and not keys.get("arm", false):
+            var lost := _net_input.duplicate()
+            lost["signal_ok"] = false
+            lost["source"] = "android"
+            for action in ACTIONS:
+                lost[action] = keys.get(action, false)
+            return lost
+        _using_net = false
         return keys
-    _bridge.set_keyboard_input(keys)
-    var out: Dictionary = _bridge.consume_merged_input()
-    if out.get("source", "") != "android":
-        return keys
+    _using_net = true
+
+    var merged: Variant = _call_any(_bridge,
+        ["merge_inputs", "merge", "resolve_input", "resolve"], [keys, _net_input])
+    var out: Dictionary
+    if merged is Dictionary and not merged.is_empty():
+        out = merged.duplicate()
+    else:
+        out = _net_input.duplicate()
+        out["source"] = "android"
     for action in ACTIONS:
         out[action] = _truthy(out.get(action, false)) or _truthy(keys.get(action, false))
-    out["armed"] = out.get("arm", false)
-    if out.get("mode") is String:
-        out["flight_mode"] = out["mode"]
+    out["signal_ok"] = true
     return out
 
 
@@ -498,6 +582,15 @@ func _update_stats() -> void:
 func _physics_process(delta: float) -> void:
     if _drone == null or not is_instance_valid(_drone):
         return
+    if _settle_frames > 0:
+        _settle_frames -= 1
+        if _settle_frames == 0:
+            _finish_spawn()
+        return
+    # Jaring pengaman bila drone menembus lantai.
+    if _drone.global_position.y < -60.0:
+        respawn()
+        return
     _payload_cooldown = maxf(_payload_cooldown - delta, 0.0)
     var connected := _is_connected()
     var control := _gather_input(delta, connected)
@@ -517,7 +610,9 @@ func _physics_process(delta: float) -> void:
     control["home_position"] = _home
     _send_control(control)
 
-    var armed := _truthy(control.get("armed", control.get("arm", false)))
+    var armed := _truthy(control.get("arm", control.get("armed", false)))
+    if _drone.has_method("get_is_armed"):
+        armed = _drone.call("get_is_armed")
     var throttle := float(control.get("throttle", 0.0))
     if _drone.get_script() == null and armed:
         # Gerak sederhana hanya jika DronePhysicsBody tidak ada.
@@ -567,23 +662,29 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
 
     var source := "KEYBOARD"
     if str(control.get("source", "keyboard")).to_lower() != "keyboard":
-        source = "ANDROID: " + (str(_server.call("get_status").get("dev_name", "HP")) if _server != null else "HP")
+        var device: Variant = _call_any(_server, ["get_client_name", "get_device_name"])
+        if device == null:
+            device = _prop(_server, ["client_name", "device_name"], "HP")
+        source = "ANDROID: " + str(device)
 
-    var pairing: String = GameState.session_pair_code
+    var pairing: Variant = _call_any(_server, ["get_pairing_id", "get_pair_id", "get_pairing_code"])
+    if pairing == null:
+        pairing = _prop(_server, ["pairing_id", "pairing_code"], "")
 
     var range_m: Variant = _search(_config, ["range_m", "vtx_range_m"])
     var basis_now := _drone.global_transform.basis.orthonormalized()
     var forward := -basis_now.z
 
     return {
-        "voltage": read.call(["battery_voltage", "voltage", "vbat"]),
+        "voltage": read.call(["battery_v", "battery_voltage", "voltage", "vbat"]),
         "percent": read.call(["battery_percent", "battery_pct"]),
         "current": read.call(["current_a", "battery_current", "amps"]),
         "esc_temp": read.call(["esc_temp", "esc_temp_c"]),
-        "integrity": read.call(["integrity", "integrity_pct", "health"]),
+        "integrity": float(telemetry.get("integrity", 1.0)) * 100.0,
+        "block_reason": "" if armed else str(telemetry.get("arm_block_reason", "")),
         "ammo": read.call(["payload_ammo", "ammo"]),
         "armed": armed,
-        "mode": str(control.get("flight_mode", control.get("mode", "ANGLE"))),
+        "mode": str(_fc.call("get_active_mode")) if _fc != null else "ANGLE",
         "rth": _truthy(control.get("rth", false)),
         "camera": _camera.get_mode(),
         "source_text": source,
