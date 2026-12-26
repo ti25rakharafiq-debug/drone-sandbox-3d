@@ -9,7 +9,7 @@ const PROFILES: Dictionary = {
 		"board": "arduino_nano_mpu6050",
 		"loop_hz": 250,
 		"modes": ["ANGLE", "ACRO"],
-		"pinout": {"motor_rr": "D3", "motor_fr": "D9", "motor_rl": "D10", "motor_fl": "D11", "rx_serial": "D0", "imu_sda": "A4", "imu_scl": "A5", "imu_int": "D2", "vbat_sense": "A0"},
+		"pinout": {"motor_rr": "D3", "motor_fr": "D9", "motor_rl": "D10", "motor_fl": "D11", "rx_serial": "D0", "imu_sda": "A4", "imu_scl": "A5", "imu_int": "D2", "vbat_sense": "A0", "payload": "D5"},
 		"sketch": """// PSEUDO-CODE edukatif: loop 250 Hz
 #include <Wire.h>
 const unsigned long LOOP_US = 4000;
@@ -40,7 +40,7 @@ void loop() {
 		"board": "esp32_wifi_fc",
 		"loop_hz": 500,
 		"modes": ["ANGLE"],
-		"pinout": {"motor_rr": "GPIO12", "motor_fr": "GPIO13", "motor_rl": "GPIO14", "motor_fl": "GPIO15", "imu_sda": "GPIO21", "imu_scl": "GPIO22"},
+		"pinout": {"motor_rr": "GPIO12", "motor_fr": "GPIO13", "motor_rl": "GPIO14", "motor_fl": "GPIO15", "imu_sda": "GPIO21", "imu_scl": "GPIO22", "rx_serial": "GPIO16", "payload": "GPIO17", "vbat_sense": "GPIO34"},
 		"sketch": """// PSEUDO-CODE edukatif: kontrol lewat WiFi UDP
 #include <WiFi.h>
 #include <WiFiUdp.h>
@@ -101,7 +101,7 @@ void navLoop() {
 		"board": "stm32_h743_beast",
 		"loop_hz": 2000,
 		"modes": ["ANGLE", "POSITION_HOLD", "RTH"],
-		"pinout": {"motor_1": "M1", "motor_2": "M2", "motor_3": "M3", "motor_4": "M4", "motor_5": "M5", "motor_6": "M6", "payload": "TX2", "can_high": "CAN_H", "can_low": "CAN_L"},
+		"pinout": {"motor_1": "M1", "motor_2": "M2", "motor_3": "M3", "motor_4": "M4", "motor_5": "M5", "motor_6": "M6", "payload": "AUX1", "can_high": "CAN_H", "can_low": "CAN_L"},
 		"sketch": """// PSEUDO-CODE edukatif: respons lembut untuk massa besar
 void controlLoop() {
   limitTilt(25);
@@ -126,3 +126,11 @@ static func get_profile(profile_id: String) -> Dictionary:
 	var profile: Dictionary = PROFILES[profile_id].duplicate(true)
 	profile["id"] = profile_id
 	return profile
+
+
+static func get_profiles_for_board(fc_id: String) -> Array:
+	var out: Array = []
+	for profile_id in PROFILES:
+		if PROFILES[profile_id]["board"] == fc_id:
+			out.append(get_profile(profile_id))
+	return out
