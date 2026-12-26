@@ -1,0 +1,6 @@
+.godot/
+build/
+*.import
+*.keystore
+*.tmp
+.DS_Store

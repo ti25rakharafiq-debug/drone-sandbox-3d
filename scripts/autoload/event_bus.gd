@@ -1,0 +1,26 @@
+extends Node
+## Autoload "EventBus": pusat signal global. Nama dan parameter signal TERKUNCI.
+## Lihat docs/SHARED_CONTRACT.md.
+
+@warning_ignore("unused_signal")
+signal mode_changed(new_mode: String)
+@warning_ignore("unused_signal")
+signal drone_config_changed(config: Dictionary)
+@warning_ignore("unused_signal")
+signal flight_spawn_requested(config: Dictionary, spawn_zone: String)
+@warning_ignore("unused_signal")
+signal pairing_request_received(device_id: String, device_name: String, ip: String, port: int)
+@warning_ignore("unused_signal")
+signal pairing_status_changed(connected: bool, device_name: String, ip: String)
+@warning_ignore("unused_signal")
+signal controller_input_updated(input: Dictionary)
+@warning_ignore("unused_signal")
+signal telemetry_updated(telem: Dictionary)
+@warning_ignore("unused_signal")
+signal entity_destroyed(entity_type: String, position: Vector3, score_points: int)
+@warning_ignore("unused_signal")
+signal drone_damaged(part_slot: String, integrity: float, reason: String)
+@warning_ignore("unused_signal")
+signal world_reset_requested()
+@warning_ignore("unused_signal")
+signal toast_message(text: String, level: String)
