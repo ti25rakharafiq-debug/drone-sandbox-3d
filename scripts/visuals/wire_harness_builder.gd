@@ -13,7 +13,7 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 	var wiring: Dictionary = {}
 	if config.get("wiring") is Dictionary:
 		wiring = config["wiring"]
-	var auto: bool = bool(wiring.get("auto_wired", true))
+	var auto: bool = bool(wiring.get("auto_wired", wiring.get("auto", true)))
 
 	# Kabel fase motor
 	var phase: Array = ["#151515", "#d92b2b", "#f2c230"] if auto else ["#ff7a00", "#ff2fa0", "#00d5ff"]
@@ -49,9 +49,9 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 		_wire(group, [a, (a + b) * 0.5 + Vector3(0, 0, 0.012), b], 0.0006, signal_colors[i])
 
 	# Kamera (depan) dan coax antena VTX (belakang)
-	if PartGeometryLib.part_id(config, "camera", "cam_basic") != "none":
+	if PartGeometryLib.part_id(config, "camera", "cam_analog_1200tvl") not in ["cam_none", "none", ""]:
 		_wire(group, [fc_pos + Vector3(0.008, 0, -0.017), fc_pos + Vector3(0.016, 0.006, -0.036), Vector3(0.008, 0.016, -0.058)], 0.0009, "#e9ecef" if auto else "#00d5ff")
-	if PartGeometryLib.part_id(config, "vtx", "vtx_basic") != "none":
+	if PartGeometryLib.part_id(config, "vtx", "vtx_analog_600mw") not in ["vtx_none", "none", ""]:
 		_wire(group, [fc_pos + Vector3(-0.009, 0, 0.017), Vector3(-0.018, 0.026, 0.045), Vector3(0, 0.032, 0.062)], 0.0012, "#343a40" if auto else "#ff7a00")
 
 	# Payload / servo

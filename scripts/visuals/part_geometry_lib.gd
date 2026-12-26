@@ -15,7 +15,13 @@ static func part_id(config: Dictionary, slot: String, fallback: String = "") -> 
 	var source: Dictionary = config
 	if config.get("parts") is Dictionary:
 		source = config["parts"]
-	var value: Variant = source.get(slot, source.get(slot + "_id", fallback))
+	var key: String = slot
+	if not source.has(key):
+		if key == "prop":
+			key = "propeller"
+		elif key == "propeller":
+			key = "prop"
+	var value: Variant = source.get(key, source.get(key + "_id", fallback))
 	if value is Dictionary:
 		value = value.get("id", fallback)
 	if value == null:

@@ -24,6 +24,7 @@ var _time: float = 0.0
 var _hl_mat: StandardMaterial3D = null
 var _heat_mat: StandardMaterial3D = null
 var _tween: Tween = null
+var _wire_args: Array = []
 
 func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
 	_clear()
@@ -34,41 +35,46 @@ func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
 		if script is GDScript and script.can_instantiate():
 			_catalog = script.new()
 
-	for group_name in ["FrameGroup", "MotorsGroup", "PropsGroup", "ElectronicsGroup", "BatteryGroup", "CameraGroup", "VtxGroup", "PayloadGroup", "LedsGroup"]:
+	for group_name in ["FrameGroup", "MotorsGroup", "PropsGroup", "ElectronicsGroup", "BatteryGroup", "CameraGroup", "VtxGroup", "PayloadGroup", "LedsGroup", "ReceiverGroup"]:
 		_add_group(group_name, self)
 	_add_group("EscBoard", _groups["ElectronicsGroup"])
 	_add_group("FcBoard", _groups["ElectronicsGroup"])
 	_add_group("BodyShell", _groups["FrameGroup"])
 
-	var frame_id: String = _id("frame", "frame_quad_5in")
-	var frame: Dictionary = _spec(frame_id)
-	var layout: String = str(config.get("motor_layout", frame.get("motor_layout", frame_id))).to_lower()
-	var kind: String = (frame_id + " " + layout + " " + str(frame.get("type", ""))).to_lower()
-	var ducted: bool = kind.contains("duct") or kind.contains("whoop")
-	var shell: bool = kind.contains("fold") or kind.contains("toy")
+	var frame_id: String = _id("frame", "freestyle_5in_cf")
+	var frame: Dictionary = _spec("frame", frame_id)
+	var kind: String = (frame_id + " " + str(frame.get("type", "")) + " " + str(frame.get("name", ""))).to_lower()
+	var ducted: bool = kind.contains("duct") or kind.contains("whoop") or kind.contains("cine")
+	var shell: bool = kind.contains("fold") or kind.contains("toy") or kind.contains("e88")
 
-	var prop: Dictionary = _spec(_id("prop", "prop_5in"))
-	var diameter: float = float(prop.get("diameter_m", float(prop.get("diameter_inch", 3.0 if ducted else 5.0)) * 0.0254))
+	var prop: Dictionary = _spec("propeller", _id("propeller", "prop_5x43x3_freestyle"))
+	var diameter: float = float(prop.get("diameter_m", 0.127))
 	var blades: int = int(prop.get("blades", 2 if shell else 3))
-	var pitch: float = float(prop.get("pitch_deg", 14.0))
+	var pitch: float = rad_to_deg(atan(float(prop.get("pitch_m", 0.109)) / (PI * diameter * 0.75)))
 
-	var plan: Array = _motor_plan(layout)
-	var angles: Array = plan[0]
-	var dirs: Array = plan[1]
-	var coax: bool = layout.contains("coax") or layout.contains("x8")
-	var unique: int = 4 if coax else angles.size()
-	var min_arm: float = diameter * 0.55 / sin(PI / maxf(unique, 3.0))
-	var arm: float = float(frame.get("arm_length_m", maxf(min_arm, 0.08)))
-
+	var arm: float = float(frame.get("arm_len_m", maxf(diameter * 0.8, 0.08)))
 	var positions: Array = []
-	for i in angles.size():
-		var a: float = deg_to_rad(float(angles[i]))
-		var y: float = -0.014 if coax and i >= 4 else 0.014
-		positions.append(Vector3(sin(a) * arm, y, -cos(a) * arm))
-	var custom: Variant = config.get("motor_positions")
-	if custom is Array and custom.size() == positions.size():
-		for i in positions.size():
-			positions[i] = _to_vec3(custom[i], positions[i])
+	var dirs: Array = []
+	var layout: Variant = config.get("motor_layout", frame.get("motor_layout", []))
+	if layout is Array:
+		for entry in layout:
+			if entry is Dictionary:
+				var p: Vector3 = _to_vec3(entry.get("pos"), Vector3.ZERO)
+				p.y = -0.014 if p.y < 0.0 else 0.014
+				positions.append(p)
+				dirs.append(int(entry.get("dir", 1)))
+	if positions.is_empty():
+		var count: int = int(config.get("motor_count", 4))
+		var plan: Array = _motor_plan("hex" if count == 6 else ("octo" if count == 8 else "quad"))
+		for i in plan[0].size():
+			var angle: float = deg_to_rad(float(plan[0][i]))
+			positions.append(Vector3(sin(angle) * arm, 0.014, -cos(angle) * arm))
+			dirs.append(plan[1][i])
+	var coax: bool = false
+	var reach: float = 0.0
+	for p in positions:
+		coax = coax or p.y < 0.0
+		reach = maxf(reach, Vector2(p.x, p.z).length())
 
 	_build_frame(frame, positions, diameter, ducted, shell, kind)
 	_build_motors_props(positions, dirs, coax, diameter, blades, pitch, prop)
@@ -80,12 +86,13 @@ func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
 	_build_camera()
 	_build_vtx(shell)
 	var payload_pos := Vector3(0, -0.028, 0)
-	_bounding_radius = arm + diameter * 0.5
+	_bounding_radius = reach + diameter * 0.5
 	_build_payload(payload_pos)
+	_build_receiver()
 	_build_leds(positions)
 
-	var wires: Node3D = WireHarnessBuilder.new().build_wires(self, config, positions, battery_pos, fc_pos, esc_pos, payload_pos)
-	_groups["WiresGroup"] = wires
+	_wire_args = [positions, battery_pos, fc_pos, esc_pos, payload_pos]
+	_build_wire_group()
 
 	for group_name in _groups:
 		_base_pos[group_name] = _groups[group_name].position
@@ -121,13 +128,12 @@ func _put(group_name: String, node: Node3D) -> Node3D:
 func _id(slot: String, fallback: String) -> String:
 	return PartGeometryLib.part_id(_config, slot, fallback)
 
-func _spec(id: String) -> Dictionary:
+func _spec(slot: String, id: String) -> Dictionary:
 	if _catalog != null:
-		for method in ["get_part", "get_part_by_id"]:
-			if _catalog.has_method(method):
-				var result: Variant = _catalog.call(method, id)
-				if result is Dictionary:
-					return result
+		if _catalog.has_method("get_part"):
+			var result: Variant = _catalog.call("get_part", slot, id)
+			if result is Dictionary:
+				return result
 	return {}
 
 func _color(spec: Dictionary, fallback: String) -> String:
@@ -162,8 +168,9 @@ func _motor_plan(layout: String) -> Array:
 func _build_frame(frame: Dictionary, positions: Array, diameter: float, ducted: bool, shell: bool, kind: String) -> void:
 	var carbon: StandardMaterial3D = PartGeometryLib.get_carbon_material()
 	var alu: StandardMaterial3D = _mat(_color(frame, "#3b82f6"), 0.85, 0.3)
+	var scale_xz: float = clampf(float(frame.get("arm_len_m", 0.11)) / 0.11, 0.7, 2.0)
 	for y in [0.0, 0.028]:
-		_put("FrameGroup", PartGeometryLib.make_box(Vector3(0.05, 0.004, 0.11), carbon, Vector3(0, y, 0)))
+		_put("FrameGroup", PartGeometryLib.make_box(Vector3(0.05 * scale_xz, 0.004, 0.11 * scale_xz), carbon, Vector3(0, y, 0)))
 	for x in [-0.021, 0.021]:
 		for z in [-0.045, 0.045]:
 			_put("FrameGroup", PartGeometryLib.make_cylinder(0.0028, 0.028, alu, Vector3(x, 0.014, z), -1.0, 8))
@@ -191,7 +198,7 @@ func _build_frame(frame: Dictionary, positions: Array, diameter: float, ducted: 
 		_put("BodyShell", hull)
 		_put("BodyShell", PartGeometryLib.make_box(Vector3(0.02, 0.003, 0.065), _mat("#1f2937", 0.3, 0.2), Vector3(0, 0.069, 0)))
 
-	if kind.contains("fold") or kind.contains("heavy") or kind.contains("hex") or kind.contains("octo"):
+	if kind.contains("fold") or kind.contains("heavy") or kind.contains("hex") or kind.contains("octo") or kind.contains("industrial") or kind.contains("x_class") or kind.contains("10in"):
 		var gear: StandardMaterial3D = _mat("#22252b", 0.3, 0.5)
 		for x in [-0.04, 0.04]:
 			for z in [-0.035, 0.035]:
@@ -199,7 +206,7 @@ func _build_frame(frame: Dictionary, positions: Array, diameter: float, ducted: 
 			_put("FrameGroup", PartGeometryLib.make_tube_between(Vector3(x * 1.4, -0.065, -0.06), Vector3(x * 1.4, -0.065, 0.06), 0.004, gear))
 
 func _build_motors_props(positions: Array, dirs: Array, coax: bool, diameter: float, blades: int, pitch: float, prop: Dictionary) -> void:
-	var motor: Dictionary = _spec(_id("motor", "motor_2207"))
+	var motor: Dictionary = _spec("motor", _id("motor", "bl_2207_1950kv"))
 	var bell: StandardMaterial3D = _mat(_color(motor, "#d6336c"), 0.9, 0.25)
 	var copper: StandardMaterial3D = _mat("#c46a32", 0.8, 0.35)
 	var steel: StandardMaterial3D = _mat("#cfd4da", 1.0, 0.2)
@@ -234,7 +241,7 @@ func _build_electronics(esc_pos: Vector3, fc_pos: Vector3) -> void:
 		for z in [-0.012, 0.012]:
 			_put("EscBoard", PartGeometryLib.make_box(Vector3(0.007, 0.003, 0.007), chip, esc_pos + Vector3(x, 0.003, z)))
 
-	var fc_id: String = _id("fc", "stm32_f405")
+	var fc_id: String = _id("fc", "stm32_f722_pro")
 	if fc_id.begins_with("smart_gps_"):
 		_put("FcBoard", PartGeometryLib.make_box(Vector3(0.036, 0.008, 0.038), _mat("#e5e7eb", 0.05, 0.3), fc_pos))
 		_put("FcBoard", PartGeometryLib.make_cylinder(0.011, 0.004, _mat("#9ca3af", 0.2, 0.4), fc_pos + Vector3(0, 0.006, 0)))
@@ -253,10 +260,10 @@ func _build_electronics(esc_pos: Vector3, fc_pos: Vector3) -> void:
 		_put("FcBoard", PartGeometryLib.make_box(Vector3(0.009, 0.005, 0.008), _mat("#cfd4da", 1.0, 0.25), fc_pos + Vector3(0, 0.0035, -0.017)))
 
 func _build_battery(pos: Vector3) -> void:
-	var id: String = _id("battery", "lipo_4s_1500")
+	var id: String = _id("battery", "lipo_6s_1300mah_120c")
 	if id == "none":
 		return
-	var spec: Dictionary = _spec(id)
+	var spec: Dictionary = _spec("battery", id)
 	_groups["BatteryGroup"].position = pos
 	var grow: float = clampf(float(spec.get("capacity_mah", 1500)) / 1500.0, 0.4, 3.0)
 	var size := Vector3(0.035, 0.032, 0.075) * pow(grow, 0.333)
@@ -267,14 +274,14 @@ func _build_battery(pos: Vector3) -> void:
 		_put("BatteryGroup", PartGeometryLib.make_box(Vector3(size.x + 0.003, size.y + 0.003, 0.009), velcro, Vector3(0, 0, size.z * z)))
 
 func _build_camera() -> void:
-	var id: String = _id("camera", "cam_basic")
-	var gimbal: bool = id == "cam_cinema_4k_gimbal"
+	var id: String = _id("camera", "cam_analog_1200tvl")
+	var gimbal: bool = id.contains("gimbal")
 	var tilt: float = 0.0 if gimbal else deg_to_rad(float(_config.get("camera_tilt_deg", 15.0)))
 	var pos := Vector3(0, -0.035, -0.068) if gimbal else Vector3(0, 0.016, -0.064)
 	_camera_mount = Transform3D(Basis(Vector3.RIGHT, tilt), pos + Vector3(0, 0, -0.022))
-	if id == "none":
+	if id in ["cam_none", "none", ""]:
 		return
-	var spec: Dictionary = _spec(id)
+	var spec: Dictionary = _spec("camera", id)
 	var body: StandardMaterial3D = _mat(_color(spec, "#25262b"), 0.6, 0.35)
 	var head := Node3D.new()
 	head.position = pos
@@ -302,11 +309,11 @@ func _build_camera() -> void:
 			_put("CameraGroup", PartGeometryLib.make_sphere(0.0055, arm, p))
 
 func _build_vtx(folding: bool) -> void:
-	var id: String = _id("vtx", "vtx_basic")
-	if id == "none":
+	var id: String = _id("vtx", "vtx_analog_600mw")
+	if id in ["vtx_none", "none", ""]:
 		return
 	var black: StandardMaterial3D = _mat("#17181b", 0.2, 0.5)
-	var accent: StandardMaterial3D = _mat(_color(_spec(id), "#e8590c"), 0.3, 0.4)
+	var accent: StandardMaterial3D = _mat(_color(_spec("vtx", id), "#e8590c"), 0.3, 0.4)
 	if folding:
 		for x in [-0.02, 0.02]:
 			_put("VtxGroup", PartGeometryLib.make_tube_between(Vector3(x, 0.028, 0.055), Vector3(x * 2.0, 0.065, 0.085), 0.0028, black))
@@ -322,7 +329,7 @@ func _build_payload(pos: Vector3) -> void:
 	var id: String = _id("payload", "none")
 	if id == "none" or id.is_empty():
 		return
-	var spec: Dictionary = _spec(id)
+	var spec: Dictionary = _spec("payload", id)
 	var dark: StandardMaterial3D = _mat("#343a40", 0.6, 0.4)
 	if id.contains("bumper") or id.contains("guard"):
 		var ring_mat: StandardMaterial3D = _mat(_color(spec, "#fab005"), 0.1, 0.6)
@@ -437,13 +444,49 @@ func _refresh_overlays() -> void:
 	if _overheat:
 		_set_overlay("EscBoard", _heat_mat)
 	var slots: Dictionary = {
-		"frame": "FrameGroup", "motor": "MotorsGroup", "prop": "PropsGroup",
+		"frame": "FrameGroup", "motor": "MotorsGroup", "prop": "PropsGroup", "propeller": "PropsGroup", "receiver": "ReceiverGroup",
 		"esc": "EscBoard", "fc": "FcBoard", "battery": "BatteryGroup",
 		"camera": "CameraGroup", "vtx": "VtxGroup", "payload": "PayloadGroup",
 		"led": "LedsGroup", "wiring": "WiresGroup"
 	}
 	if slots.has(_highlight_slot):
 		_set_overlay(slots[_highlight_slot], _hl_mat)
+
+func _build_receiver() -> void:
+	var id: String = _id("receiver", "")
+	if id in ["none", ""]:
+		return
+	var spec: Dictionary = _spec("receiver", id)
+	var pos := Vector3(0, 0.012, 0.038)
+	_put("ReceiverGroup", PartGeometryLib.make_box(Vector3(0.018, 0.005, 0.012), _mat(_color(spec, "#1f6f4a"), 0.2, 0.5), pos))
+	var black: StandardMaterial3D = _mat("#17181b", 0.2, 0.5)
+	for x in [-1.0, 1.0]:
+		_put("ReceiverGroup", PartGeometryLib.make_tube_between(pos + Vector3(x * 0.007, 0, 0.004), pos + Vector3(x * 0.038, 0.012, 0.035), 0.0009, black))
+
+func _build_wire_group() -> void:
+	_groups["WiresGroup"] = WireHarnessBuilder.new().build_wires(self, _config, _wire_args[0], _wire_args[1], _wire_args[2], _wire_args[3], _wire_args[4])
+	_groups["WiresGroup"].visible = not _exploded
+
+## Geser baterai tanpa membangun ulang seluruh drone.
+func set_battery_offset(offset: Vector3) -> void:
+	if not _groups.has("BatteryGroup") or _wire_args.is_empty():
+		return
+	if _tween != null:
+		_tween.kill()
+		_tween = null
+		_apply_explode(false)
+	_base_pos["BatteryGroup"] = offset
+	_groups["BatteryGroup"].position = offset + Vector3(0, 0.11 if _exploded else 0.0, 0)
+	_wire_args[1] = offset
+	var old: Node3D = _groups["WiresGroup"]
+	remove_child(old)
+	old.queue_free()
+	_build_wire_group()
+	_base_pos["WiresGroup"] = _groups["WiresGroup"].position
+	_refresh_overlays()
+
+func get_prop_nodes() -> Array:
+	return prop_nodes
 
 func get_camera_mount_transform() -> Transform3D:
 	return _camera_mount
@@ -459,7 +502,7 @@ func _apply_explode(animate: bool) -> void:
 	var offsets: Dictionary = {
 		"BodyShell": 0.19, "PropsGroup": 0.15, "BatteryGroup": 0.11, "MotorsGroup": 0.06,
 		"FcBoard": 0.07, "EscBoard": 0.035, "VtxGroup": 0.09, "PayloadGroup": -0.08,
-		"CameraGroup": -0.035, "LedsGroup": -0.03
+		"CameraGroup": -0.035, "LedsGroup": -0.03, "ReceiverGroup": 0.08
 	}
 	if _groups.has("WiresGroup"):
 		_groups["WiresGroup"].visible = not _exploded
