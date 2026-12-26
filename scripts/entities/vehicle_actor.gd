@@ -1,0 +1,475 @@
+class_name VehicleActor
+extends CharacterBody3D
+## Mobil/motor yang bisa dihancurkan. File ini juga memuat helper prosedural
+## (static) dan kelas Creature yang dipakai manager NPC & satwa.
+
+const LAYER_VEHICLE := 8
+const LANE := 3.0
+const GRAVITY := 18.0
+const VIEW_RANGE := 260.0
+
+static var _mats: Dictionary = {}
+
+# ---------------------------------------------------------------- helper ---
+static func mat(color: Color, glow: bool = false) -> StandardMaterial3D:
+	var key := color.to_html() + str(glow)
+	if not _mats.has(key):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = color
+		m.roughness = 0.7
+		if color.a < 1.0:
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		if glow:
+			m.emission_enabled = true
+			m.emission = color
+		_mats[key] = m
+	return _mats[key]
+
+static func part(parent: Node3D, mesh: PrimitiveMesh, pos: Vector3, color: Color, glow: bool = false) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mesh.material = mat(color, glow)
+	mi.mesh = mesh
+	mi.position = pos
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = VIEW_RANGE
+	parent.add_child(mi)
+	return mi
+
+static func box(parent: Node3D, size: Vector3, pos: Vector3, color: Color, glow: bool = false) -> MeshInstance3D:
+	var m := BoxMesh.new()
+	m.size = size
+	return part(parent, m, pos, color, glow)
+
+static func ball(parent: Node3D, radius: float, pos: Vector3, color: Color) -> MeshInstance3D:
+	var m := SphereMesh.new()
+	m.radius = radius
+	m.height = radius * 2.0
+	m.radial_segments = 8
+	m.rings = 4
+	return part(parent, m, pos, color)
+
+static func pivot(parent: Node3D, pos: Vector3) -> Node3D:
+	var n := Node3D.new()
+	n.position = pos
+	parent.add_child(n)
+	return n
+
+static func shape(body: CollisionObject3D, size: Vector3, pos: Vector3) -> void:
+	var cs := CollisionShape3D.new()
+	var b := BoxShape3D.new()
+	b.size = size
+	cs.shape = b
+	cs.position = pos
+	body.add_child(cs)
+
+static func char_meshes(node: Node, burnt: bool) -> void:
+	if node is MeshInstance3D:
+		node.material_override = mat(Color(0.07, 0.06, 0.05)) if burnt else null
+	for c in node.get_children():
+		char_meshes(c, burnt)
+
+static func ground(height_fn: Callable, x: float, z: float) -> float:
+	if height_fn.is_valid():
+		return float(height_fn.call(x, z))
+	return 0.0
+
+static func emit_destroyed(from: Node, type: String, pos: Vector3, points: int) -> void:
+	var bus := from.get_node_or_null("/root/EventBus")
+	if bus and bus.has_signal("entity_destroyed"):
+		bus.emit_signal("entity_destroyed", type, pos, points)
+
+static func result(hit: bool, destroyed: bool, type: String, points: int, zone: String) -> Dictionary:
+	return {"hit": hit, "destroyed": destroyed, "entity_type": type, "points": points, "armor_zone": zone}
+
+static func find_drone(from: Node) -> Node3D:
+	for g in ["drone", "player_drone", "player"]:
+		var n := from.get_tree().get_first_node_in_group(g)
+		if n is Node3D:
+			return n
+	return null
+
+# ------------------------------------------------- basis NPC & satwa -------
+class Creature extends StaticBody3D:
+	var entity_type := "wildlife"
+	var points := 50
+	var zone := "body"
+	var is_destroyed := false
+	var kill_damage := 5.0
+	var rest_offset := 0.3
+	var respawn_delay := 8.0
+	var height_fn := Callable()
+	var panic_time := 0.0
+	var threat := Vector3.ZERO
+	var vel := Vector3.ZERO
+	var spin := Vector3.ZERO
+	var timer := 0.0
+
+	func _init() -> void:
+		collision_layer = 32
+		collision_mask = 0
+		add_to_group("damageable")
+
+	func panic(from: Vector3, seconds: float = 4.0) -> void:
+		threat = from
+		panic_time = maxf(panic_time, seconds)
+
+	func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, source_type: String) -> Dictionary:
+		if is_destroyed:
+			return {"hit": false, "destroyed": false, "entity_type": entity_type, "points": 0, "armor_zone": zone}
+		panic(hit_pos)
+		if damage < kill_damage and impulse.length() < 3.0:
+			return {"hit": true, "destroyed": false, "entity_type": entity_type, "points": 0, "armor_zone": zone}
+		is_destroyed = true
+		timer = respawn_delay
+		vel = impulse.limit_length(16.0) + Vector3(0, 5, 0)
+		spin = Vector3(randf_range(-8, 8), randf_range(-4, 4), randf_range(-8, 8))
+		# nonaktifkan tabrakan supaya drone tidak nyangkut di bangkai
+		set_deferred("collision_layer", 0)
+		var bus := get_node_or_null("/root/EventBus")
+		if bus and bus.has_signal("entity_destroyed"):
+			bus.emit_signal("entity_destroyed", entity_type, global_position, points)
+		return {"hit": true, "destroyed": true, "entity_type": entity_type, "points": points, "armor_zone": zone}
+
+	func _physics_process(delta: float) -> void:
+		if not is_destroyed:
+			panic_time = maxf(panic_time - delta, 0.0)
+			alive_update(delta)
+			return
+		timer -= delta
+		vel.y -= 18.0 * delta
+		position += vel * delta
+		rotation += spin * delta
+		var g := rest_offset
+		if height_fn.is_valid():
+			g += float(height_fn.call(position.x, position.z))
+		if position.y < g:
+			position.y = g
+			vel = Vector3(vel.x * 0.6, absf(vel.y) * 0.3, vel.z * 0.6)
+			spin *= 0.5
+		if timer <= 0.0:
+			revive()
+
+	func revive() -> void:
+		is_destroyed = false
+		panic_time = 0.0
+		vel = Vector3.ZERO
+		spin = Vector3.ZERO
+		rotation = Vector3.ZERO
+		collision_layer = 32
+		respawn()
+
+	func alive_update(_delta: float) -> void:
+		pass
+
+	func respawn() -> void:
+		pass
+
+# -------------------------------------------------------------- kendaraan --
+var vehicle_type := "car"
+var hp := 70.0
+var max_hp := 70.0
+var is_destroyed := false
+var neighbors: Array = []
+var height_fn := Callable()
+var roads_x: Array = []
+var roads_z: Array = []
+
+var _node := Vector2i.ZERO
+var _dir := Vector2i(1, 0)
+var _next_dir := Vector2i(1, 0)
+var _target := Vector3.ZERO
+var _speed := 0.0
+var _cruise := 11.0
+var _stuck := 0.0
+var _ignore := 0.0
+var _spin := Vector3.ZERO
+var _timer := 0.0
+var _wheels: Array[Node3D] = []
+var _visual: Node3D
+var _rider: Node3D
+var _rider_vel := Vector3.ZERO
+var _smoke: CPUParticles3D
+var _fire: CPUParticles3D
+
+func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
+	vehicle_type = type
+	roads_x = xs
+	roads_z = zs
+	height_fn = h
+	max_hp = 70.0 if type == "car" else 35.0
+	_cruise = randf_range(8.0, 13.0) if type == "car" else randf_range(10.0, 16.0)
+	collision_layer = LAYER_VEHICLE
+	collision_mask = 0
+	add_to_group("damageable")
+	_visual = pivot(self, Vector3.ZERO)
+	if type == "car":
+		_build_car()
+		shape(self, Vector3(2.0, 1.5, 4.2), Vector3(0, 0.85, 0))
+	else:
+		_build_motorcycle()
+		shape(self, Vector3(0.8, 1.8, 2.2), Vector3(0, 0.95, 0))
+	respawn()
+
+func _wheel(pos: Vector3, radius: float, width: float) -> void:
+	var w := pivot(_visual, pos)
+	var tire := CylinderMesh.new()
+	tire.top_radius = radius
+	tire.bottom_radius = radius
+	tire.height = width
+	tire.radial_segments = 10
+	tire.rings = 0
+	part(w, tire, Vector3.ZERO, Color(0.08, 0.08, 0.08)).rotation.z = PI / 2.0
+	# palang pelek supaya putaran roda terlihat
+	box(w, Vector3(width + 0.02, radius * 1.5, 0.08), Vector3.ZERO, Color(0.7, 0.7, 0.75))
+	_wheels.append(w)
+
+func _build_car() -> void:
+	var paint := Color.from_hsv(randf(), 0.8, 0.95)
+	var suv := randf() < 0.4
+	var cab_h := 0.8 if suv else 0.6
+	var cab_len := 2.5 if suv else 1.9
+	var cab_z := 0.55 if suv else 0.25
+	box(_visual, Vector3(1.9, 0.65, 4.1), Vector3(0, 0.7, 0), paint)
+	box(_visual, Vector3(1.7, cab_h, cab_len), Vector3(0, 1.02 + cab_h * 0.5, cab_z), Color(0.35, 0.65, 0.85, 0.65))
+	box(_visual, Vector3(1.75, 0.1, cab_len * 0.85), Vector3(0, 1.07 + cab_h, cab_z), paint)
+	for sx in [-0.65, 0.65]:
+		box(_visual, Vector3(0.4, 0.18, 0.06), Vector3(sx, 0.75, -2.07), Color(1.0, 0.95, 0.7), true)
+		box(_visual, Vector3(0.4, 0.18, 0.06), Vector3(sx, 0.75, 2.07), Color(0.9, 0.05, 0.05), true)
+	for sx in [-0.95, 0.95]:
+		for sz in [-1.35, 1.35]:
+			_wheel(Vector3(sx, 0.42, sz), 0.42, 0.3)
+
+func _build_motorcycle() -> void:
+	var paint := Color.from_hsv(randf(), 0.85, 0.9)
+	var dark := Color(0.12, 0.12, 0.14)
+	_wheel(Vector3(0, 0.38, -0.8), 0.38, 0.14)
+	_wheel(Vector3(0, 0.38, 0.8), 0.38, 0.16)
+	box(_visual, Vector3(0.34, 0.35, 1.2), Vector3(0, 0.62, 0), paint)
+	box(_visual, Vector3(0.3, 0.12, 0.7), Vector3(0, 0.85, 0.3), dark) # jok
+	box(_visual, Vector3(0.1, 0.75, 0.1), Vector3(0, 0.75, -0.7), dark).rotation.x = 0.35 # garpu
+	box(_visual, Vector3(0.8, 0.07, 0.07), Vector3(0, 1.12, -0.55), dark) # stang
+	box(_visual, Vector3(0.12, 0.12, 0.8), Vector3(0.24, 0.4, 0.65), Color(0.7, 0.7, 0.72)) # knalpot
+	box(_visual, Vector3(0.22, 0.16, 0.08), Vector3(0, 0.9, -0.8), Color(1.0, 0.95, 0.7), true)
+	box(_visual, Vector3(0.18, 0.1, 0.06), Vector3(0, 0.75, 1.0), Color(0.9, 0.05, 0.05), true)
+	_rider = pivot(_visual, Vector3(0, 0.95, 0.15))
+	var shirt := Color.from_hsv(randf(), 0.7, 0.85)
+	box(_rider, Vector3(0.45, 0.65, 0.3), Vector3(0, 0.33, 0), shirt).rotation.x = -0.3
+	ball(_rider, 0.2, Vector3(0, 0.84, -0.18), paint) # helm
+	for sx in [-0.16, 0.16]:
+		box(_rider, Vector3(0.14, 0.16, 0.55), Vector3(sx, 0.0, -0.2), dark)
+		box(_rider, Vector3(0.13, 0.5, 0.14), Vector3(sx, -0.25, -0.45), dark)
+		box(_rider, Vector3(0.1, 0.1, 0.55), Vector3(sx * 1.8, 0.4, -0.35), shirt)
+
+# ------------------------------------------------------------------ rute ---
+func _valid(n: Vector2i) -> bool:
+	return n.x >= 0 and n.y >= 0 and n.x < roads_x.size() and n.y < roads_z.size()
+
+func _choose_dir(at: Vector2i, incoming: Vector2i) -> Vector2i:
+	var left := Vector2i(incoming.y, -incoming.x)
+	var right := Vector2i(-incoming.y, incoming.x)
+	var options: Array[Vector2i] = []
+	for d: Vector2i in [incoming, incoming, left, right]:
+		if _valid(at + d):
+			options.append(d)
+	if options.is_empty():
+		return -incoming
+	return options[randi() % options.size()]
+
+func _lane_offset(d: Vector2i) -> Vector3:
+	return Vector3(-d.y, 0, d.x) * LANE
+
+func _corner(n: Vector2i, d_in: Vector2i, d_out: Vector2i) -> Vector3:
+	var p := Vector3(float(roads_x[n.x]), 0, float(roads_z[n.y])) + _lane_offset(d_in)
+	if d_in.x * d_out.x + d_in.y * d_out.y == 0:
+		p += _lane_offset(d_out)
+	return p
+
+func respawn() -> void:
+	is_destroyed = false
+	hp = max_hp
+	_timer = 0.0
+	_speed = 0.0
+	_stuck = 0.0
+	velocity = Vector3.ZERO
+	rotation = Vector3.ZERO
+	collision_layer = LAYER_VEHICLE
+	char_meshes(_visual, false)
+	if _smoke:
+		_smoke.emitting = false
+		_fire.emitting = false
+	if _rider:
+		_rider.top_level = false
+		_rider.transform = Transform3D(Basis(), Vector3(0, 0.95, 0.15))
+	for _attempt in 12:
+		var start := Vector2i(randi() % roads_x.size(), randi() % roads_z.size())
+		var dirs: Array[Vector2i] = []
+		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			if _valid(start + d):
+				dirs.append(d)
+		_dir = dirs[randi() % dirs.size()]
+		_node = start + _dir
+		_next_dir = _choose_dir(_node, _dir)
+		_target = _corner(_node, _dir, _next_dir)
+		var from := Vector3(float(roads_x[start.x]), 0, float(roads_z[start.y])) + _lane_offset(_dir)
+		position = from.lerp(_target, randf_range(0.1, 0.8))
+		position.y = ground(height_fn, position.x, position.z)
+		if _is_clear(8.0):
+			break
+	rotation.y = atan2(-float(_dir.x), -float(_dir.y))
+
+func _is_clear(dist: float) -> bool:
+	for o in neighbors:
+		if o != self and is_instance_valid(o) and position.distance_to(o.position) < dist:
+			return false
+	return true
+
+func _blocked_ahead(fwd: Vector3) -> float:
+	var nearest := INF
+	for o in neighbors:
+		if o == self or o.is_destroyed:
+			continue
+		var rel: Vector3 = o.position - position
+		var along := rel.dot(fwd)
+		if along > 0.0 and along < 12.0 and (rel - fwd * along).length() < 1.8:
+			nearest = minf(nearest, along)
+	return nearest
+
+func _physics_process(delta: float) -> void:
+	if is_destroyed:
+		_tumble(delta)
+		return
+	var to := _target - position
+	to.y = 0.0
+	if to.length() < maxf(1.0, _speed * delta * 1.5):
+		_node += _next_dir
+		_dir = _next_dir
+		if not _valid(_node):
+			respawn()
+			return
+		_next_dir = _choose_dir(_node, _dir)
+		_target = _corner(_node, _dir, _next_dir)
+		to = _target - position
+		to.y = 0.0
+	var fwd := to.normalized()
+	var want := _cruise
+	_ignore = maxf(_ignore - delta, 0.0)
+	if _ignore <= 0.0:
+		var gap := _blocked_ahead(fwd)
+		if gap < INF:
+			want = _cruise * clampf((gap - 5.0) / 7.0, 0.0, 1.0)
+	# cegah deadlock di persimpangan
+	_stuck = _stuck + delta if want < 0.5 else 0.0
+	if _stuck > 3.0:
+		_ignore = 1.5
+		_stuck = 0.0
+	_speed = move_toward(_speed, want, (20.0 if want < _speed else 6.0) * delta)
+	position += fwd * _speed * delta
+	position.y = ground(height_fn, position.x, position.z)
+	rotation.y = lerp_angle(rotation.y, atan2(-fwd.x, -fwd.z), minf(delta * 9.0, 1.0))
+	for w in _wheels:
+		w.rotate_x(-_speed * delta / 0.4)
+
+# ---------------------------------------------------------------- damage ---
+func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, source_type: String) -> Dictionary:
+	if is_destroyed:
+		return result(false, false, "vehicle", 0, "wreck")
+	var local := to_local(hit_pos)
+	var zone := "side"
+	var multiplier := 1.0
+	if local.y > 1.35:
+		zone = "roof" if vehicle_type == "car" else "rider"
+		multiplier = 1.3
+	elif local.z < -1.0:
+		zone = "front"
+		multiplier = 0.85
+	elif local.z > 1.0:
+		zone = "rear"
+		multiplier = 1.1
+	var kind := source_type.to_lower()
+	var explosive := "payload" in kind or "explo" in kind or "bomb" in kind
+	hp -= maxf(damage, 0.0) * multiplier
+	if hp > 0.0:
+		if hp < max_hp * 0.5:
+			_ensure_particles()
+			_smoke.emitting = true
+		_speed *= 0.4
+		return result(true, false, "vehicle", 0, zone)
+	var points := 150 if vehicle_type == "car" else 100
+	_destroy(impulse, explosive)
+	emit_destroyed(self, "vehicle", global_position, points)
+	return result(true, true, "vehicle", points, zone)
+
+func _destroy(impulse: Vector3, explosive: bool) -> void:
+	is_destroyed = true
+	hp = 0.0
+	_timer = randf_range(10.0, 16.0)
+	var boost := 1.5 if explosive else 1.0
+	velocity = (impulse * boost).limit_length(20.0) + Vector3(0, 7.0 * boost, 0)
+	_spin = Vector3(randf_range(-6, 6), randf_range(-5, 5), randf_range(-6, 6)) * boost
+	set_deferred("collision_layer", 0)
+	char_meshes(_visual, true)
+	_ensure_particles()
+	_smoke.emitting = true
+	_fire.emitting = true
+	if _rider:
+		var where := _rider.global_transform
+		_rider.top_level = true
+		_rider.global_transform = where
+		_rider_vel = velocity * 0.6 + Vector3(randf_range(-4, 4), 6.0, randf_range(-4, 4))
+
+func _tumble(delta: float) -> void:
+	_timer -= delta
+	velocity.y -= GRAVITY * delta
+	position += velocity * delta
+	rotation += _spin * delta
+	var g := ground(height_fn, position.x, position.z) + 0.5
+	if position.y < g:
+		position.y = g
+		velocity = Vector3(velocity.x * 0.65, absf(velocity.y) * 0.35, velocity.z * 0.65)
+		_spin *= 0.55
+		if absf(velocity.y) < 1.0:
+			velocity.y = 0.0
+	if _rider and _rider.top_level:
+		_rider_vel.y -= GRAVITY * delta
+		_rider.global_position += _rider_vel * delta
+		_rider.rotate_x(7.0 * delta)
+		var rg := ground(height_fn, _rider.global_position.x, _rider.global_position.z) + 0.3
+		if _rider.global_position.y < rg:
+			_rider.global_position.y = rg
+			_rider_vel = Vector3.ZERO
+	if _timer < 6.0:
+		_fire.emitting = false
+	if _timer <= 0.0:
+		respawn()
+
+func _ensure_particles() -> void:
+	if _smoke:
+		return
+	_smoke = _particles(Color(0.05, 0.05, 0.05, 0.7), 14, 1.8, 0.9, 2.5)
+	_fire = _particles(Color(1.0, 0.45, 0.05, 0.9), 10, 0.6, 0.55, 1.8)
+
+func _particles(color: Color, amount: int, life: float, size: float, rise: float) -> CPUParticles3D:
+	var p := CPUParticles3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(size, size)
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	quad.material = m
+	p.mesh = quad
+	p.amount = amount
+	p.lifetime = life
+	p.local_coords = false
+	p.direction = Vector3.UP
+	p.spread = 20.0
+	p.gravity = Vector3.ZERO
+	p.initial_velocity_min = rise * 0.6
+	p.initial_velocity_max = rise
+	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	p.emission_sphere_radius = 0.5
+	p.position = Vector3(0, 1.0, 0)
+	p.emitting = false
+	add_child(p)
+	return p
