@@ -6,6 +6,12 @@ extends RefCounted
 ##   thrust = kt_coeff * RHO * n^2 * D^4   (N)
 ##   torsi  = kq_coeff * RHO * n^2 * D^5   (Nm)
 
+const OPTIONAL_NONE: Dictionary = {
+	"camera": "cam_none",
+	"vtx": "vtx_none",
+	"payload": "none",
+}
+
 const RHO := 1.225
 const GRAVITY := 9.81
 const USABLE_CAPACITY := 0.8
@@ -286,3 +292,52 @@ static func compute_drone_metrics(config: Dictionary) -> Dictionary:
 		"esc_current_ok": esc_current_ok,
 		"esc_battery_compatible": esc_voltage_ok and esc_current_ok,
 	}
+
+static func resolve_slot(slot: String) -> String:
+	var s: String = slot.strip_edges().to_lower()
+	match s:
+		"prop", "props", "propellers":
+			return "propeller"
+		"batt", "bat":
+			return "battery"
+		"cam":
+			return "camera"
+		"rx":
+			return "receiver"
+		"flight_controller":
+			return "fc"
+		_:
+			return s
+
+static func normalize_parts(raw_parts: Variant) -> Dictionary:
+	var src: Dictionary = raw_parts if raw_parts is Dictionary else {}
+	var out: Dictionary = {}
+	var opt_defaults: Dictionary = {
+		"camera": "cam_none",
+		"vtx": "vtx_none",
+		"payload": "none",
+	}
+	for k in src.keys():
+		var raw_key: String = str(k)
+		var slot: String = resolve_slot(raw_key)
+		if raw_key == slot:
+			continue
+		var val: Variant = src[k]
+		var blank: bool = val == null or (val is String and str(val).strip_edges().is_empty())
+		if not blank:
+			out[slot] = val
+	for k in src.keys():
+		var raw_key: String = str(k)
+		var slot: String = resolve_slot(raw_key)
+		if raw_key != slot:
+			continue
+		var val: Variant = src[k]
+		var blank: bool = val == null or (val is String and str(val).strip_edges().is_empty())
+		if not out.has(slot) or not blank:
+			out[slot] = "" if val == null else val
+	for opt_slot in opt_defaults.keys():
+		var cur: Variant = out.get(opt_slot, null)
+		var blank: bool = cur == null or (cur is String and str(cur).strip_edges().is_empty())
+		if blank:
+			out[opt_slot] = opt_defaults[opt_slot]
+	return out
