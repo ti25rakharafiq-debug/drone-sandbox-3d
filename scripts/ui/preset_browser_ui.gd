@@ -1,61 +1,39 @@
 class_name PresetBrowserUI
 extends Control
+## Daftar preset + helper UI/tema/katalog yang dipakai seluruh workbench.
 
 signal preset_selected(preset_config: Dictionary)
 
 const CATALOG_PATH := "res://scripts/data/presets_catalog.gd"
+const PARTS_PATH := "res://scripts/data/parts_catalog.gd"
 const TIERS := ["Semua", "Rp100rb-an", "Rp500rb-an", "Rp2-3jt", "Rp5-8jt", "Rp12-15jt", "Rp20jt+"]
 
 var _grid: GridContainer
 var _tier := 0
 
+# ---------- Tema ----------
 static func make_theme() -> Theme:
     var t := Theme.new()
     t.default_font_size = 13
-    var states := {"normal": "252b35", "hover": "313a48", "pressed": "b36b00", "focus": "00000000"}
+    var states := {"normal": "222a36", "hover": "2e3949", "pressed": "1d5f99", "disabled": "181d25"}
     for type in ["Button", "OptionButton"]:
         for s in states:
-            t.set_stylebox(s, type, box(Color(states[s])))
-    t.set_stylebox("panel", "PanelContainer", box(Color("151920ee")))
-    t.set_stylebox("normal", "LineEdit", box(Color("0e1116")))
+            t.set_stylebox(s, type, box(Color(str(states[s]))))
+        t.set_stylebox("focus", type, StyleBoxEmpty.new())
+    t.set_stylebox("panel", "PanelContainer", box(Color("12161df2"), 8))
+    t.set_stylebox("panel", "TabContainer", box(Color("171c25"), 6))
+    t.set_stylebox("tab_selected", "TabContainer", box(Color("1d5f99")))
+    t.set_stylebox("tab_unselected", "TabContainer", box(Color("1b212b")))
+    t.set_stylebox("tab_hovered", "TabContainer", box(Color("2e3949")))
+    t.set_stylebox("normal", "LineEdit", box(Color("0b0e13")))
     return t
 
-static func box(c: Color) -> StyleBoxFlat:
+static func box(c: Color, margin := 6) -> StyleBoxFlat:
     var s := StyleBoxFlat.new()
     s.bg_color = c
-    s.set_corner_radius_all(4)
-    s.set_content_margin_all(6)
+    s.set_corner_radius_all(5)
+    s.set_content_margin_all(margin)
     return s
-
-# Baca data katalog lewat method statis tanpa argumen atau konstanta
-static func read_data(path: String, methods: Array, consts: Array) -> Variant:
-    if not ResourceLoader.exists(path):
-        return null
-    var script: Script = load(path)
-    for wanted in methods:
-        for m in script.get_script_method_list():
-            if m.name == wanted and m.args.size() == m.default_args.size():
-                return script.call(wanted)
-    var map := script.get_script_constant_map()
-    for c in consts:
-        if map.has(c):
-            return map[c]
-    return null
-
-static func to_list(data: Variant) -> Array:
-    var out := []
-    if data is Array:
-        for v in data:
-            if v is Dictionary:
-                out.append(v)
-    elif data is Dictionary:
-        for k in data:
-            if data[k] is Dictionary:
-                var d: Dictionary = data[k].duplicate(true)
-                if not d.has("id"):
-                    d["id"] = str(k)
-                out.append(d)
-    return out
 
 static func label(text: String, color := Color("d7dde8")) -> Label:
     var l := Label.new()
@@ -68,6 +46,7 @@ static func label(text: String, color := Color("d7dde8")) -> Label:
 static func button(text: String, action: Callable) -> Button:
     var b := Button.new()
     b.text = text
+    b.focus_mode = Control.FOCUS_NONE
     b.pressed.connect(action)
     return b
 
@@ -82,8 +61,74 @@ static func scroll_box(parent: Node) -> VBoxContainer:
     s.add_child(v)
     return v
 
+# ---------- Pembacaan katalog ----------
+static func to_list(data: Variant) -> Array:
+    var out := []
+    if data is Array:
+        for v in data:
+            if v is Dictionary:
+                out.append(v.duplicate(true))
+    elif data is Dictionary:
+        for k in data:
+            if data[k] is Dictionary:
+                var d: Dictionary = data[k].duplicate(true)
+                if not d.has("id"):
+                    d["id"] = str(k)
+                out.append(d)
+    return out
+
+static func read_data(path: String, methods: Array, consts: Array) -> Variant:
+    if not ResourceLoader.exists(path):
+        return null
+    var script: Script = load(path)
+    for wanted in methods:
+        for m in script.get_script_method_list():
+            if m.name == wanted and (int(m.flags) & METHOD_FLAG_STATIC) != 0 and m.args.size() == m.default_args.size():
+                return script.call(wanted)
+    var map := script.get_script_constant_map()
+    for c in consts:
+        if map.has(c):
+            return map[c]
+    return null
+
+## Semua part untuk satu slot resmi DroneConfig v2, apa pun bentuk katalognya.
+static func list_parts(slot: String) -> Array:
+    if not ResourceLoader.exists(PARTS_PATH):
+        return []
+    var script: Script = load(PARTS_PATH)
+    # 1) method statis satu argumen
+    for wanted in ["get_parts_for", "get_parts_by_category", "get_parts_by_slot", "get_category", "list_parts", "get_parts", "get_options"]:
+        for m in script.get_script_method_list():
+            if m.name == wanted and (int(m.flags) & METHOD_FLAG_STATIC) != 0 and m.args.size() >= 1 and m.args.size() - m.default_args.size() <= 1:
+                var found := to_list(script.call(wanted, slot))
+                if not found.is_empty():
+                    return found
+    # 2) konstanta / method tanpa argumen
+    var plural: String = "batteries" if slot == "battery" else slot + "s"
+    var names := [slot, plural]
+    var map := script.get_script_constant_map()
+    for c in map:
+        if str(c).to_lower() in names:
+            return to_list(map[c])
+    var sources: Array = map.values()
+    var whole: Variant = read_data(PARTS_PATH, ["get_all_parts", "get_parts", "get_all", "get_catalog"], [])
+    if whole != null:
+        sources.push_front(whole)
+    for data in sources:
+        if data is Dictionary:
+            for key in data:
+                if str(key).to_lower() in names:
+                    return to_list(data[key])
+        var flat := to_list(data).filter(func(p): return str(p.get("slot", p.get("category", p.get("type", "")))).to_lower() in names)
+        if not flat.is_empty():
+            return flat
+    return []
+
+static func list_presets() -> Array:
+    return to_list(read_data(CATALOG_PATH, ["get_all_presets", "get_presets", "get_all"], ["PRESETS", "CATALOG"]))
+
+# ---------- Browser preset ----------
 func _ready() -> void:
-    theme = make_theme()
     var root := VBoxContainer.new()
     add_child(root)
     root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -127,9 +172,9 @@ func refresh_presets() -> void:
     if _grid == null:
         return
     for c in _grid.get_children():
+        _grid.remove_child(c)
         c.queue_free()
-    var data: Variant = read_data(CATALOG_PATH, ["get_all_presets", "get_presets", "get_all"], ["PRESETS", "CATALOG"])
-    for p in to_list(data):
+    for p in list_presets():
         if _tier == 0 or _tier_of(_price(p)) == _tier:
             _grid.add_child(_card(p))
     if _grid.get_child_count() == 0:
@@ -138,24 +183,16 @@ func refresh_presets() -> void:
 func _card(p: Dictionary) -> Control:
     var card := PanelContainer.new()
     card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    card.add_theme_stylebox_override("panel", box(Color("1d222b")))
+    card.add_theme_stylebox_override("panel", box(Color("1d2430")))
     var v := VBoxContainer.new()
     card.add_child(v)
     v.add_child(label(str(p.get("name", p.get("id", "Drone")))))
-    var row := HBoxContainer.new()
-    v.add_child(row)
-    var price_text := str(p.get("price_label", "Rp%drb" % int(_price(p) / 1000.0)))
-    row.add_child(label(price_text, Color("ffb020")))
-    var free := Label.new()
-    free.text = " FREE "
-    free.add_theme_stylebox_override("normal", box(Color("17863b")))
-    row.add_child(free)
+    v.add_child(label(str(p.get("price_label", "Rp%drb" % int(_price(p) / 1000.0))), Color("ffb020")))
     var parts: Dictionary = p.get("parts", {})
-    var motors: Variant = p.get("motor_count", p.get("motors", "?"))
-    var fc: Variant = p.get("mcu", p.get("fc", parts.get("fc", "?")))
-    var cells: Variant = p.get("cells", p.get("battery_s", "?"))
-    var mah: Variant = p.get("mah", p.get("capacity_mah", "?"))
-    var load_g: Variant = p.get("payload_g", p.get("payload", parts.get("payload", "-")))
-    v.add_child(label("Motor: %s | FC: %s\nBaterai: %sS %s mAh\nPayload: %s" % [motors, fc, cells, mah, load_g], Color("93a0b4")))
+    var info := PackedStringArray(["Motor: %s" % str(p.get("motor_count", p.get("motors", "?")))])
+    for key in ["frame", "fc", "battery", "payload"]:
+        if parts.has(key):
+            info.append("%s: %s" % [key.capitalize(), str(parts[key])])
+    v.add_child(label("\n".join(info), Color("93a0b4")))
     v.add_child(button("Pakai Preset", func(): preset_selected.emit(p.duplicate(true))))
     return card
