@@ -96,13 +96,19 @@ func _to_v3(v: Variant) -> Vector3:
 
 func _segments(world_data: Dictionary) -> Array:
 	var out: Array = []
-	for s in world_data.get("sidewalk_segments", []):
+	var raw: Variant = world_data.get("sidewalk_segments", [])
+	if raw is PackedVector3Array:
+		# daftar datar: setiap 2 titik = 1 segmen
+		for i in range(0, raw.size() - 1, 2):
+			out.append([raw[i], raw[i + 1]])
+		raw = []
+	for s in raw:
 		if s is Dictionary:
 			var a: Variant = s.get("start", s.get("from"))
 			var b: Variant = s.get("end", s.get("to"))
 			if a != null and b != null:
 				out.append([_to_v3(a), _to_v3(b)])
-		elif s is Array and s.size() >= 2:
+		elif (s is Array or s is PackedVector3Array or s is PackedVector2Array) and s.size() >= 2:
 			out.append([_to_v3(s[0]), _to_v3(s[1])])
 	if out.is_empty():
 		# trotoar cadangan: 7 m di kedua sisi jalan grid

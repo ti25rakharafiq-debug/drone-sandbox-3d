@@ -62,6 +62,22 @@ class Beast extends Kit.Creature:
 		for i in legs.size():
 			legs[i].rotation.x = sin(phase + (PI if i == 1 or i == 2 else 0.0)) * 0.5
 
+class Camel extends Beast:
+	func build_camel() -> void:
+		points = 90
+		kill_damage = 10.0
+		var coat := Color(0.66, 0.47, 0.24)
+		Kit.box(self, Vector3(0.8, 0.8, 1.9), Vector3(0, 1.6, 0), coat)
+		Kit.ball(self, 0.42, Vector3(0, 2.1, 0.1), coat)
+		Kit.box(self, Vector3(0.28, 1.0, 0.28), Vector3(0, 2.2, -1.0), coat).rotation.x = -0.35
+		Kit.box(self, Vector3(0.34, 0.34, 0.65), Vector3(0, 2.7, -1.35), coat)
+		for sx in [-0.28, 0.28]:
+			for sz in [-0.7, 0.7]:
+				var leg := Kit.pivot(self, Vector3(sx, 1.25, sz))
+				Kit.box(leg, Vector3(0.18, 1.25, 0.18), Vector3(0, -0.62, 0), coat.darkened(0.25))
+				legs.append(leg)
+		Kit.shape(self, Vector3(1.0, 2.9, 2.6), Vector3(0, 1.45, -0.2))
+
 class Bird extends Kit.Creature:
 	var center := Vector3.ZERO
 	var radius := 40.0
@@ -70,10 +86,14 @@ class Bird extends Kit.Creature:
 	var phase := 0.0
 	var wings: Array[Node3D] = []
 
+	var eagle := false
+
 	func build() -> void:
-		points = 60
+		points = 100 if eagle else 60
 		kill_damage = 1.0
 		var feather := Color(0.15, 0.13, 0.12) if randf() < 0.6 else Color(0.9, 0.9, 0.92)
+		if eagle:
+			feather = Color(0.32, 0.18, 0.08)
 		Kit.box(self, Vector3(0.25, 0.22, 0.8), Vector3.ZERO, feather)
 		Kit.box(self, Vector3(0.1, 0.08, 0.2), Vector3(0, 0.02, -0.48), Color.ORANGE)
 		for side in [-1.0, 1.0]:
@@ -83,10 +103,11 @@ class Bird extends Kit.Creature:
 		Kit.shape(self, Vector3(2.0, 0.6, 1.0), Vector3.ZERO)
 
 	func respawn() -> void:
-		radius = randf_range(20.0, 70.0)
+		radius = randf_range(50.0, 130.0) if eagle else randf_range(20.0, 70.0)
 		angle = randf() * TAU
 		speed = randf_range(7.0, 12.0)
-		center.y = randf_range(40.0, 105.0)
+		# ketinggian relatif terhadap terrain supaya tidak menembus bukit
+		center.y = Kit.ground(height_fn, center.x, center.z) + randf_range(40.0, 105.0)
 		_orbit()
 
 	func _orbit() -> void:
@@ -140,6 +161,8 @@ class Fish extends Kit.Creature:
 @export var beast_count := 18
 @export var bird_count := 14
 @export var fish_count := 30
+@export var camel_count := 6
+@export var eagle_count := 4
 
 var _animals: Array = []
 var _fish: Array = []
@@ -155,15 +178,17 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		h = world_data.get("height_fn", Callable())
 	var forest := _forest_rect(world_data.get("forest_bounds"))
 	var info: Dictionary = world_data.get("lake_info", {})
-	var c: Variant = info.get("center", Vector3(180, 0, -180))
+	var c: Variant = info.get("center", Vector3(-480, 0, 320))
 	var surface := float(info.get("surface_y", 0.0))
 	var lake := Vector3(c.x, surface, c.y if c is Vector2 else c.z)
-	var lake_radius := float(info.get("radius", 45.0))
+	var lake_radius := float(info.get("radius", 170.0))
 
 	for i in beast_count:
 		var b := Beast.new()
 		b.height_fn = h
-		b.area = forest
+		# separuh berkumpul di sekitar spawn hutan agar mudah ditemukan
+		var near := Rect2(-580, -540, 300, 300).intersection(forest)
+		b.area = near if i % 2 == 0 and near.has_area() else forest
 		add_child(b)
 		b.build(i % 3 != 0)
 		b.respawn()
@@ -176,6 +201,27 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		bird.build()
 		bird.respawn()
 		_animals.append(bird)
+	var desert := Rect2(320, -760, 460, 460)
+	if world_data.get("desert_bounds") is Rect2:
+		desert = world_data["desert_bounds"].abs()
+	for i in camel_count:
+		var camel := Camel.new()
+		camel.height_fn = h
+		camel.area = desert
+		add_child(camel)
+		camel.build_camel()
+		camel.respawn()
+		_animals.append(camel)
+	for i in eagle_count:
+		var eagle := Bird.new()
+		eagle.eagle = true
+		eagle.height_fn = h
+		eagle.center = Vector3(desert.get_center().x, 0, desert.get_center().y)
+		add_child(eagle)
+		eagle.build()
+		eagle.scale = Vector3.ONE * 1.8
+		eagle.respawn()
+		_animals.append(eagle)
 	for i in fish_count:
 		var f := Fish.new()
 		f.lake = lake
@@ -186,7 +232,7 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		_fish.append(f)
 
 func _forest_rect(data: Variant) -> Rect2:
-	var fallback := Rect2(-260, -420, 520, 135)
+	var fallback := Rect2(-980, -980, 660, 660)
 	if data is Rect2:
 		return data.abs()
 	if data is AABB:

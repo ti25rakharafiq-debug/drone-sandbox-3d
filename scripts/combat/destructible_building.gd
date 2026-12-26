@@ -13,6 +13,7 @@ class Segment:
 	var extent: Vector3
 	var hp: float
 	var alive: bool = true
+	var windows: Array[int] = []
 
 var destroyed: bool = false
 var total_hp: float = 0.0
@@ -23,6 +24,8 @@ var _style: String = "office"
 var _color := Color(0.6, 0.58, 0.54)
 var _segments: Array[Segment] = []
 var _scars: int = 0
+var _window_xforms: Array[Transform3D] = []
+var _windows_mm: MultiMesh
 
 
 func _init() -> void:
@@ -67,6 +70,7 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 		pole.material_override = FX.make_mat(Color(0.2, 0.2, 0.2))
 		pole.position.y = 1.7
 		roof.node.add_child(pole)
+	_build_window_mesh()
 	total_hp = max_total_hp
 	destroyed = false
 	_scars = 0
@@ -78,6 +82,8 @@ func rebuild() -> void:
 
 func _clear() -> void:
 	_segments.clear()
+	_window_xforms.clear()
+	_windows_mm = null
 	for c in get_children():
 		remove_child(c)
 		c.queue_free()
@@ -106,24 +112,38 @@ func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_poin
 	return seg
 
 
+## Hanya mencatat transform; semua jendela digambar 1 MultiMesh per gedung.
 func _add_windows(seg: Segment, width: float, fh: float, th: float, s: float, along_x: bool) -> void:
 	var count := clampi(int(width / 2.2), 1, 6)
-	var glass: StandardMaterial3D = FX.make_mat(Color(0.35, 0.6, 0.75, 0.75), false, true)
+	for i in count:
+		var off := (i + 0.5) * width / count - width * 0.5
+		var sz := Vector3(1.1, fh * 0.45, 0.06)
+		var at := Vector3(off, 0, s * (th * 0.5 + 0.02))
+		if not along_x:
+			sz = Vector3(0.06, fh * 0.45, 1.1)
+			at = Vector3(s * (th * 0.5 + 0.02), 0, off)
+		seg.windows.append(_window_xforms.size())
+		_window_xforms.append(Transform3D(Basis.from_scale(sz), seg.center + at))
+
+
+func _build_window_mesh() -> void:
+	if _window_xforms.is_empty():
+		return
+	var glass: StandardMaterial3D = FX.make_mat(Color(0.35, 0.6, 0.75))
 	glass.metallic = 0.6
 	glass.roughness = 0.15
-	for i in count:
-		var mi := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		var off := (i + 0.5) * width / count - width * 0.5
-		if along_x:
-			bm.size = Vector3(1.1, fh * 0.45, 0.06)
-			mi.position = Vector3(off, 0, s * (th * 0.5 + 0.02))
-		else:
-			bm.size = Vector3(0.06, fh * 0.45, 1.1)
-			mi.position = Vector3(s * (th * 0.5 + 0.02), 0, off)
-		mi.mesh = bm
-		mi.material_override = glass
-		seg.node.add_child(mi)
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3.ONE
+	mesh.material = glass
+	_windows_mm = MultiMesh.new()
+	_windows_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_windows_mm.mesh = mesh
+	_windows_mm.instance_count = _window_xforms.size()
+	for i in _window_xforms.size():
+		_windows_mm.set_instance_transform(i, _window_xforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = _windows_mm
+	add_child(mmi)
 
 
 func _dist_to_segment(p: Vector3, seg: Segment) -> float:
@@ -238,6 +258,9 @@ func _break_segment(seg: Segment, hit_local: Vector3, push: Vector3) -> void:
 	seg.alive = false
 	seg.node.visible = false
 	seg.shape.set_deferred("disabled", true)
+	if _windows_mm != null:
+		for i in seg.windows:
+			_windows_mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), seg.center))
 	if seg.kind != "core":
 		call_deferred("_shatter", seg.center, seg.extent, hit_local, push)
 

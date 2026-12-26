@@ -5,6 +5,12 @@ extends Node
 const FX = preload("res://scripts/combat/explosion_fx.gd")
 const Tank = preload("res://scripts/combat/tank_actor.gd")
 const Building = preload("res://scripts/combat/destructible_building.gd")
+const Kit = preload("res://scripts/entities/vehicle_actor.gd")
+
+const ROADS := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const PARK := Vector2(40, 40)
+const MIL_BOUNDS := Rect2(300, 160, 360, 360)
+const MAX_TANKS := 8
 
 
 func _ready() -> void:
@@ -75,45 +81,91 @@ func spawn_destructible_targets(world_root: Node3D, world_data: Dictionary, heig
 	var tanks: Array = []
 	var buildings: Array = []
 
-	var bases := _spots(world_data, ["military_bases", "military_base", "bases"], [Vector3(160, 0, -140), Vector3(-180, 0, 150)])
-	var forests := _spots(world_data, ["forest_edges", "forests", "forest"], [Vector3(-150, 0, -120), Vector3(130, 0, 170)])
-	var tank_spots: Array = bases + forests
-	for i in 7:
-		var c: Vector3 = tank_spots[i % tank_spots.size()]
-		c += Vector3((i / tank_spots.size()) * 22.0, 0, (i % 3) * 8.0)
-		var route: Array = []
-		for off in [Vector3(-14, 0, -10), Vector3(14, 0, -10), Vector3(14, 0, 10), Vector3(-14, 0, 10)]:
-			route.append(_ground(c + off, height_fn))
+	var base := MIL_BOUNDS
+	if world_data.get("military_bounds") is Rect2:
+		base = world_data["military_bounds"].abs()
+
+	for route in _tank_routes(world_data, base, height_fn):
 		var tank := Tank.new()
-		tank.name = "Tank_%d" % i
+		tank.name = "Tank_%d" % tanks.size()
 		world_root.add_child(tank)
 		tank.setup(route, height_fn)
 		tanks.append(tank)
 
-	var city := _spots(world_data, ["city_spots", "buildings", "city_positions"], [])
+	var city: Array = []
+	for p: Vector3 in _spots(world_data, ["city_spots"], []):
+		if _is_safe_city_spot(p, city):
+			city.append(p)
 	if city.is_empty():
-		for x in 4:
-			for z in 3:
-				city.append(Vector3(-45 + x * 30, 0, -30 + z * 30))
-	var towers := _spots(world_data, ["towers", "military_towers"], [])
-	if towers.is_empty():
-		for b in bases:
-			towers.append(b + Vector3(30, 0, 25))
+		for c: Vector2 in [Vector2(-40, -40), Vector2(40, -40), Vector2(-40, 40), Vector2(-120, -40),
+				Vector2(120, -40), Vector2(-120, 40), Vector2(120, 40), Vector2(-40, -120),
+				Vector2(40, -120), Vector2(-40, 120), Vector2(40, 120), Vector2(-120, -120)]:
+			city.append(Vector3(c.x, 2.0, c.y))
 
 	var colors := [Color(0.66, 0.62, 0.55), Color(0.55, 0.3, 0.24), Color(0.45, 0.52, 0.6), Color(0.72, 0.7, 0.66)]
 	var city_count := mini(city.size(), 12)
 	for i in city_count:
 		var sz := Vector3(randf_range(7, 11), randf_range(7, 18), randf_range(7, 11))
 		buildings.append(_place_building(world_root, city[i], sz, "office", colors[i % colors.size()], height_fn))
-	# Lengkapi sampai minimal 12, maksimal 16 dengan menara dan bunker
-	var total := clampi(city_count + towers.size(), 12, 16)
-	for i in total - city_count:
-		var c: Vector3 = towers[i % towers.size()] + Vector3((i / towers.size()) * 16.0, 0, 0)
+
+	# menara & bunker di dalam base: di luar jalur truk, rute tank, dan gerbang barat
+	var mil_spots := [Vector2(0.11, 0.11), Vector2(0.89, 0.89), Vector2(0.89, 0.11), Vector2(0.11, 0.89),
+			Vector2(0.5, 0.11), Vector2(0.5, 0.89), Vector2(0.3, 0.11), Vector2(0.89, 0.5)]
+	var mil_count := mini(clampi(city_count + 4, 12, 16) - city_count, mil_spots.size())
+	for i in mil_count:
+		var frac: Vector2 = mil_spots[i]
+		var at := base.position + base.size * frac
+		var c := Vector3(at.x, 4.0, at.y)
 		if i % 2 == 0:
 			buildings.append(_place_building(world_root, c, Vector3(4.5, 14, 4.5), "tower", Color(0.38, 0.4, 0.3), height_fn))
 		else:
 			buildings.append(_place_building(world_root, c, Vector3(9, 3.5, 7), "bunker", Color(0.42, 0.43, 0.38), height_fn))
 	return {"tanks": tanks, "buildings": buildings}
+
+
+func _tank_routes(world_data: Dictionary, base: Rect2, height_fn: Callable) -> Array:
+	var routes: Array = []
+	var raw: Variant = world_data.get("tank_patrol_routes", [])
+	if raw is Array:
+		for r in raw:
+			if not (r is Array or r is PackedVector3Array):
+				continue
+			var route: Array = []
+			for p in r:
+				if p is Vector3:
+					route.append(_ground(p, height_fn))
+			if route.size() >= 2 and routes.size() < MAX_TANKS:
+				routes.append(route)
+	if not routes.is_empty():
+		return routes
+	# cadangan: 5 tank di base militer, 2 di hutan
+	var centers: Array = []
+	for f: Vector2 in [Vector2(0.28, 0.3), Vector2(0.5, 0.3), Vector2(0.72, 0.3), Vector2(0.36, 0.67), Vector2(0.64, 0.67)]:
+		var at := base.position + base.size * f
+		centers.append(Vector3(at.x, 4.0, at.y))
+	centers.append(Vector3(-430, 0, -390))
+	centers.append(Vector3(-385, 0, -430))
+	for c: Vector3 in centers:
+		var route: Array = []
+		for off: Vector3 in [Vector3(-18, 0, -14), Vector3(18, 0, -14), Vector3(18, 0, 14), Vector3(-18, 0, 14)]:
+			route.append(_ground(c + off, height_fn))
+		routes.append(route)
+	return routes
+
+
+## Tolak titik di luar kota, di badan jalan, di taman, atau terlalu rapat.
+func _is_safe_city_spot(p: Vector3, taken: Array) -> bool:
+	if absf(p.x) > 240.0 or absf(p.z) > 240.0:
+		return false
+	for road: float in ROADS:
+		if absf(p.x - road) < 13.0 or absf(p.z - road) < 13.0:
+			return false
+	if absf(p.x - PARK.x) < 33.0 and absf(p.z - PARK.y) < 33.0:
+		return false
+	for other: Vector3 in taken:
+		if Vector2(p.x - other.x, p.z - other.z).length() < 13.0:
+			return false
+	return true
 
 
 func _place_building(root: Node3D, at: Vector3, sz: Vector3, style: String, color: Color, height_fn: Callable) -> Node3D:
@@ -125,10 +177,7 @@ func _place_building(root: Node3D, at: Vector3, sz: Vector3, style: String, colo
 
 
 func _ground(p: Vector3, height_fn: Callable) -> Vector3:
-	if height_fn.is_valid():
-		var h: float = height_fn.call(p.x, p.z)
-		return Vector3(p.x, h, p.z)
-	return p
+	return Vector3(p.x, Kit.ground(height_fn, p.x, p.z), p.z)
 
 
 func _spots(data: Dictionary, keys: Array, fallback: Array) -> Array:

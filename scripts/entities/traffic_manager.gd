@@ -6,6 +6,7 @@ const FALLBACK := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
 
 @export var car_count := 22
 @export var motorcycle_count := 18
+@export var military_truck_count := 2
 
 var _vehicles: Array = []
 
@@ -37,8 +38,22 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		var v := Vehicle.new()
 		add_child(v)
 		v.neighbors = _vehicles
-		v.configure("car" if i < car_count else "motorcycle", xs, zs, h)
+		var type := "motorcycle"
+		if i < car_count:
+			type = "truck" if i % 9 == 4 else ("van" if i % 6 == 2 else "car")
+		v.configure(type, xs, zs, h)
 		_vehicles.append(v)
+	# truk militer berkeliling di tepi dalam base militer
+	var base: Rect2 = Rect2(300, 160, 360, 360)
+	if world_data.get("military_bounds") is Rect2:
+		base = world_data["military_bounds"].abs()
+	var ring := base.grow(-14.0)
+	for i in military_truck_count:
+		var truck := Vehicle.new()
+		add_child(truck)
+		truck.neighbors = _vehicles
+		truck.configure("mil_truck", [ring.position.x, ring.end.x], [ring.position.y, ring.end.y], h)
+		_vehicles.append(truck)
 
 func _add_unique(list: Array, value: float) -> void:
 	if not list.has(value):

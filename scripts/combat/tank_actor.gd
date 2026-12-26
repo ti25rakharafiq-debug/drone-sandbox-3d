@@ -3,6 +3,7 @@ extends CharacterBody3D
 ## Tank patroli dengan zona armor dan cook-off.
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
+const Kit = preload("res://scripts/entities/vehicle_actor.gd")
 const MAX_HP := 140.0
 const DETECT_RANGE := 120.0
 const MOVE_SPEED := 3.2
@@ -63,10 +64,7 @@ func _reset_position() -> void:
 
 
 func _grounded(p: Vector3) -> Vector3:
-	if _height_fn.is_valid():
-		var h: float = _height_fn.call(p.x, p.z)
-		return Vector3(p.x, h, p.z)
-	return p
+	return Vector3(p.x, Kit.ground(_height_fn, p.x, p.z), p.z)
 
 
 func _add_shape(sz: Vector3, at: Vector3) -> CollisionShape3D:
@@ -183,6 +181,8 @@ func _find_drone() -> Node3D:
 	var n := get_tree().get_first_node_in_group("drone")
 	if n == null:
 		n = get_tree().get_first_node_in_group("player_drone")
+	if n == null:
+		n = get_tree().get_first_node_in_group("player")
 	return n as Node3D
 
 

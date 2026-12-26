@@ -7,6 +7,15 @@ const LAYER_VEHICLE := 8
 const LANE := 3.0
 const GRAVITY := 18.0
 const VIEW_RANGE := 260.0
+const VEHICLE_VIEW_RANGE := 450.0
+const SENSE_INTERVAL := 0.15
+const STATS := {
+	"motorcycle": {"hp": 35.0, "points": 100, "half_len": 1.1, "roof": 1.35},
+	"car": {"hp": 70.0, "points": 150, "half_len": 2.1, "roof": 1.35},
+	"van": {"hp": 90.0, "points": 170, "half_len": 2.4, "roof": 1.75},
+	"truck": {"hp": 130.0, "points": 220, "half_len": 3.3, "roof": 2.3},
+	"mil_truck": {"hp": 160.0, "points": 300, "half_len": 3.3, "roof": 2.3},
+}
 
 static var _mats: Dictionary = {}
 
@@ -68,10 +77,20 @@ static func char_meshes(node: Node, burnt: bool) -> void:
 	for c in node.get_children():
 		char_meshes(c, burnt)
 
+## Tinggi cadangan sesuai Kontrak Global: kota Y=2, base militer Y=4.
+static func default_height(x: float, z: float) -> float:
+	if absf(x) <= 248.0 and absf(z) <= 248.0:
+		return 2.0
+	if x >= 300.0 and x <= 660.0 and z >= 160.0 and z <= 520.0:
+		return 4.0
+	return 0.0
+
 static func ground(height_fn: Callable, x: float, z: float) -> float:
 	if height_fn.is_valid():
-		return float(height_fn.call(x, z))
-	return 0.0
+		var value: Variant = height_fn.call(x, z)
+		if (value is float or value is int) and is_finite(value):
+			return float(value)
+	return default_height(x, z)
 
 static func emit_destroyed(from: Node, type: String, pos: Vector3, points: int) -> void:
 	var bus := from.get_node_or_null("/root/EventBus")
@@ -139,9 +158,7 @@ class Creature extends StaticBody3D:
 		vel.y -= 18.0 * delta
 		position += vel * delta
 		rotation += spin * delta
-		var g := rest_offset
-		if height_fn.is_valid():
-			g += float(height_fn.call(position.x, position.z))
+		var g := rest_offset + VehicleActor.ground(height_fn, position.x, position.z)
 		if position.y < g:
 			position.y = g
 			vel = Vector3(vel.x * 0.6, absf(vel.y) * 0.3, vel.z * 0.6)
@@ -180,6 +197,9 @@ var _next_dir := Vector2i(1, 0)
 var _target := Vector3.ZERO
 var _speed := 0.0
 var _cruise := 11.0
+var _half_len := 2.1
+var _sense_t := 0.0
+var _gap := INF
 var _stuck := 0.0
 var _ignore := 0.0
 var _spin := Vector3.ZERO
@@ -196,18 +216,38 @@ func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
 	roads_x = xs
 	roads_z = zs
 	height_fn = h
-	max_hp = 70.0 if type == "car" else 35.0
-	_cruise = randf_range(8.0, 13.0) if type == "car" else randf_range(10.0, 16.0)
+	if not STATS.has(type):
+		vehicle_type = "car"
+	max_hp = STATS[vehicle_type]["hp"]
+	_half_len = STATS[vehicle_type]["half_len"]
+	match vehicle_type:
+		"motorcycle":
+			_cruise = randf_range(10.0, 16.0)
+		"car":
+			_cruise = randf_range(8.0, 13.0)
+		"van":
+			_cruise = randf_range(8.0, 11.0)
+		_:
+			_cruise = randf_range(6.0, 9.0)
 	collision_layer = LAYER_VEHICLE
 	collision_mask = 0
 	add_to_group("damageable")
 	_visual = pivot(self, Vector3.ZERO)
-	if type == "car":
-		_build_car()
-		shape(self, Vector3(2.0, 1.5, 4.2), Vector3(0, 0.85, 0))
-	else:
-		_build_motorcycle()
-		shape(self, Vector3(0.8, 1.8, 2.2), Vector3(0, 0.95, 0))
+	match vehicle_type:
+		"motorcycle":
+			_build_motorcycle()
+			shape(self, Vector3(0.8, 1.8, 2.2), Vector3(0, 0.95, 0))
+		"van":
+			_build_van()
+			shape(self, Vector3(2.2, 2.2, 4.8), Vector3(0, 1.2, 0))
+		"truck", "mil_truck":
+			_build_truck(vehicle_type == "mil_truck")
+			shape(self, Vector3(2.5, 2.8, 6.6), Vector3(0, 1.55, 0))
+		_:
+			_build_car()
+			shape(self, Vector3(2.0, 1.5, 4.2), Vector3(0, 0.85, 0))
+	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
+		(mi as MeshInstance3D).visibility_range_end = VEHICLE_VIEW_RANGE
 	respawn()
 
 func _wheel(pos: Vector3, radius: float, width: float) -> void:
@@ -260,6 +300,36 @@ func _build_motorcycle() -> void:
 		box(_rider, Vector3(0.13, 0.5, 0.14), Vector3(sx, -0.25, -0.45), dark)
 		box(_rider, Vector3(0.1, 0.1, 0.55), Vector3(sx * 1.8, 0.4, -0.35), shirt)
 
+func _lights(half_width: float, half_len: float, y: float) -> void:
+	for sx in [-half_width, half_width]:
+		box(_visual, Vector3(0.4, 0.2, 0.08), Vector3(sx, y, -half_len), Color(1.0, 0.95, 0.7), true)
+		box(_visual, Vector3(0.4, 0.2, 0.08), Vector3(sx, y, half_len), Color(0.9, 0.05, 0.05), true)
+
+func _build_van() -> void:
+	var paint := Color.from_hsv(randf(), 0.65, 0.95)
+	box(_visual, Vector3(2.1, 1.55, 4.7), Vector3(0, 1.25, 0), paint)
+	box(_visual, Vector3(1.9, 0.6, 0.08), Vector3(0, 1.6, -2.36), Color(0.3, 0.55, 0.75))
+	box(_visual, Vector3(0.9, 0.06, 3.6), Vector3(0, 2.06, 0.2), Color(0.97, 0.97, 0.97))
+	_lights(0.7, 2.37, 0.85)
+	for sx in [-1.05, 1.05]:
+		for sz in [-1.55, 1.55]:
+			_wheel(Vector3(sx, 0.44, sz), 0.44, 0.3)
+
+func _build_truck(military: bool) -> void:
+	var paint := Color(0.27, 0.32, 0.16) if military else Color.from_hsv(randf(), 0.8, 0.85)
+	var cargo := Color(0.42, 0.4, 0.25) if military else Color(0.92, 0.92, 0.88)
+	box(_visual, Vector3(2.0, 0.3, 6.4), Vector3(0, 0.75, 0), Color(0.1, 0.1, 0.1))
+	box(_visual, Vector3(2.3, 1.7, 1.8), Vector3(0, 1.75, -2.35), paint)
+	box(_visual, Vector3(2.1, 0.65, 0.08), Vector3(0, 2.1, -3.27), Color(0.25, 0.45, 0.6))
+	box(_visual, Vector3(2.4, 1.85, 4.0), Vector3(0, 1.85, 0.7), cargo)
+	# penanda atap agar mudah dikenali dari udara
+	var mark := Color(0.9, 0.9, 0.8) if military else paint
+	box(_visual, Vector3(1.0, 0.05, 1.0), Vector3(0, 2.8, 0.7), mark)
+	_lights(0.8, 3.28, 1.1)
+	for sx in [-1.1, 1.1]:
+		for sz in [-2.4, 0.9, 2.3]:
+			_wheel(Vector3(sx, 0.5, sz), 0.5, 0.36)
+
 # ------------------------------------------------------------------ rute ---
 func _valid(n: Vector2i) -> bool:
 	return n.x >= 0 and n.y >= 0 and n.x < roads_x.size() and n.y < roads_z.size()
@@ -290,6 +360,9 @@ func respawn() -> void:
 	_timer = 0.0
 	_speed = 0.0
 	_stuck = 0.0
+	_ignore = 0.0
+	_gap = INF
+	_sense_t = randf() * SENSE_INTERVAL
 	velocity = Vector3.ZERO
 	rotation = Vector3.ZERO
 	collision_layer = LAYER_VEHICLE
@@ -323,15 +396,20 @@ func _is_clear(dist: float) -> bool:
 			return false
 	return true
 
+## Jarak bumper ke bumper ke kendaraan terdekat di depan.
 func _blocked_ahead(fwd: Vector3) -> float:
 	var nearest := INF
 	for o in neighbors:
-		if o == self or o.is_destroyed:
+		if o == self or not is_instance_valid(o) or o.is_destroyed:
 			continue
 		var rel: Vector3 = o.position - position
+		if rel.length_squared() > 400.0:
+			continue
 		var along := rel.dot(fwd)
-		if along > 0.0 and along < 12.0 and (rel - fwd * along).length() < 1.8:
-			nearest = minf(nearest, along)
+		if along > 0.0 and (rel - fwd * along).length() < 1.8:
+			var bumper: float = along - _half_len - o._half_len
+			if bumper < 12.0:
+				nearest = minf(nearest, bumper)
 	return nearest
 
 func _physics_process(delta: float) -> void:
@@ -353,10 +431,14 @@ func _physics_process(delta: float) -> void:
 	var fwd := to.normalized()
 	var want := _cruise
 	_ignore = maxf(_ignore - delta, 0.0)
-	if _ignore <= 0.0:
-		var gap := _blocked_ahead(fwd)
-		if gap < INF:
-			want = _cruise * clampf((gap - 5.0) / 7.0, 0.0, 1.0)
+	_sense_t -= delta
+	if _sense_t <= 0.0:
+		_sense_t = SENSE_INTERVAL
+		_gap = _blocked_ahead(fwd)
+	elif _gap < INF:
+		_gap -= _speed * delta
+	if _ignore <= 0.0 and _gap < INF:
+		want = _cruise * clampf((_gap - 0.8) / 7.0, 0.0, 1.0)
 	# cegah deadlock di persimpangan
 	_stuck = _stuck + delta if want < 0.5 else 0.0
 	if _stuck > 3.0:
@@ -376,13 +458,13 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 	var local := to_local(hit_pos)
 	var zone := "side"
 	var multiplier := 1.0
-	if local.y > 1.35:
-		zone = "roof" if vehicle_type == "car" else "rider"
+	if local.y > float(STATS[vehicle_type]["roof"]):
+		zone = "rider" if vehicle_type == "motorcycle" else "roof"
 		multiplier = 1.3
-	elif local.z < -1.0:
+	elif local.z < -_half_len * 0.48:
 		zone = "front"
 		multiplier = 0.85
-	elif local.z > 1.0:
+	elif local.z > _half_len * 0.48:
 		zone = "rear"
 		multiplier = 1.1
 	var kind := source_type.to_lower()
@@ -394,7 +476,7 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 			_smoke.emitting = true
 		_speed *= 0.4
 		return result(true, false, "vehicle", 0, zone)
-	var points := 150 if vehicle_type == "car" else 100
+	var points: int = STATS[vehicle_type]["points"]
 	_destroy(impulse, explosive)
 	emit_destroyed(self, "vehicle", global_position, points)
 	return result(true, true, "vehicle", points, zone)

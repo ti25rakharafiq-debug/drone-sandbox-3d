@@ -21,6 +21,8 @@ static func spawn(parent: Node, pos: Vector3, radius: float = 4.0, is_cookoff: b
 
 
 static func spawn_smoke_puff(parent: Node, pos: Vector3, color: Color) -> void:
+	if not is_instance_valid(parent) or not parent.is_inside_tree():
+		return
 	var p := make_particles(14, 1.6, 0.45, color, false)
 	p.one_shot = true
 	p.explosiveness = 0.85
@@ -80,11 +82,18 @@ static func make_particles(amount: int, lifetime: float, size: float, color: Col
 
 
 static func spawn_debris(parent: Node, pos: Vector3, size: Vector3, color: Color, velocity: Vector3, life: float) -> RigidBody3D:
+	if not is_instance_valid(parent) or not parent.is_inside_tree():
+		return null
 	var tree := parent.get_tree()
 	var old := tree.get_nodes_in_group("combat_debris")
-	if old.size() >= MAX_DEBRIS:
-		old[0].remove_from_group("combat_debris")
-		old[0].queue_free()
+	var excess := old.size() - MAX_DEBRIS + 1
+	for node in old:
+		if excess <= 0:
+			break
+		if is_instance_valid(node) and not node.is_queued_for_deletion():
+			node.remove_from_group("combat_debris")
+			node.queue_free()
+			excess -= 1
 	var body := RigidBody3D.new()
 	body.collision_layer = LAYER_DEBRIS
 	body.collision_mask = 1 | 4
