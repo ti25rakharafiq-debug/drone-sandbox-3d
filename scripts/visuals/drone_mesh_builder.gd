@@ -1,0 +1,480 @@
+class_name DroneMeshBuilder
+extends Node3D
+## Visual drone modular untuk DronePhysicsBody dan Workbench.
+
+const CATALOG_PATH: String = "res://scripts/data/parts_catalog.gd"
+const BLUR_RPM: float = 2500.0
+
+var prop_nodes: Array = []
+var prop_dirs: Array = []
+var low_battery: bool = false
+
+var _groups: Dictionary = {}
+var _base_pos: Dictionary = {}
+var _discs: Array = []
+var _leds: Array = []
+var _config: Dictionary = {}
+var _catalog: Variant = null
+var _camera_mount := Transform3D(Basis(), Vector3(0, 0.02, -0.08))
+var _bounding_radius: float = 0.2
+var _highlight_slot: String = ""
+var _overheat: bool = false
+var _exploded: bool = false
+var _time: float = 0.0
+var _hl_mat: StandardMaterial3D = null
+var _heat_mat: StandardMaterial3D = null
+var _tween: Tween = null
+
+func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
+	_clear()
+	_config = config
+	_catalog = parts_catalog_ref
+	if _catalog == null and ResourceLoader.exists(CATALOG_PATH):
+		var script: Variant = load(CATALOG_PATH)
+		if script is GDScript and script.can_instantiate():
+			_catalog = script.new()
+
+	for group_name in ["FrameGroup", "MotorsGroup", "PropsGroup", "ElectronicsGroup", "BatteryGroup", "CameraGroup", "VtxGroup", "PayloadGroup", "LedsGroup"]:
+		_add_group(group_name, self)
+	_add_group("EscBoard", _groups["ElectronicsGroup"])
+	_add_group("FcBoard", _groups["ElectronicsGroup"])
+	_add_group("BodyShell", _groups["FrameGroup"])
+
+	var frame_id: String = _id("frame", "frame_quad_5in")
+	var frame: Dictionary = _spec(frame_id)
+	var layout: String = str(config.get("motor_layout", frame.get("motor_layout", frame_id))).to_lower()
+	var kind: String = (frame_id + " " + layout + " " + str(frame.get("type", ""))).to_lower()
+	var ducted: bool = kind.contains("duct") or kind.contains("whoop")
+	var shell: bool = kind.contains("fold") or kind.contains("toy")
+
+	var prop: Dictionary = _spec(_id("prop", "prop_5in"))
+	var diameter: float = float(prop.get("diameter_m", float(prop.get("diameter_inch", 3.0 if ducted else 5.0)) * 0.0254))
+	var blades: int = int(prop.get("blades", 2 if shell else 3))
+	var pitch: float = float(prop.get("pitch_deg", 14.0))
+
+	var plan: Array = _motor_plan(layout)
+	var angles: Array = plan[0]
+	var dirs: Array = plan[1]
+	var coax: bool = layout.contains("coax") or layout.contains("x8")
+	var unique: int = 4 if coax else angles.size()
+	var min_arm: float = diameter * 0.55 / sin(PI / maxf(unique, 3.0))
+	var arm: float = float(frame.get("arm_length_m", maxf(min_arm, 0.08)))
+
+	var positions: Array = []
+	for i in angles.size():
+		var a: float = deg_to_rad(float(angles[i]))
+		var y: float = -0.014 if coax and i >= 4 else 0.014
+		positions.append(Vector3(sin(a) * arm, y, -cos(a) * arm))
+	var custom: Variant = config.get("motor_positions")
+	if custom is Array and custom.size() == positions.size():
+		for i in positions.size():
+			positions[i] = _to_vec3(custom[i], positions[i])
+
+	_build_frame(frame, positions, diameter, ducted, shell, kind)
+	_build_motors_props(positions, dirs, coax, diameter, blades, pitch, prop)
+	var esc_pos := Vector3(0, 0.008, 0)
+	var fc_pos := Vector3(0, 0.02, 0)
+	_build_electronics(esc_pos, fc_pos)
+	var battery_pos: Vector3 = _to_vec3(config.get("battery_offset"), Vector3(0, 0.048, 0))
+	_build_battery(battery_pos)
+	_build_camera()
+	_build_vtx(shell)
+	var payload_pos := Vector3(0, -0.028, 0)
+	_bounding_radius = arm + diameter * 0.5
+	_build_payload(payload_pos)
+	_build_leds(positions)
+
+	var wires: Node3D = WireHarnessBuilder.new().build_wires(self, config, positions, battery_pos, fc_pos, esc_pos, payload_pos)
+	_groups["WiresGroup"] = wires
+
+	for group_name in _groups:
+		_base_pos[group_name] = _groups[group_name].position
+	if _exploded:
+		_apply_explode(false)
+	_refresh_overlays()
+
+func _clear() -> void:
+	if _tween != null:
+		_tween.kill()
+		_tween = null
+	for child in get_children():
+		if child.name.ends_with("Group"):
+			remove_child(child)
+			child.queue_free()
+	_groups.clear()
+	_base_pos.clear()
+	_discs.clear()
+	_leds.clear()
+	prop_nodes.clear()
+	prop_dirs.clear()
+
+func _add_group(group_name: String, parent: Node) -> void:
+	var node := Node3D.new()
+	node.name = group_name
+	parent.add_child(node)
+	_groups[group_name] = node
+
+func _put(group_name: String, node: Node3D) -> Node3D:
+	_groups[group_name].add_child(node)
+	return node
+
+func _id(slot: String, fallback: String) -> String:
+	return PartGeometryLib.part_id(_config, slot, fallback)
+
+func _spec(id: String) -> Dictionary:
+	if _catalog != null:
+		for method in ["get_part", "get_part_by_id"]:
+			if _catalog.has_method(method):
+				var result: Variant = _catalog.call(method, id)
+				if result is Dictionary:
+					return result
+	return {}
+
+func _color(spec: Dictionary, fallback: String) -> String:
+	return str(spec.get("color_hex", fallback))
+
+func _mat(hex: String, metallic: float = 0.0, roughness: float = 0.6, emission: float = 0.0, transparency: float = 0.0) -> StandardMaterial3D:
+	return PartGeometryLib.get_material(hex, metallic, roughness, emission, transparency)
+
+func _to_vec3(value: Variant, fallback: Vector3) -> Vector3:
+	if value is Vector3:
+		return value
+	if value is Array and value.size() >= 3:
+		return Vector3(float(value[0]), float(value[1]), float(value[2]))
+	if value is Dictionary:
+		return Vector3(float(value.get("x", fallback.x)), float(value.get("y", fallback.y)), float(value.get("z", fallback.z)))
+	return fallback
+
+# Sudut dari depan (searah jarum jam dilihat dari atas); dir 1 = CCW
+func _motor_plan(layout: String) -> Array:
+	if layout.contains("coax") or layout.contains("x8"):
+		return [[45, 225, -45, 135, 45, 225, -45, 135], [1, 1, -1, -1, -1, -1, 1, 1]]
+	if layout.contains("hex"):
+		return [[90, -90, -30, 150, 30, -150], [-1, 1, -1, 1, 1, -1]]
+	if layout.contains("octo"):
+		return [[22.5, 67.5, 112.5, 157.5, 202.5, 247.5, 292.5, 337.5], [1, -1, 1, -1, 1, -1, 1, -1]]
+	if layout.contains("tri"):
+		return [[60, -60, 180], [1, -1, 1]]
+	if layout.contains("plus"):
+		return [[90, 270, 0, 180], [1, 1, -1, -1]]
+	return [[45, 225, -45, 135], [1, 1, -1, -1]]
+
+func _build_frame(frame: Dictionary, positions: Array, diameter: float, ducted: bool, shell: bool, kind: String) -> void:
+	var carbon: StandardMaterial3D = PartGeometryLib.get_carbon_material()
+	var alu: StandardMaterial3D = _mat(_color(frame, "#3b82f6"), 0.85, 0.3)
+	for y in [0.0, 0.028]:
+		_put("FrameGroup", PartGeometryLib.make_box(Vector3(0.05, 0.004, 0.11), carbon, Vector3(0, y, 0)))
+	for x in [-0.021, 0.021]:
+		for z in [-0.045, 0.045]:
+			_put("FrameGroup", PartGeometryLib.make_cylinder(0.0028, 0.028, alu, Vector3(x, 0.014, z), -1.0, 8))
+	for p in positions:
+		var m: Vector3 = p
+		if m.y < 0.0:
+			continue
+		var flat := Vector3(m.x, 0, m.z)
+		var bar: MeshInstance3D = PartGeometryLib.make_box(Vector3(0.015, 0.006, flat.length()), carbon, flat * 0.5)
+		bar.rotation.y = atan2(-m.x, -m.z)
+		_put("FrameGroup", bar)
+		_put("FrameGroup", PartGeometryLib.make_cylinder(0.016, 0.006, carbon, flat))
+		if ducted:
+			var center := Vector3(m.x, 0.033, m.z)
+			var ring_r: float = diameter * 0.53
+			_put("FrameGroup", PartGeometryLib.make_duct_ring(ring_r, 0.022, 0.004, _mat("#2b2f36", 0.1, 0.55), center))
+			for k in 3:
+				var spoke: Vector3 = Vector3.RIGHT.rotated(Vector3.UP, TAU * k / 3.0) * ring_r
+				_put("FrameGroup", PartGeometryLib.make_tube_between(flat, center + spoke - Vector3(0, 0.01, 0), 0.0016, carbon))
+
+	if shell:
+		var body: StandardMaterial3D = _mat(_color(frame, "#d9dde3"), 0.15, 0.35)
+		var hull: MeshInstance3D = PartGeometryLib.make_sphere(0.04, body, Vector3(0, 0.038, 0.004))
+		hull.scale = Vector3(1.0, 0.75, 1.9)
+		_put("BodyShell", hull)
+		_put("BodyShell", PartGeometryLib.make_box(Vector3(0.02, 0.003, 0.065), _mat("#1f2937", 0.3, 0.2), Vector3(0, 0.069, 0)))
+
+	if kind.contains("fold") or kind.contains("heavy") or kind.contains("hex") or kind.contains("octo"):
+		var gear: StandardMaterial3D = _mat("#22252b", 0.3, 0.5)
+		for x in [-0.04, 0.04]:
+			for z in [-0.035, 0.035]:
+				_put("FrameGroup", PartGeometryLib.make_tube_between(Vector3(x * 0.5, 0, z), Vector3(x * 1.4, -0.065, z), 0.003, gear))
+			_put("FrameGroup", PartGeometryLib.make_tube_between(Vector3(x * 1.4, -0.065, -0.06), Vector3(x * 1.4, -0.065, 0.06), 0.004, gear))
+
+func _build_motors_props(positions: Array, dirs: Array, coax: bool, diameter: float, blades: int, pitch: float, prop: Dictionary) -> void:
+	var motor: Dictionary = _spec(_id("motor", "motor_2207"))
+	var bell: StandardMaterial3D = _mat(_color(motor, "#d6336c"), 0.9, 0.25)
+	var copper: StandardMaterial3D = _mat("#c46a32", 0.8, 0.35)
+	var steel: StandardMaterial3D = _mat("#cfd4da", 1.0, 0.2)
+	var blade_mat: StandardMaterial3D = _mat(_color(prop, "#22b8cf"), 0.1, 0.3)
+	var disc_mat: StandardMaterial3D = _mat(_color(prop, "#22b8cf"), 0.0, 0.8, 0.0, 0.82)
+	var r: float = clampf(diameter * 0.11, 0.007, 0.022)
+	for i in positions.size():
+		var m: Vector3 = positions[i]
+		var up: float = -1.0 if coax and m.y < 0.0 else 1.0
+		var base := Vector3(m.x, m.y - 0.014 if up > 0.0 else -0.003, m.z)
+		_put("MotorsGroup", PartGeometryLib.make_cylinder(r * 0.8, 0.007, copper, base + Vector3(0, up * 0.009, 0)))
+		_put("MotorsGroup", PartGeometryLib.make_cylinder(r, 0.003, bell, base + Vector3(0, up * 0.0045, 0)))
+		_put("MotorsGroup", PartGeometryLib.make_cylinder(r, 0.006, bell, base + Vector3(0, up * 0.0155, 0)))
+		_put("MotorsGroup", PartGeometryLib.make_cylinder(0.0022, 0.012, steel, base + Vector3(0, up * 0.024, 0), -1.0, 8))
+
+		var node: Node3D = PartGeometryLib.make_propeller_mesh(diameter, blades, pitch, blade_mat, int(dirs[i]))
+		node.name = "Prop%d" % i
+		node.position = base + Vector3(0, up * 0.027, 0)
+		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(diameter * 0.5, 0.001, disc_mat, Vector3.ZERO, -1.0, 32)
+		disc.visible = false
+		node.add_child(disc)
+		_put("PropsGroup", node)
+		prop_nodes.append(node)
+		prop_dirs.append(int(dirs[i]))
+		_discs.append(disc)
+
+func _build_electronics(esc_pos: Vector3, fc_pos: Vector3) -> void:
+	var chip: StandardMaterial3D = _mat("#141517", 0.3, 0.35)
+	var gold: StandardMaterial3D = _mat("#d4a72c", 1.0, 0.3)
+	_put("EscBoard", PartGeometryLib.make_box(Vector3(0.036, 0.003, 0.036), _mat("#14532d", 0.1, 0.5), esc_pos))
+	for x in [-0.012, 0.012]:
+		for z in [-0.012, 0.012]:
+			_put("EscBoard", PartGeometryLib.make_box(Vector3(0.007, 0.003, 0.007), chip, esc_pos + Vector3(x, 0.003, z)))
+
+	var fc_id: String = _id("fc", "stm32_f405")
+	if fc_id.begins_with("smart_gps_"):
+		_put("FcBoard", PartGeometryLib.make_box(Vector3(0.036, 0.008, 0.038), _mat("#e5e7eb", 0.05, 0.3), fc_pos))
+		_put("FcBoard", PartGeometryLib.make_cylinder(0.011, 0.004, _mat("#9ca3af", 0.2, 0.4), fc_pos + Vector3(0, 0.006, 0)))
+		return
+	var arduino: bool = fc_id.begins_with("arduino_")
+	_put("FcBoard", PartGeometryLib.make_box(Vector3(0.033, 0.002, 0.038), _mat("#0b5ed7" if arduino else "#101113", 0.2, 0.4), fc_pos))
+	_put("FcBoard", PartGeometryLib.make_box(Vector3(0.01, 0.0025, 0.01), chip, fc_pos + Vector3(0, 0.002, 0)))
+	for x in [-0.0145, 0.0145]:
+		if arduino:
+			_put("FcBoard", PartGeometryLib.make_box(Vector3(0.0028, 0.0025, 0.032), chip, fc_pos + Vector3(x, 0.002, 0)))
+		for i in 7:
+			var pin := Vector3(x, 0.0045 if arduino else 0.0014, -0.0135 + i * 0.0045)
+			var size := Vector3(0.001, 0.004, 0.001) if arduino else Vector3(0.003, 0.0008, 0.0025)
+			_put("FcBoard", PartGeometryLib.make_box(size, gold, fc_pos + pin))
+	if arduino:
+		_put("FcBoard", PartGeometryLib.make_box(Vector3(0.009, 0.005, 0.008), _mat("#cfd4da", 1.0, 0.25), fc_pos + Vector3(0, 0.0035, -0.017)))
+
+func _build_battery(pos: Vector3) -> void:
+	var id: String = _id("battery", "lipo_4s_1500")
+	if id == "none":
+		return
+	var spec: Dictionary = _spec(id)
+	_groups["BatteryGroup"].position = pos
+	var grow: float = clampf(float(spec.get("capacity_mah", 1500)) / 1500.0, 0.4, 3.0)
+	var size := Vector3(0.035, 0.032, 0.075) * pow(grow, 0.333)
+	_put("BatteryGroup", PartGeometryLib.make_box(size, _mat(_color(spec, "#2b2d42"), 0.15, 0.4)))
+	_put("BatteryGroup", PartGeometryLib.make_box(Vector3(size.x * 1.01, size.y * 0.35, size.z * 0.55), _mat("#f59f00", 0.1, 0.45)))
+	var velcro: StandardMaterial3D = _mat("#111111", 0.0, 0.95)
+	for z in [-0.28, 0.28]:
+		_put("BatteryGroup", PartGeometryLib.make_box(Vector3(size.x + 0.003, size.y + 0.003, 0.009), velcro, Vector3(0, 0, size.z * z)))
+
+func _build_camera() -> void:
+	var id: String = _id("camera", "cam_basic")
+	var gimbal: bool = id == "cam_cinema_4k_gimbal"
+	var tilt: float = 0.0 if gimbal else deg_to_rad(float(_config.get("camera_tilt_deg", 15.0)))
+	var pos := Vector3(0, -0.035, -0.068) if gimbal else Vector3(0, 0.016, -0.064)
+	_camera_mount = Transform3D(Basis(Vector3.RIGHT, tilt), pos + Vector3(0, 0, -0.022))
+	if id == "none":
+		return
+	var spec: Dictionary = _spec(id)
+	var body: StandardMaterial3D = _mat(_color(spec, "#25262b"), 0.6, 0.35)
+	var head := Node3D.new()
+	head.position = pos
+	head.rotation.x = tilt
+	_put("CameraGroup", head)
+	var size := Vector3(0.032, 0.026, 0.024) if gimbal else Vector3(0.022, 0.022, 0.018)
+	head.add_child(PartGeometryLib.make_box(size, body))
+	var front: float = -size.z * 0.5
+	var barrel: MeshInstance3D = PartGeometryLib.make_cylinder(0.009, 0.008, body, Vector3(0, 0, front - 0.004))
+	barrel.rotation.x = PI * 0.5
+	head.add_child(barrel)
+	var lens: MeshInstance3D = PartGeometryLib.make_sphere(0.0065, _mat("#1c3f75", 0.9, 0.05), Vector3(0, 0, front - 0.008))
+	lens.scale.z = 0.45
+	head.add_child(lens)
+	if gimbal:
+		var arm: StandardMaterial3D = _mat("#868e96", 0.9, 0.25)
+		var top := Vector3(0, -0.004, -0.045)
+		var yaw := Vector3(0, -0.012, -0.068)
+		var side := Vector3(0.022, -0.012, -0.068)
+		var joint := Vector3(0.022, pos.y, pos.z)
+		_put("CameraGroup", PartGeometryLib.make_tube_between(top, yaw, 0.003, arm))
+		_put("CameraGroup", PartGeometryLib.make_tube_between(yaw, side, 0.003, arm))
+		_put("CameraGroup", PartGeometryLib.make_tube_between(side, joint, 0.003, arm))
+		for p in [yaw, joint]:
+			_put("CameraGroup", PartGeometryLib.make_sphere(0.0055, arm, p))
+
+func _build_vtx(folding: bool) -> void:
+	var id: String = _id("vtx", "vtx_basic")
+	if id == "none":
+		return
+	var black: StandardMaterial3D = _mat("#17181b", 0.2, 0.5)
+	var accent: StandardMaterial3D = _mat(_color(_spec(id), "#e8590c"), 0.3, 0.4)
+	if folding:
+		for x in [-0.02, 0.02]:
+			_put("VtxGroup", PartGeometryLib.make_tube_between(Vector3(x, 0.028, 0.055), Vector3(x * 2.0, 0.065, 0.085), 0.0028, black))
+		return
+	var tip := Vector3(0, 0.082, 0.092)
+	var base := Vector3(0, 0.032, 0.062)
+	_put("VtxGroup", PartGeometryLib.make_tube_between(base, tip, 0.0018, black))
+	for i in 3:
+		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(0.011 - i * 0.002, 0.0018, accent, tip + Vector3(0, i * 0.005, 0))
+		_put("VtxGroup", disc)
+
+func _build_payload(pos: Vector3) -> void:
+	var id: String = _id("payload", "none")
+	if id == "none" or id.is_empty():
+		return
+	var spec: Dictionary = _spec(id)
+	var dark: StandardMaterial3D = _mat("#343a40", 0.6, 0.4)
+	if id.contains("bumper") or id.contains("guard"):
+		var ring_mat: StandardMaterial3D = _mat(_color(spec, "#fab005"), 0.1, 0.6)
+		var outer: float = _bounding_radius + 0.012
+		_put("PayloadGroup", PartGeometryLib.make_torus(outer - 0.007, outer, ring_mat, Vector3(0, 0.02, 0)))
+		for k in 4:
+			var dir: Vector3 = Vector3.RIGHT.rotated(Vector3.UP, TAU * k / 4.0)
+			_put("PayloadGroup", PartGeometryLib.make_tube_between(dir * 0.025, dir * (outer - 0.003) + Vector3(0, 0.02, 0), 0.0025, ring_mat))
+		_bounding_radius = outer
+		return
+	_put("PayloadGroup", PartGeometryLib.make_box(Vector3(0.02, 0.014, 0.03), dark, pos + Vector3(0, 0.018, 0)))
+	if id.contains("smoke"):
+		for x in [-0.018, 0.018]:
+			var pod: MeshInstance3D = PartGeometryLib.make_cylinder(0.011, 0.065, _mat(_color(spec, "#adb5bd"), 0.4, 0.4), pos + Vector3(x, 0, 0))
+			pod.rotation.x = PI * 0.5
+			_put("PayloadGroup", pod)
+			_put("PayloadGroup", PartGeometryLib.make_sphere(0.008, _mat("#f76707"), pos + Vector3(x, 0, 0.033)))
+	elif id.contains("warhead") or id.contains("spike") or id.contains("kinetic"):
+		# Properti visual game
+		var spike: bool = not id.contains("warhead")
+		var olive: StandardMaterial3D = _mat(_color(spec, "#868e96" if spike else "#4b5320"), 0.5, 0.45)
+		var body_r: float = 0.006 if spike else 0.017
+		var tube: MeshInstance3D = PartGeometryLib.make_cylinder(body_r, 0.06, olive, pos)
+		tube.rotation.x = PI * 0.5
+		_put("PayloadGroup", tube)
+		var nose_len: float = 0.055 if spike else 0.032
+		var nose: MeshInstance3D = PartGeometryLib.make_cylinder(body_r, nose_len, _mat("#b02a37", 0.5, 0.35), pos + Vector3(0, 0, -0.03 - nose_len * 0.5), 0.0006)
+		nose.rotation.x = -PI * 0.5
+		_put("PayloadGroup", nose)
+		for k in 4:
+			var dir: Vector3 = Vector3.UP.rotated(Vector3.FORWARD, TAU * k / 4.0 + PI * 0.25)
+			var fin: MeshInstance3D = PartGeometryLib.make_box(Vector3(0.0015, 0.016, 0.018), _mat("#2f9e44" if k % 2 == 0 else "#c92a2a"), pos + dir * (body_r + 0.006) + Vector3(0, 0, 0.022))
+			fin.rotation.z = atan2(-dir.x, dir.y)
+			_put("PayloadGroup", fin)
+	else:
+		_put("PayloadGroup", PartGeometryLib.make_box(Vector3(0.036, 0.024, 0.048), _mat(_color(spec, "#5c7cfa"), 0.2, 0.5), pos))
+
+func _build_leds(positions: Array) -> void:
+	for p in positions:
+		var m: Vector3 = p
+		if m.y < 0.0:
+			continue
+		var hex: String = "#dbeafe"
+		if m.z > 0.001:
+			hex = "#ff2b2b" if m.x < 0.0 else "#2bff5e"
+		elif m.x > 0.0:
+			hex = "#4dabf7"
+		var mat: StandardMaterial3D = _mat(hex, 0.0, 0.3, 2.0).duplicate()
+		var led: MeshInstance3D = PartGeometryLib.make_box(Vector3(0.012, 0.004, 0.006), mat, Vector3(m.x * 0.86, -0.006, m.z * 0.86))
+		led.rotation.y = atan2(-m.x, -m.z)
+		_put("LedsGroup", led)
+		_leds.append(mat)
+
+func update_visuals(motor_rpms: Array, delta: float, armed: bool, dmg_ratio: float = 1.0, esc_temp_c: float = 25.0) -> void:
+	for i in prop_nodes.size():
+		var rpm: float = 0.0
+		if not motor_rpms.is_empty():
+			rpm = absf(float(motor_rpms[i % motor_rpms.size()]))
+		var node: Node3D = prop_nodes[i]
+		var speed: float = minf(rpm * TAU / 60.0, 95.0)
+		node.rotate_y(speed * float(prop_dirs[i]) * delta)
+		var blur: bool = rpm > BLUR_RPM
+		_discs[i].visible = blur
+		var blades: Node3D = node.get_node_or_null("Blades")
+		if blades != null:
+			blades.visible = not blur
+
+	var on: bool = true
+	if low_battery or dmg_ratio < 0.35:
+		on = fmod(_time, 0.24) < 0.12
+	elif not armed:
+		on = fmod(_time, 1.2) < 0.6
+	for mat in _leds:
+		mat.emission_energy_multiplier = 2.2 if on else 0.05
+
+	var hot: bool = esc_temp_c > 90.0
+	if hot != _overheat:
+		_overheat = hot
+		_refresh_overlays()
+
+func _process(delta: float) -> void:
+	_time += delta
+	var pulse: float = 0.5 + 0.5 * sin(_time * 6.0)
+	if _hl_mat != null:
+		_hl_mat.albedo_color.a = 0.15 + 0.35 * pulse
+	if _heat_mat != null:
+		_heat_mat.albedo_color.a = 0.2 + 0.35 * pulse
+
+func set_part_highlight(slot_name: String) -> void:
+	_highlight_slot = slot_name.to_lower()
+	_refresh_overlays()
+
+func _overlay_material(color: Color) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return mat
+
+func _set_overlay(group_name: String, mat: Material) -> void:
+	if not _groups.has(group_name):
+		return
+	for mesh in _groups[group_name].find_children("*", "MeshInstance3D", true, false):
+		mesh.material_overlay = mat
+
+func _refresh_overlays() -> void:
+	if _hl_mat == null:
+		_hl_mat = _overlay_material(Color(0.2, 0.9, 1.0, 0.35))
+		_heat_mat = _overlay_material(Color(1.0, 0.1, 0.05, 0.35))
+	for group_name in _groups:
+		_set_overlay(group_name, null)
+	if _overheat:
+		_set_overlay("EscBoard", _heat_mat)
+	var slots: Dictionary = {
+		"frame": "FrameGroup", "motor": "MotorsGroup", "prop": "PropsGroup",
+		"esc": "EscBoard", "fc": "FcBoard", "battery": "BatteryGroup",
+		"camera": "CameraGroup", "vtx": "VtxGroup", "payload": "PayloadGroup",
+		"led": "LedsGroup", "wiring": "WiresGroup"
+	}
+	if slots.has(_highlight_slot):
+		_set_overlay(slots[_highlight_slot], _hl_mat)
+
+func get_camera_mount_transform() -> Transform3D:
+	return _camera_mount
+
+func get_bounding_radius() -> float:
+	return _bounding_radius
+
+func toggle_exploded_view(exploded: bool) -> void:
+	_exploded = exploded
+	_apply_explode(true)
+
+func _apply_explode(animate: bool) -> void:
+	var offsets: Dictionary = {
+		"BodyShell": 0.19, "PropsGroup": 0.15, "BatteryGroup": 0.11, "MotorsGroup": 0.06,
+		"FcBoard": 0.07, "EscBoard": 0.035, "VtxGroup": 0.09, "PayloadGroup": -0.08,
+		"CameraGroup": -0.035, "LedsGroup": -0.03
+	}
+	if _groups.has("WiresGroup"):
+		_groups["WiresGroup"].visible = not _exploded
+	if _tween != null:
+		_tween.kill()
+		_tween = null
+	if animate and is_inside_tree():
+		_tween = create_tween().set_parallel(true)
+	for group_name in offsets:
+		if not _groups.has(group_name) or not _base_pos.has(group_name):
+			continue
+		var target: Vector3 = _base_pos[group_name]
+		if _exploded:
+			target.y += float(offsets[group_name])
+		if _tween != null:
+			_tween.tween_property(_groups[group_name], "position", target, 0.35).set_trans(Tween.TRANS_CUBIC)
+		else:
+			_groups[group_name].position = target
