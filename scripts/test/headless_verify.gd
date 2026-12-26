@@ -108,7 +108,7 @@ func _test_net() -> void:
     var s = _get_script("res://scripts/shared/net_protocol.gd")
     if s == null:
         return
-    var sample = {"throttle": 0.5, "yaw": 0.0, "pitch": 0.1, "roll": -0.1}
+    var sample = {"t": "CTRL", "throttle": 0.5, "yaw": 0.0, "pitch": 0.1, "roll": -0.1}
     var names = ["encode", "encode_packet", "serialize", "pack"]
     var enc = _try(s, names, [sample])
     if not enc[0]:
