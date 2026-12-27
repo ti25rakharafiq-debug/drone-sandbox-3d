@@ -14,6 +14,9 @@ const VIS_MARGIN := 30.0
 const BEEP_GAP_MS := 2500
 const DUST_RANGE := 220.0
 const FAR_RANGE := 600.0
+const RAM_MIN_DAMAGE := 12.0
+const RAM_MIN_IMPULSE := 3.0
+const FIRE_VIEW_RANGE := 450.0
 
 static var _mesh_cache: Dictionary = {}
 static var _vcol_mat: StandardMaterial3D
@@ -435,7 +438,13 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 	if destroyed:
 		return {"hit": false, "destroyed": false, "entity_type": "tank", "points": 0, "armor_zone": "none"}
 	var zone := _armor_zone(hit_pos)
-	var killed := _take_damage(damage, zone, impulse)
+	var dealt := damage
+	var ram: bool = "kinetic" in source_type.to_lower() and (damage >= RAM_MIN_DAMAGE or impulse.length() >= RAM_MIN_IMPULSE)
+	if ram:
+		# Kamikaze menembus armor zona mana pun (termasuk depan 0.45)
+		var mult: float = ARMOR[zone]
+		dealt = maxf(damage, MAX_HP / mult + 1.0)
+	var killed := _take_damage(dealt, zone, impulse)
 	return {"hit": true, "destroyed": killed, "entity_type": "tank", "points": POINTS if killed else 0, "armor_zone": zone}
 
 
@@ -469,14 +478,16 @@ func _cook_off(impulse: Vector3) -> void:
 	_beacon.visible = false
 	_dust.emitting = false
 	_locked = false
-	var burnt_mat: StandardMaterial3D = FX.make_mat(Color(0.035, 0.03, 0.028))
+	var burnt_mat := StandardMaterial3D.new()
+	burnt_mat.albedo_color = Color(0.035, 0.03, 0.028)
+	burnt_mat.roughness = 0.96
 	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
 		(mi as MeshInstance3D).material_override = burnt_mat
 	var ground_pos := _grounded(global_position)
-	FX.spawn_target_blast(get_parent(), global_position + Vector3.UP * 1.8, "tank", 1.0)
+	FX.spawn_target_blast(get_parent(), global_position + Vector3.UP * 1.8, "tank", 1.25)
 	FX.play_sound(get_tree(), "large", 1.6)
 	FX.spawn_scorch_decal(get_parent(), ground_pos, 5.0)
-	FX.spawn_smoke_column(get_parent(), global_position + Vector3.UP * 2.0, RESPAWN_TIME - 6.0, 1.8)
+	FX.spawn_smoke_column(get_parent(), global_position + Vector3.UP * 2.0, RESPAWN_TIME, 1.8)
 	_throw_turret(impulse)
 	_throw_shards()
 	_start_fire()
@@ -517,25 +528,27 @@ func _throw_shards() -> void:
 
 
 func _start_fire() -> void:
-	var fire: CPUParticles3D = FX.make_particles(30, 0.9, 0.3, Color(1.0, 0.45, 0.05), true)
+	var fire: CPUParticles3D = FX.make_particles(40, 1.0, 0.45, Color(1.0, 0.55, 0.08), true)
 	fire.direction = Vector3.UP
 	fire.spread = 20.0
 	fire.initial_velocity_min = 1.0
 	fire.initial_velocity_max = 3.0
 	fire.gravity = Vector3(0, 1.5, 0)
 	fire.emission_sphere_radius = 0.9
-	FX.soften(fire, 0.4, true)
+	FX.soften(fire, 0.55, true)
+	fire.visibility_range_end = FIRE_VIEW_RANGE
 	fire.position.y = 1.6
 	_visual.add_child(fire)
 	fire.emitting = true
-	var smoke: CPUParticles3D = FX.make_particles(36, 4.5, 0.6, Color(0.05, 0.05, 0.05, 0.85), false)
+	var smoke: CPUParticles3D = FX.make_particles(44, 4.5, 0.7, Color(0.04, 0.04, 0.04, 0.9), false)
 	smoke.direction = Vector3.UP
 	smoke.spread = 14.0
 	smoke.initial_velocity_min = 1.5
 	smoke.initial_velocity_max = 3.0
 	smoke.gravity = Vector3(0.3, 0.7, 0)
 	smoke.position.y = 2.4
-	FX.soften(smoke, 0.75, false)
+	FX.soften(smoke, 0.9, false)
+	smoke.visibility_range_end = FIRE_VIEW_RANGE
 	_visual.add_child(smoke)
 	smoke.emitting = true
 	var glow := OmniLight3D.new()

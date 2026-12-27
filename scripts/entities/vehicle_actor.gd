@@ -4,6 +4,10 @@ extends CharacterBody3D
 ## (static) dan kelas Creature yang dipakai manager NPC & satwa.
 
 const LAYER_VEHICLE := 8
+const FX_SCRIPT = preload("res://scripts/combat/explosion_fx.gd")
+const RAM_MIN_DAMAGE := 8.0
+const RAM_MIN_IMPULSE := 1.5
+const SMOKE_VIEW_RANGE := 420.0
 const LANE := 3.0
 const GRAVITY := 18.0
 const VIEW_RANGE := 260.0
@@ -46,6 +50,7 @@ static var _batch_mats: Dictionary = {}
 static var _mesh_cache: Dictionary = {}
 static var _rig: Variant = null
 static var _rig_next_msec := 0
+static var _burnt_mat: StandardMaterial3D
 
 # ---------------------------------------------------------------- helper ---
 static func mat(color: Color, glow: bool = false) -> StandardMaterial3D:
@@ -99,9 +104,16 @@ static func shape(body: CollisionObject3D, size: Vector3, pos: Vector3) -> void:
 	cs.position = pos
 	body.add_child(cs)
 
+static func burnt_material() -> StandardMaterial3D:
+	if _burnt_mat == null:
+		_burnt_mat = StandardMaterial3D.new()
+		_burnt_mat.albedo_color = Color(0.06, 0.055, 0.05)
+		_burnt_mat.roughness = 0.96
+	return _burnt_mat
+
 static func char_meshes(node: Node, burnt: bool) -> void:
 	if node is MeshInstance3D:
-		node.material_override = mat(Color(0.07, 0.06, 0.05)) if burnt else null
+		node.material_override = burnt_material() if burnt else null
 	for c in node.get_children():
 		char_meshes(c, burnt)
 
@@ -912,6 +924,8 @@ func respawn() -> void:
 	velocity = Vector3.ZERO
 	rotation = Vector3.ZERO
 	collision_layer = LAYER_VEHICLE
+	collision_mask = 0
+	add_to_group("damageable")
 	_resting = false
 	_scorched = false
 	if _visual:
@@ -1098,8 +1112,12 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 		zone = "rear"
 		multiplier = 1.1
 	var kind := source_type.to_lower()
-	var explosive := "payload" in kind or "explo" in kind or "bomb" in kind
-	hp -= maxf(damage, 0.0) * multiplier
+	# Tabrakan langsung drone: selalu cukup untuk menghancurkan, berapa pun hp-nya
+	var ram: bool = "kinetic" in kind and (damage >= RAM_MIN_DAMAGE or impulse.length() >= RAM_MIN_IMPULSE)
+	if ram:
+		hp = 0.0
+	else:
+		hp -= maxf(damage, 0.0) * multiplier
 	if hp > 0.0:
 		if hp < max_hp * 0.5:
 			_ensure_particles()
@@ -1107,9 +1125,8 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 		_speed *= 0.4
 		return result(true, false, "vehicle", 0, zone)
 	var points: int = STATS[vehicle_type]["points"]
-	_destroy(impulse, explosive)
-	if explosive or impulse.length() > 9.0:
-		_blast_fx()
+	_destroy(impulse, true)
+	_blast_fx()
 	emit_destroyed(self, "vehicle", global_position, points)
 	return result(true, true, "vehicle", points, zone)
 
@@ -1146,20 +1163,24 @@ func _blast_fx() -> void:
 	var host := get_parent()
 	var at := global_position + Vector3.UP
 	var size := clampf(_half_len / 2.1, 0.6, 1.5)
-	if not fx("spawn_target_blast", [host, at, "medium", size]):
-		fx("spawn", [host, at, 3.0 * size, false])
+	var floor_at := Vector3(global_position.x, ground(height_fn, global_position.x, global_position.z), global_position.z)
+	FX_SCRIPT.spawn_target_blast(host, at, "vehicle", size)
+	FX_SCRIPT.spawn_scorch_decal(host, floor_at, _half_len + 1.0)
+	FX_SCRIPT.spawn_smoke_column(host, at, 8.0, size)
 
-## Arah asap & api tetap ke atas walau bodi terbalik.
+## Arah asap & api tetap ke atas, di tengah atas bodi, walau bodi terbalik.
 func _aim_particles() -> void:
 	var inv := basis.orthonormalized().inverse()
+	var half_h := float(STATS[vehicle_type]["roof"]) * 0.5
+	var top := Vector3(0, half_h, 0) + inv * Vector3(0, half_h * 0.8, 0)
 	for p: CPUParticles3D in [_smoke, _fire]:
 		p.direction = inv * Vector3.UP
-		p.position = inv * Vector3(0, 1.0, 0)
+		p.position = top
 
 func _destroy(impulse: Vector3, explosive: bool) -> void:
 	is_destroyed = true
 	hp = 0.0
-	_timer = randf_range(13.0, 15.0)
+	_timer = randf_range(24.0, 26.0)
 	_resting = false
 	_scorched = false
 	var boost := 1.5 if explosive else 1.0
@@ -1168,6 +1189,7 @@ func _destroy(impulse: Vector3, explosive: bool) -> void:
 	set_deferred("collision_layer", 0)
 	char_meshes(_visual, true)
 	_ensure_particles()
+	_aim_particles()
 	_smoke.emitting = true
 	_fire.emitting = true
 	if _rider:
@@ -1211,7 +1233,7 @@ func _tumble(delta: float) -> void:
 		if _rider.global_position.y < rg:
 			_rider.global_position.y = rg
 			_rider_vel = Vector3.ZERO
-	if _timer < 6.0:
+	if _timer < 1.5:
 		_fire.emitting = false
 	if _timer <= 0.0:
 		respawn()
@@ -1221,30 +1243,25 @@ func _tumble(delta: float) -> void:
 func _ensure_particles() -> void:
 	if _smoke:
 		return
-	_smoke = _particles(Color(0.05, 0.05, 0.05, 0.7), 14, 1.8, 0.9, 2.5)
-	_fire = _particles(Color(1.0, 0.45, 0.05, 0.9), 10, 0.6, 0.55, 1.8)
+	var size := clampf(_half_len / 2.1, 0.6, 1.5)
+	_smoke = _particles(Color(0.04, 0.04, 0.04, 0.9), 30, 3.5, 0.5 * size, 3.5, false)
+	_smoke.gravity = Vector3(0.25, 0.8, 0)
+	_fire = _particles(Color(1.0, 0.65, 0.1, 1.0), 24, 0.8, 0.38 * size, 2.8, true)
+	_fire.gravity = Vector3(0, 1.5, 0)
 
-func _particles(color: Color, amount: int, life: float, size: float, rise: float) -> CPUParticles3D:
-	var p := CPUParticles3D.new()
-	var quad := QuadMesh.new()
-	quad.size = Vector2(size, size)
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	quad.material = m
-	p.mesh = quad
-	p.amount = amount
-	p.lifetime = life
+func _particles(color: Color, amount: int, life: float, size: float, rise: float, emissive: bool) -> CPUParticles3D:
+	var p: CPUParticles3D = FX_SCRIPT.make_particles(amount, life, size, color, emissive)
+	FX_SCRIPT.soften(p, size, emissive)
+	p.one_shot = false
 	p.local_coords = false
 	p.direction = Vector3.UP
-	p.spread = 20.0
-	p.gravity = Vector3.ZERO
-	p.initial_velocity_min = rise * 0.6
+	p.spread = 18.0
+	p.initial_velocity_min = rise * 0.5
 	p.initial_velocity_max = rise
-	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	p.emission_sphere_radius = 0.5
+	p.emission_sphere_radius = 0.6
+	p.scale_amount_min = 0.8
+	p.scale_amount_max = 1.9
+	p.visibility_range_end = SMOKE_VIEW_RANGE
 	p.position = Vector3(0, 1.0, 0)
 	p.emitting = false
 	add_child(p)
