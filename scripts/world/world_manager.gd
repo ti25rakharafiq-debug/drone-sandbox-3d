@@ -45,13 +45,13 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
 
     var city_data: Dictionary = {}
     var city: Object = _instantiate(CITY_PATH)
-    if city != null:
+    if city != null and city.has_method("build"):
         city_data = city.call("build", world_seed)
         if city_data.get("root") is Node:
             _root.add_child(city_data["root"])
 
     var forest: Object = _instantiate(FOREST_PATH)
-    if forest != null:
+    if forest != null and forest.has_method("build"):
         var forest_root: Variant = forest.call("build", world_seed, _terrain)
         if forest_root is Node3D:
             _root.add_child(forest_root)
@@ -131,34 +131,77 @@ func _normalize_zone(zone_name: String) -> String:
 
 
 func _instantiate(path: String) -> Object:
-    if ResourceLoader.exists(path):
-        var script: Variant = load(path)
-        if script is GDScript and script.can_instantiate():
-            return script.new()
-    push_error("[World] Modul gagal dimuat: " + path)
-    return null
+    if not ResourceLoader.exists(path):
+        push_error("[World] File modul tidak ada: " + path)
+        return null
+    var script: Variant = load(path)
+    if not (script is GDScript):
+        push_error("[World] Script gagal di-load (cek parse error): " + path)
+        return null
+    if not script.can_instantiate():
+        push_error("[World] Script tidak bisa di-instantiate: " + path)
+        return null
+    return script.new()
 
 
 # Pohon dan batu dari ForestWaterBuilder tidak boleh tumbuh di gurun.
+# Scatter menambah node bertahap, jadi node yang datang belakangan juga disaring.
 func _clear_desert_vegetation(forest_root: Node3D) -> void:
     for child in forest_root.get_children():
-        if not (child is MultiMeshInstance3D):
-            continue
-        var old: MultiMesh = child.multimesh
-        var keep: Array[Transform3D] = []
-        for i in range(old.instance_count):
-            var t: Transform3D = old.get_instance_transform(i)
-            if not TerrainB.DESERT_RECT.grow(20.0).has_point(Vector2(t.origin.x, t.origin.z)):
-                keep.append(t)
-        if keep.size() == old.instance_count:
-            continue
-        var mm: MultiMesh = MultiMesh.new()
-        mm.transform_format = MultiMesh.TRANSFORM_3D
-        mm.mesh = old.mesh
-        mm.instance_count = keep.size()
-        for i in range(keep.size()):
-            mm.set_instance_transform(i, keep[i])
-        child.multimesh = mm
+        _filter_forest_node(child)
+    forest_root.child_entered_tree.connect(_filter_forest_node)
+
+
+func _in_desert(p: Vector3) -> bool:
+    return TerrainB.DESERT_RECT.grow(20.0).has_point(Vector2(p.x, p.z))
+
+
+func _filter_forest_node(node: Node) -> void:
+    if node is MultiMeshInstance3D:
+        _filter_multimesh(node as MultiMeshInstance3D)
+    elif node is StaticBody3D:
+        var body: StaticBody3D = node as StaticBody3D
+        if String(body.name).begins_with("TreeColliders_"):
+            for child in body.get_children():
+                _filter_tree_shape(child)
+            body.child_entered_tree.connect(_filter_tree_shape)
+        elif body.get_child_count() == 1 and _in_desert(body.position):
+            # Hanya collider batu (bola tanpa mesh); menara di gurun tetap ada.
+            var col: CollisionShape3D = body.get_child(0) as CollisionShape3D
+            if col != null and col.shape is SphereShape3D:
+                body.queue_free()
+
+
+func _filter_tree_shape(node: Node) -> void:
+    if node is CollisionShape3D and _in_desert((node as CollisionShape3D).position):
+        node.queue_free()
+
+
+func _filter_multimesh(node: MultiMeshInstance3D) -> void:
+    var old: MultiMesh = node.multimesh
+    if old == null or old.instance_count == 0:
+        return
+    var keep: Array[int] = []
+    for i in range(old.instance_count):
+        # Transform instance bersifat lokal terhadap node, ubah dulu ke posisi dunia.
+        if not _in_desert(node.transform * old.get_instance_transform(i).origin):
+            keep.append(i)
+    if keep.size() == old.instance_count:
+        return
+    var mm: MultiMesh = MultiMesh.new()
+    mm.transform_format = old.transform_format
+    mm.use_colors = old.use_colors
+    mm.use_custom_data = old.use_custom_data
+    mm.mesh = old.mesh
+    mm.instance_count = keep.size()
+    for i in range(keep.size()):
+        var src: int = keep[i]
+        mm.set_instance_transform(i, old.get_instance_transform(src))
+        if old.use_colors:
+            mm.set_instance_color(i, old.get_instance_color(src))
+        if old.use_custom_data:
+            mm.set_instance_custom_data(i, old.get_instance_custom_data(src))
+    node.multimesh = mm
 
 
 func _make_world_data(city_data: Dictionary, forest: Object) -> Dictionary:
@@ -166,12 +209,16 @@ func _make_world_data(city_data: Dictionary, forest: Object) -> Dictionary:
     for s in city_data.get("sidewalk_segments", []):
         if s.size() >= 2:
             sidewalks.append([s[0], s[1]])
-    var spots: Array = []
+    var road_points: Array = []
     for x: float in ROADS:
         for z: float in ROADS:
-            spots.append(Vector3(x, 2.1, z))
+            road_points.append(Vector3(x, 2.1, z))
+    # Titik gedung destructible: kavling kosong, bukan persimpangan jalan.
+    var spots: Array = []
+    for p in city_data.get("city_spots", []):
+        spots.append(p)
     var routes: Array = []
-    if forest != null:
+    if forest != null and forest.has_method("get_tank_patrol_routes"):
         for route in forest.call("get_tank_patrol_routes"):
             var points: Array[Vector3] = []
             for p: Vector3 in route:
@@ -187,7 +234,7 @@ func _make_world_data(city_data: Dictionary, forest: Object) -> Dictionary:
     return {
         "height_fn": height_fn,
         "road_grid_coords": city_data.get("road_grid_coords", ROADS.duplicate()),
-        "road_waypoints": spots.duplicate(),
+        "road_waypoints": road_points,
         "sidewalk_segments": sidewalks,
         "building_slots": city_data.get("building_slots", []),
         "city_spots": spots,
