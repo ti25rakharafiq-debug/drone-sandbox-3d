@@ -1,6 +1,6 @@
 class_name CityBuilder
 extends RefCounted
-# Akun 4 - kota organik: downtown, mid-rise, suburb, jalan raya, pohon rimbun.
+# Akun 4 - kota organik: inti oktagonal, ring road, gang suburb, gedung variatif, taman.
 
 const ROADS: Array[float] = [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
 const ROAD_WIDTH: float = 14.0
@@ -13,6 +13,12 @@ const BILLBOARD_RANGE: float = 320.0
 const HOUSE_RANGE: float = 550.0
 const CITY_LIMIT: float = 247.0
 const BIOME_PATH: String = "res://scripts/world/biome_layout.gd"
+const PARKS_PATH: String = "res://scripts/world/city_parks_props.gd"
+# Garis potong sudut grid: |x| + |z| = CORNER_CUT.
+const CORNER_CUT: float = 400.0
+const ROAD_CHUNK: float = 320.0
+const HASH_CELL: float = 32.0
+const HIGHWAY_WIDTH: float = 14.0
 # Kavling kosong (blok x, blok z, offset x, offset z) untuk gedung destructible.
 const EMPTY_LOTS: Array[Vector4i] = [
 	Vector4i(0, 1, 1, 1), Vector4i(1, 4, 1, -1), Vector4i(2, 2, -1, -1), Vector4i(2, 5, 1, 1),
@@ -28,8 +34,9 @@ varying vec2 cell_pos;
 varying float side;
 void vertex() {
 	vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	side = 1.0 - abs(NORMAL.y);
-	float u = mix(wpos.x, wpos.z, abs(NORMAL.x));
+	vec3 wn = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	side = 1.0 - abs(wn.y);
+	float u = dot(wpos.xz, vec2(-wn.z, wn.x));
 	cell_pos = vec2(u / 3.0, (wpos.y - ground_y) / 3.5);
 }
 void fragment() {
@@ -60,16 +67,20 @@ var _biome: Script
 var _biome_funcs: Dictionary = {}
 var _terrain: TerrainChunkBuilder
 var _seed: int = 0
-var _road_cells: Dictionary = {}
-var _taken: Dictionary = {}
+var _road_hash: Dictionary = {}
+var _house_hash: Dictionary = {}
+var _road_tools: Dictionary = {}
 var _chunk_bodies: Dictionary = {}
+var _streets: Array[PackedVector2Array] = []
+var _street_widths: PackedFloat32Array = PackedFloat32Array()
 
 
 func get_road_waypoints() -> Array[Vector3]:
 	var points: Array[Vector3] = []
 	for x: float in ROADS:
 		for z: float in ROADS:
-			points.append(Vector3(x, GROUND_Y + 0.1, z))
+			if absf(x) + absf(z) <= CORNER_CUT:
+				points.append(Vector3(x, GROUND_Y + 0.1, z))
 	return points
 
 
@@ -77,9 +88,12 @@ func build(world_seed: int) -> Dictionary:
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = world_seed + 101
 	_seed = world_seed
-	_road_cells.clear()
-	_taken.clear()
+	_road_hash.clear()
+	_house_hash.clear()
+	_road_tools.clear()
 	_chunk_bodies.clear()
+	_streets.clear()
+	_street_widths.clear()
 	_terrain = TerrainChunkBuilder.new()
 	_load_biome()
 	var root: Node3D = Node3D.new()
@@ -87,16 +101,20 @@ func build(world_seed: int) -> Dictionary:
 	var slots: Array = []
 	var sidewalks: Array = []
 	var spots: Array[Vector3] = []
+	var parks: Array = []
 	_build_roads(root)
 	_build_crosswalks(root)
-	_build_blocks(root, rng, slots, sidewalks, spots)
+	_build_blocks(root, rng, slots, sidewalks, spots, parks)
 	_build_lamps(root)
 	_build_street_props(root, rng)
-	_build_outer_roads(root, rng)
+	_build_highways(root)
+	_build_local_roads(rng)
+	_commit_roads(root)
 	_build_suburbs(root, rng)
+	_decorate_parks(root, parks)
 	return {
 		"root": root,
-		"road_grid_coords": ROADS.duplicate(),
+		"road_grid_coords": ROADS.filter(func(c: float) -> bool: return CORNER_CUT - absf(c) >= 240.0),
 		"building_slots": slots,
 		"sidewalk_segments": sidewalks,
 		"ground_y": GROUND_Y,
@@ -105,7 +123,7 @@ func build(world_seed: int) -> Dictionary:
 	}
 
 
-# ---------- BiomeLayout (opsional, dengan fallback) ----------
+# ---------- BiomeLayout ----------
 func _load_biome() -> void:
 	_biome = null
 	_biome_funcs.clear()
@@ -119,20 +137,19 @@ func _load_biome() -> void:
 		_biome_funcs[String(m["name"])] = true
 
 
-func _warped_radius(x: float, z: float) -> float:
-	var w: float = sin(x * 0.019 + z * 0.007) * 0.6 + sin(z * 0.023 - x * 0.011) * 0.4
-	if _biome_funcs.has("warp_noise"):
-		w = _biome.call("warp_noise", x, z)
-	if absf(w) <= 1.0:
-		w *= 45.0
-	return Vector2(x, z).length() + clampf(w, -60.0, 60.0)
-
-
 func _density(x: float, z: float) -> float:
 	if _biome_funcs.has("get_city_density"):
 		var d: float = _biome.call("get_city_density", x, z)
 		return clampf(d, 0.0, 1.0)
-	return 1.0 - smoothstep(120.0, 640.0, _warped_radius(x, z))
+	return 1.0 - smoothstep(120.0, 640.0, Vector2(x, z).length())
+
+
+func _road_info(x: float, z: float) -> Dictionary:
+	if _biome_funcs.has("get_road_info"):
+		var info: Variant = _biome.call("get_road_info", x, z)
+		if info is Dictionary:
+			return info
+	return {}
 
 
 func _blocked(x: float, z: float) -> bool:
@@ -218,12 +235,16 @@ func _shape(body: StaticBody3D, shape: Shape3D, pos: Vector3, basis: Basis = Bas
 	body.add_child(col)
 
 
+func _box_shape(body: StaticBody3D, pos: Vector3, size: Vector3, basis: Basis = Basis()) -> void:
+	var shape: BoxShape3D = BoxShape3D.new()
+	shape.size = size
+	_shape(body, shape, pos, basis)
+
+
 func _solid(parent: Node3D, pos: Vector3, size: Vector3, mat: Material, view_range: float = 0.0, shadow: bool = true) -> StaticBody3D:
 	var body: StaticBody3D = _body(parent, pos)
 	_box(body, Vector3.ZERO, size, mat, view_range, shadow)
-	var shape: BoxShape3D = BoxShape3D.new()
-	shape.size = size
-	_shape(body, shape, Vector3.ZERO)
+	_box_shape(body, Vector3.ZERO, size)
 	return body
 
 
@@ -254,25 +275,104 @@ func _multimesh(parent: Node3D, mesh: Mesh, xforms: Array, view_range: float, sh
 		parent.add_child(node)
 
 
-# ---------- Jalan kota ----------
+# ---------- Poligon (denah selalu searah: luas bertanda positif di bidang x,z) ----------
+func _rect_outline(hx: float, hz: float) -> PackedVector2Array:
+	return PackedVector2Array([Vector2(-hx, -hz), Vector2(hx, -hz), Vector2(hx, hz), Vector2(-hx, hz)])
+
+
+func _chamfer_outline(hx: float, hz: float, c: float) -> PackedVector2Array:
+	return PackedVector2Array([
+		Vector2(-hx + c, -hz), Vector2(hx - c, -hz), Vector2(hx, -hz + c), Vector2(hx, hz - c),
+		Vector2(hx - c, hz), Vector2(-hx + c, hz), Vector2(-hx, hz - c), Vector2(-hx, -hz + c)
+	])
+
+
+# Potong poligon dengan setengah bidang n.dot(p) <= limit.
+func _clip(poly: PackedVector2Array, n: Vector2, limit: float) -> PackedVector2Array:
+	var out: PackedVector2Array = PackedVector2Array()
+	for i in range(poly.size()):
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[(i + 1) % poly.size()]
+		var da: float = n.dot(a) - limit
+		var db: float = n.dot(b) - limit
+		if da <= 0.0:
+			out.append(a)
+		if (da < 0.0 and db > 0.0) or (da > 0.0 and db < 0.0):
+			out.append(a.lerp(b, da / (da - db)))
+	return out
+
+
+func _tri(st: SurfaceTool, normal: Vector3, a: Vector3, b: Vector3, c: Vector3) -> void:
+	for v: Vector3 in [a, b, c]:
+		st.set_normal(normal)
+		st.add_vertex(v)
+
+
+# Prisma tegak berpusat di y=0: surface 0 dinding, surface 1 tutup atas.
+func _prism(poly: PackedVector2Array, height: float, side_mat: Material, top_mat: Material) -> ArrayMesh:
+	var key: Array = ["prism", poly, height, side_mat, top_mat]
+	if _boxes.has(key):
+		return _boxes[key]
+	var h: float = height * 0.5
+	var walls: SurfaceTool = SurfaceTool.new()
+	walls.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(poly.size()):
+		var a: Vector2 = poly[i]
+		var b: Vector2 = poly[(i + 1) % poly.size()]
+		var d: Vector2 = (b - a).normalized()
+		var n: Vector3 = Vector3(d.y, 0.0, -d.x)
+		_tri(walls, n, Vector3(b.x, h, b.y), Vector3(a.x, h, a.y), Vector3(a.x, -h, a.y))
+		_tri(walls, n, Vector3(b.x, h, b.y), Vector3(a.x, -h, a.y), Vector3(b.x, -h, b.y))
+	var top: SurfaceTool = SurfaceTool.new()
+	top.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var ids: PackedInt32Array = Geometry2D.triangulate_polygon(poly)
+	for i in range(0, ids.size(), 3):
+		var a: Vector2 = poly[ids[i]]
+		var b: Vector2 = poly[ids[i + 1]]
+		var c: Vector2 = poly[ids[i + 2]]
+		if (b - a).cross(c - a) < 0.0:
+			var swap: Vector2 = b
+			b = c
+			c = swap
+		_tri(top, Vector3.UP, Vector3(a.x, h, a.y), Vector3(b.x, h, b.y), Vector3(c.x, h, c.y))
+	var mesh: ArrayMesh = walls.commit()
+	top.commit(mesh)
+	_boxes[key] = mesh
+	mesh.surface_set_material(0, side_mat)
+	mesh.surface_set_material(1, top_mat)
+	return mesh
+
+
+# ---------- Grid inti (sudut dipotong diagonal) ----------
 func _build_roads(root: Node3D) -> void:
 	var asphalt: StandardMaterial3D = _mat(Color(0.13, 0.13, 0.14))
-	var length: float = 480.0 + ROAD_WIDTH
-	for c: float in ROADS:
-		_box(root, Vector3(c, GROUND_Y + 0.02, 0.0), Vector3(ROAD_WIDTH, 0.1, length), asphalt, 0.0, false)
-		_box(root, Vector3(0.0, GROUND_Y - 0.01, c), Vector3(length, 0.1, ROAD_WIDTH), asphalt, 0.0, false)
 	var along_z: Array[Transform3D] = []
 	var along_x: Array[Transform3D] = []
 	for c: float in ROADS:
-		var t: float = -236.0
-		while t < 240.0:
+		var ext: float = minf(240.0, CORNER_CUT - absf(c))
+		var length: float = ext * 2.0 + ROAD_WIDTH
+		_box(root, Vector3(c, GROUND_Y + 0.02, 0.0), Vector3(ROAD_WIDTH, 0.1, length), asphalt, 0.0, false)
+		_box(root, Vector3(0.0, GROUND_Y - 0.01, c), Vector3(length, 0.1, ROAD_WIDTH), asphalt, 0.0, false)
+		_register_road(Vector2(c, -ext), Vector2(c, ext), ROAD_WIDTH * 0.5)
+		_register_road(Vector2(-ext, c), Vector2(ext, c), ROAD_WIDTH * 0.5)
+		var t: float = -ext + 4.0
+		while t < ext:
 			if absf(t - roundf(t / 80.0) * 80.0) >= 14.0:
-				along_z.append(Transform3D(Basis(), Vector3(c, GROUND_Y + 0.095, t)))
-				along_x.append(Transform3D(Basis(), Vector3(t, GROUND_Y + 0.065, c)))
+				along_z.append(Transform3D(Basis(), Vector3(c, GROUND_Y + 0.105, t)))
+				along_x.append(Transform3D(Basis(), Vector3(t, GROUND_Y + 0.075, c)))
 			t += 8.0
 	var paint: StandardMaterial3D = _mat(Color(0.95, 0.80, 0.20))
 	_multimesh(root, _box_mesh(Vector3(0.25, 0.02, 4.0), paint), along_z, 200.0, false)
 	_multimesh(root, _box_mesh(Vector3(4.0, 0.02, 0.25), paint), along_x, 200.0, false)
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			var a: Vector2 = Vector2(240.0 * sx, 160.0 * sz)
+			var b: Vector2 = Vector2(160.0 * sx, 240.0 * sz)
+			var d: Vector2 = b - a
+			var mid: Vector2 = (a + b) * 0.5
+			var mi: MeshInstance3D = _box(root, Vector3(mid.x, GROUND_Y + 0.005, mid.y), Vector3(ROAD_WIDTH, 0.1, d.length() + 6.0), asphalt, 0.0, false)
+			mi.rotation.y = atan2(d.x, d.y)
+			_register_road(a, b, ROAD_WIDTH * 0.5)
 
 
 # Zebra cross hanya di persimpangan dalam, tidak pernah mengarah ke rumput.
@@ -286,15 +386,15 @@ func _build_crosswalks(root: Node3D) -> void:
 			for side: float in [-9.5, 9.5]:
 				for i in range(7):
 					var off: float = -5.4 + i * 1.8
-					across_x.append(Transform3D(Basis(), Vector3(x + off, GROUND_Y + 0.095, z + side)))
-					across_z.append(Transform3D(Basis(), Vector3(x + side, GROUND_Y + 0.065, z + off)))
+					across_x.append(Transform3D(Basis(), Vector3(x + off, GROUND_Y + 0.105, z + side)))
+					across_z.append(Transform3D(Basis(), Vector3(x + side, GROUND_Y + 0.075, z + off)))
 	var white: StandardMaterial3D = _mat(Color(0.92, 0.92, 0.90))
 	_multimesh(root, _box_mesh(Vector3(0.9, 0.02, 3.0), white), across_x, 180.0, false)
 	_multimesh(root, _box_mesh(Vector3(3.0, 0.02, 0.9), white), across_z, 180.0, false)
 
 
 # ---------- Blok kota ----------
-func _build_blocks(root: Node3D, rng: RandomNumberGenerator, slots: Array, sidewalks: Array, spots: Array[Vector3]) -> void:
+func _build_blocks(root: Node3D, rng: RandomNumberGenerator, slots: Array, sidewalks: Array, spots: Array[Vector3], parks: Array) -> void:
 	var styles: Array[String] = ["glass", "concrete", "brick", "sand", "slate"]
 	var facades: Array[Color] = [Color(0.25, 0.42, 0.55), Color(0.60, 0.60, 0.58), Color(0.60, 0.30, 0.22), Color(0.78, 0.66, 0.46), Color(0.28, 0.30, 0.36)]
 	var shader: Shader = Shader.new()
@@ -316,11 +416,30 @@ func _build_blocks(root: Node3D, rng: RandomNumberGenerator, slots: Array, sidew
 		for bz in range(6):
 			var cx: float = -200.0 + bx * 80.0
 			var cz: float = -200.0 + bz * 80.0
-			_box(root, Vector3(cx, GROUND_Y + 0.01, cz), Vector3(66.0, 0.1, 66.0), curb, 0.0, false)
-			_box(root, Vector3(cx, GROUND_Y + 0.03, cz), Vector3(64.8, 0.12, 64.8), walk, 0.0, false)
-			_add_sidewalk_loop(sidewalks, cx, cz)
+			var corner: bool = absf(cx) > 190.0 and absf(cz) > 190.0
+			var quad: Vector2 = Vector2(signf(cx), signf(cz))
+			var curb_poly: PackedVector2Array = _chamfer_outline(33.0, 33.0, 8.0)
+			var walk_poly: PackedVector2Array = _chamfer_outline(32.4, 32.4, 7.8)
+			var loop: PackedVector2Array = _chamfer_outline(31.5, 31.5, 7.5)
+			if corner:
+				curb_poly = _clip(curb_poly, quad, -10.0)
+				walk_poly = _clip(walk_poly, quad, -11.0)
+				loop = _clip(loop, quad, -12.5)
+			_mesh_node(root, _prism(curb_poly, 0.1, curb, curb), Vector3(cx, GROUND_Y + 0.01, cz), 0.0, false)
+			_mesh_node(root, _prism(walk_poly, 0.12, walk, walk), Vector3(cx, GROUND_Y + 0.03, cz), 0.0, false)
+			for i in range(loop.size()):
+				var a: Vector2 = loop[i]
+				var b: Vector2 = loop[(i + 1) % loop.size()]
+				sidewalks.append([Vector3(cx + a.x, GROUND_Y + 0.1, cz + a.y), Vector3(cx + b.x, GROUND_Y + 0.1, cz + b.y)])
 			if Vector2(cx, cz).is_equal_approx(PARK_CENTER):
-				_build_park(root, cx, cz)
+				_build_park(root, cx, cz, parks)
+				continue
+			if corner:
+				# Satu gedung sayap diagonal sejajar jalan chamfer.
+				var base: Vector3 = Vector3(cx - quad.x * 13.0, GROUND_Y, cz - quad.y * 13.0)
+				var yaw: float = atan2(quad.x, quad.y)
+				var idx: int = rng.randi_range(0, styles.size() - 1)
+				_add_building(root, base, rng.randf_range(34.0, 40.0), 16.0, rng.randf_range(16.0, 30.0), yaw, 3, window_mats[idx], styles[idx], slots, rng)
 				continue
 			for ox: int in [-1, 1]:
 				for oz: int in [-1, 1]:
@@ -329,69 +448,148 @@ func _build_blocks(root: Node3D, rng: RandomNumberGenerator, slots: Array, sidew
 						_box(root, base + Vector3(0.0, 0.11, 0.0), Vector3(LOT_SIZE, 0.02, LOT_SIZE), _mat(Color(0.50, 0.42, 0.34)), 0.0, false)
 						spots.append(base)
 						continue
-					var radius: float = _warped_radius(base.x, base.z)
-					var core: bool = radius < 210.0
-					# Pinggiran dan sebagian mid-rise jadi taman kecil agar siluet tidak kotak.
-					if (radius > 310.0 and rng.randf() < 0.7) or (not core and rng.randf() < 0.14):
-						_pocket_park(root, base, rng)
-						continue
 					var dense: float = _density(base.x, base.z)
+					var core: bool = Vector2(base.x, base.z).length() < 190.0
+					if not core and rng.randf() < 0.18:
+						_pocket_park(root, base, rng, parks)
+						continue
 					var height: float = rng.randf_range(10.0, 20.0)
 					if core:
 						height = rng.randf_range(22.0, 38.0) + dense * rng.randf_range(4.0, 28.0)
-					elif radius > 290.0:
-						height = rng.randf_range(7.0, 11.0)
-					var size: Vector3 = Vector3(rng.randf_range(18.0, 25.0), height, rng.randf_range(18.0, 25.0))
+					var w: float = rng.randf_range(18.0, 25.0)
+					var d: float = rng.randf_range(18.0, 25.0)
 					var idx: int = rng.randi_range(0, styles.size() - 1)
+					var roll: float = rng.randf()
+					var kind: int = 0
+					if roll > 0.80:
+						kind = 3
+					elif roll > 0.58:
+						kind = 2
+					elif roll > 0.34:
+						kind = 1
 					var id: int = slots.size()
-					var body: StaticBody3D = _solid(root, base + Vector3(0.0, height * 0.5, 0.0), size, window_mats[idx], BUILDING_RANGE)
-					body.name = "Building_%d" % id
-					body.set_meta("slot_id", id)
-					body.set_meta("style", styles[idx])
-					body.add_to_group("city_building")
-					if id % 31 == 5 and billboards < 4:
-						_add_billboard(body, size, billboards)
+					var special: int = 0
+					if id % 11 == 5 and billboards < 4:
+						kind = 0
+						special = 1
 						billboards += 1
 					elif height > 36.0 and helipads < 4 and id % 3 == 0:
-						_add_helipad(body, size)
+						kind = 0
+						special = 2
 						helipads += 1
-					else:
-						_add_roof(body, size, rng, window_mats[idx])
-					slots.append({"id": id, "pos": base, "size": size, "style": styles[idx], "yaw": 0.0, "node": body})
+					_add_building(root, base, w, d, height, 0.0, kind, window_mats[idx], styles[idx], slots, rng, special)
 
 
-func _add_roof(body: StaticBody3D, size: Vector3, rng: RandomNumberGenerator, facade: Material) -> void:
-	var top: float = size.y * 0.5
-	var hx: float = size.x * 0.5
-	var hz: float = size.z * 0.5
-	_box(body, Vector3(0.0, top + 0.06, 0.0), Vector3(size.x - 0.9, 0.06, size.z - 0.9), _mat(Color(0.22, 0.22, 0.23)), BUILDING_RANGE, false)
+# kind: 0 kotak, 1 menara chamfer, 2 bentuk L, 3 sayap menyempit.
+# special: 0 atap biasa, 1 billboard, 2 helipad.
+func _add_building(root: Node3D, base: Vector3, w: float, d: float, height: float, yaw: float, kind: int, facade: Material, style: String, slots: Array, rng: RandomNumberGenerator, special: int = 0) -> void:
+	var hx: float = w * 0.5
+	var hz: float = d * 0.5
+	var id: int = slots.size()
+	var body: StaticBody3D = _body(root, base + Vector3(0.0, height * 0.5, 0.0))
+	body.rotation.y = yaw
+	body.name = "Building_%d" % id
+	body.set_meta("slot_id", id)
+	body.set_meta("style", style)
+	body.add_to_group("city_building")
+
+	var outline: PackedVector2Array = _rect_outline(hx, hz)
+	var zones: Array[Rect2] = [Rect2(-hx, -hz, w, d)]
+	var turn: int = rng.randi_range(0, 3)
+	if kind == 1:
+		var c: float = minf(hx, hz) * 0.42
+		outline = _chamfer_outline(hx, hz, c)
+		zones = [Rect2(-hx + c * 0.5, -hz + c * 0.5, w - c, d - c)]
+	elif kind == 2:
+		var rot: float = turn * PI * 0.5
+		var raw: PackedVector2Array = PackedVector2Array([Vector2(-hx, -hz), Vector2(hx, -hz), Vector2(hx, 0.0), Vector2(0.0, 0.0), Vector2(0.0, hz), Vector2(-hx, hz)])
+		outline = PackedVector2Array()
+		for p: Vector2 in raw:
+			outline.append(p.rotated(rot))
+		zones = [_rotated_rect(Rect2(-hx, -hz, w, hz), rot), _rotated_rect(Rect2(-hx, 0.0, hx, hz), rot)]
+	elif kind == 3:
+		var narrow: float = hx * 0.62
+		outline = PackedVector2Array([Vector2(-narrow, -hz), Vector2(narrow, -hz), Vector2(hx, hz), Vector2(-hx, hz)])
+		zones = [Rect2(-narrow, -hz, narrow * 2.0, d)]
+
+	_mesh_node(body, _prism(outline, height, facade, _mat(Color(0.22, 0.22, 0.23))), Vector3.ZERO, BUILDING_RANGE)
+	var size: Vector3 = Vector3(w, height, d)
+	if kind == 2:
+		var lo: Vector2 = outline[0]
+		var hi: Vector2 = outline[0]
+		for p: Vector2 in outline:
+			lo = lo.min(p)
+			hi = hi.max(p)
+		size = Vector3(hi.x - lo.x, height, hi.y - lo.y)
+		for zone: Rect2 in zones:
+			var mid: Vector2 = zone.get_center()
+			_box_shape(body, Vector3(mid.x, 0.0, mid.y), Vector3(zone.size.x, height, zone.size.y))
+	elif kind == 0:
+		_box_shape(body, Vector3.ZERO, size)
+	else:
+		var points: PackedVector3Array = PackedVector3Array()
+		for p: Vector2 in outline:
+			points.append(Vector3(p.x, -height * 0.5, p.y))
+			points.append(Vector3(p.x, height * 0.5, p.y))
+		var hull: ConvexPolygonShape3D = ConvexPolygonShape3D.new()
+		hull.points = points
+		_shape(body, hull, Vector3.ZERO)
+
+	if special == 1:
+		_add_parapet(body, outline, height * 0.5)
+		_add_billboard(body, size, id % 4)
+	elif special == 2:
+		_add_helipad(body, size)
+	else:
+		_add_parapet(body, outline, height * 0.5)
+		_add_roof(body, zones, height, rng, facade)
+	slots.append({"id": id, "pos": base, "size": size, "style": style, "yaw": yaw, "node": body})
+
+
+func _rotated_rect(r: Rect2, angle: float) -> Rect2:
+	var a: Vector2 = r.position.rotated(angle)
+	var b: Vector2 = r.end.rotated(angle)
+	return Rect2(a, b - a).abs()
+
+
+func _add_parapet(body: StaticBody3D, outline: PackedVector2Array, top: float) -> void:
 	var rim: SurfaceTool = SurfaceTool.new()
-	for s: float in [-1.0, 1.0]:
-		rim.append_from(_box_mesh(Vector3(size.x + 0.4, 1.1, 0.5), null), 0, Transform3D(Basis(), Vector3(0.0, 0.55, s * (hz - 0.1))))
-		rim.append_from(_box_mesh(Vector3(0.5, 1.1, size.z - 0.7), null), 0, Transform3D(Basis(), Vector3(s * (hx - 0.1), 0.55, 0.0)))
-	var rim_mesh: ArrayMesh = rim.commit()
-	rim_mesh.surface_set_material(0, _mat(Color(0.34, 0.30, 0.28)))
-	_mesh_node(body, rim_mesh, Vector3(0.0, top, 0.0), BUILDING_RANGE)
-	if size.y > 30.0 and rng.randf() < 0.6:
-		var tier: Vector3 = Vector3(size.x * 0.6, rng.randf_range(5.0, 11.0), size.z * 0.6)
-		var pos: Vector3 = Vector3(0.0, top + tier.y * 0.5 + 0.1, 0.0)
-		_box(body, pos, tier, facade, BUILDING_RANGE)
-		var tier_shape: BoxShape3D = BoxShape3D.new()
-		tier_shape.size = tier
-		_shape(body, tier_shape, pos)
-		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 0.2, 0.0), Vector3(tier.x + 0.6, 0.4, tier.z + 0.6), _mat(Color(0.30, 0.31, 0.33)), BUILDING_RANGE, false)
-		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 4.4, 0.0), Vector3(0.25, 8.0, 0.25), _mat(Color(0.18, 0.18, 0.2)), 420.0, false)
-		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 8.6, 0.0), Vector3(0.5, 0.4, 0.5), _mat(Color(1.0, 0.15, 0.1), 1.5), 420.0, false)
+	for i in range(outline.size()):
+		var a: Vector2 = outline[i]
+		var b: Vector2 = outline[(i + 1) % outline.size()]
+		var d: Vector2 = b - a
+		var mid: Vector2 = (a + b) * 0.5
+		var turn: Basis = Basis(Vector3.UP, atan2(-d.y, d.x))
+		rim.append_from(_box_mesh(Vector3(d.length() + 0.4, 1.1, 0.5), null), 0, Transform3D(turn, Vector3(mid.x, 0.55, mid.y)))
+	var mesh: ArrayMesh = rim.commit()
+	mesh.surface_set_material(0, _mat(Color(0.34, 0.30, 0.28)))
+	_mesh_node(body, mesh, Vector3(0.0, top, 0.0), BUILDING_RANGE)
+
+
+# Penthouse bertingkat + antena untuk menara, unit AC untuk sisanya.
+func _add_roof(body: StaticBody3D, zones: Array[Rect2], height: float, rng: RandomNumberGenerator, facade: Material) -> void:
+	var top: float = height * 0.5
+	var main: Rect2 = zones[0]
+	if height > 30.0 and rng.randf() < 0.6:
+		var tier: Vector3 = Vector3(main.size.x * 0.6, rng.randf_range(5.0, 11.0), main.size.y * 0.6)
+		var mid: Vector2 = main.get_center()
+		var pos: Vector3 = Vector3(mid.x, top + tier.y * 0.5 + 0.1, mid.y)
+		var outline: PackedVector2Array = _chamfer_outline(tier.x * 0.5, tier.z * 0.5, minf(tier.x, tier.z) * 0.18)
+		_mesh_node(body, _prism(outline, tier.y, facade, _mat(Color(0.30, 0.31, 0.33))), pos, BUILDING_RANGE)
+		_box_shape(body, pos, tier)
+		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 4.0, 0.0), Vector3(0.25, 8.0, 0.25), _mat(Color(0.18, 0.18, 0.2)), 420.0, false)
+		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 8.2, 0.0), Vector3(0.5, 0.4, 0.5), _mat(Color(1.0, 0.15, 0.1), 1.5), 420.0, false)
 		return
 	var units: SurfaceTool = SurfaceTool.new()
 	for i in range(rng.randi_range(2, 4)):
-		var unit: Vector3 = Vector3(rng.randf_range(2.0, 3.6), rng.randf_range(0.9, 1.8), rng.randf_range(2.0, 3.6))
-		var p: Vector3 = Vector3(rng.randf_range(-hx + 3.0, hx - 3.0), unit.y * 0.5 + 0.1, rng.randf_range(-hz + 3.0, hz - 3.0))
+		var zone: Rect2 = zones[i % zones.size()].grow(-2.6)
+		var unit: Vector3 = Vector3(rng.randf_range(2.0, 3.2), rng.randf_range(0.9, 1.8), rng.randf_range(2.0, 3.2))
+		var p: Vector3 = Vector3(zone.position.x + rng.randf() * maxf(zone.size.x, 0.0), unit.y * 0.5 + 0.05, zone.position.y + rng.randf() * maxf(zone.size.y, 0.0))
 		units.append_from(_box_mesh(unit, null), 0, Transform3D(Basis(), p))
-		units.append_from(_box_mesh(Vector3(0.45, 1.8, 0.45), null), 0, Transform3D(Basis(), p + Vector3(unit.x * 0.5 + 0.5, 0.9 - unit.y * 0.5, 0.0)))
-	var unit_mesh: ArrayMesh = units.commit()
-	unit_mesh.surface_set_material(0, _mat(Color(0.48, 0.50, 0.52)))
-	_mesh_node(body, unit_mesh, Vector3(0.0, top, 0.0), 420.0, false)
+		units.append_from(_box_mesh(Vector3(0.4, 1.8, 0.4), null), 0, Transform3D(Basis(), p + Vector3(unit.x * 0.5 + 0.3, 0.9 - unit.y * 0.5, 0.0)))
+	var mesh: ArrayMesh = units.commit()
+	mesh.surface_set_material(0, _mat(Color(0.48, 0.50, 0.52)))
+	_mesh_node(body, mesh, Vector3(0.0, top, 0.0), 420.0, false)
 
 
 func _add_helipad(body: StaticBody3D, size: Vector3) -> void:
@@ -408,57 +606,11 @@ func _add_helipad(body: StaticBody3D, size: Vector3) -> void:
 	for ox: float in [-2.5, 2.5]:
 		_box(body, Vector3(ox, top + 0.355, 0.0), Vector3(1.0, 0.05, 7.0), yellow, BUILDING_RANGE, false)
 	_box(body, Vector3(0.0, top + 0.355, 0.0), Vector3(4.0, 0.05, 1.0), yellow, BUILDING_RANGE, false)
-	var hx: float = size.x * 0.5 - 0.3
-	var hz: float = size.z * 0.5 - 0.3
-	var rim: StandardMaterial3D = _mat(Color(0.34, 0.30, 0.28))
-	for s: float in [-1.0, 1.0]:
-		_box(body, Vector3(0.0, top + 0.5, s * hz), Vector3(size.x, 1.0, 0.5), rim, BUILDING_RANGE, false)
-		_box(body, Vector3(s * hx, top + 0.5, 0.0), Vector3(0.5, 1.0, size.z - 1.2), rim, BUILDING_RANGE, false)
+	_add_parapet(body, _rect_outline(size.x * 0.5 - 0.3, size.z * 0.5 - 0.3), top)
 	var shape: CylinderShape3D = CylinderShape3D.new()
 	shape.radius = 8.0
 	shape.height = 0.3
 	_shape(body, shape, Vector3(0.0, top + 0.15, 0.0))
-
-
-func _add_sidewalk_loop(sidewalks: Array, cx: float, cz: float) -> void:
-	var y: float = GROUND_Y + 0.1
-	var r: float = 31.5
-	var corners: Array[Vector3] = [Vector3(cx - r, y, cz - r), Vector3(cx + r, y, cz - r), Vector3(cx + r, y, cz + r), Vector3(cx - r, y, cz + r)]
-	for i in range(4):
-		var segment: Array = [corners[i], corners[(i + 1) % 4]]
-		sidewalks.append(segment)
-
-
-func _pocket_park(root: Node3D, base: Vector3, rng: RandomNumberGenerator) -> void:
-	_box(root, base + Vector3(0.0, 0.09, 0.0), Vector3(24.0, 0.06, 24.0), _mat(Color(0.25, 0.50, 0.22)), 0.0, false)
-	var wood: StandardMaterial3D = _mat(Color(0.48, 0.30, 0.15))
-	_box(root, base + Vector3(0.0, 0.6, 7.0), Vector3(2.4, 0.2, 0.8), wood, 140.0, false)
-	_box(root, base + Vector3(0.0, 1.0, 7.45), Vector3(2.4, 0.6, 0.12), wood, 140.0, false)
-	var tree: ArrayMesh = _tree_mesh(false)
-	var trunk: StandardMaterial3D = _mat(Color(0.35, 0.22, 0.12))
-	for off: Vector3 in [Vector3(-7.0, 0.0, -6.0), Vector3(7.0, 0.0, -2.0), Vector3(-5.0, 0.0, 7.0)]:
-		_solid(root, base + off + Vector3(0.0, 1.5, 0.0), Vector3(0.5, 3.0, 0.5), trunk, 320.0, false)
-		var mi: MeshInstance3D = _mesh_node(root, tree, base + off + Vector3(0.0, 4.0, 0.0), 320.0, false)
-		mi.rotation.y = rng.randf() * TAU
-
-
-func _build_park(root: Node3D, cx: float, cz: float) -> void:
-	var y: float = GROUND_Y
-	_box(root, Vector3(cx, y + 0.08, cz), Vector3(56.0, 0.08, 56.0), _mat(Color(0.25, 0.52, 0.22)), 0.0, false)
-	var path: StandardMaterial3D = _mat(Color(0.74, 0.66, 0.50))
-	_box(root, Vector3(cx, y + 0.135, cz), Vector3(56.0, 0.03, 4.0), path, 0.0, false)
-	_box(root, Vector3(cx, y + 0.17, cz), Vector3(4.0, 0.03, 56.0), path, 0.0, false)
-	_box(root, Vector3(cx + 13.0, y + 0.13, cz + 13.0), Vector3(14.0, 0.04, 12.0), _mat(Color(0.15, 0.45, 0.70)), 0.0, false)
-	var stone: StandardMaterial3D = _mat(Color(0.85, 0.83, 0.76))
-	_solid(root, Vector3(cx, y + 1.0, cz), Vector3(8.0, 2.0, 8.0), stone, BUILDING_RANGE, false)
-	_solid(root, Vector3(cx, y + 14.0, cz), Vector3(2.4, 24.0, 2.4), stone, BUILDING_RANGE, false)
-	_box(root, Vector3(cx, y + 27.0, cz), Vector3(3.2, 2.0, 3.2), _mat(Color(1.0, 0.75, 0.2), 0.8), BUILDING_RANGE, false)
-	var tree: ArrayMesh = _tree_mesh(false)
-	var trunk: StandardMaterial3D = _mat(Color(0.35, 0.22, 0.12))
-	for ox: float in [-22.0, 22.0]:
-		for oz: float in [-22.0, -9.0, 9.0, 22.0]:
-			_solid(root, Vector3(cx + ox, y + 2.0, cz + oz), Vector3(0.7, 4.0, 0.7), trunk, 320.0, false)
-			_mesh_node(root, tree, Vector3(cx + ox, y + 5.5, cz + oz), 320.0, false)
 
 
 func _add_billboard(body: StaticBody3D, size: Vector3, index: int) -> void:
@@ -483,6 +635,70 @@ func _add_billboard(body: StaticBody3D, size: Vector3, index: int) -> void:
 		body.add_child(label)
 
 
+# ---------- Taman ----------
+func _add_tree(root: Node3D, pos: Vector3, yaw: float) -> void:
+	_solid(root, pos + Vector3(0.0, 1.5, 0.0), Vector3(0.5, 3.0, 0.5), _mat(Color(0.35, 0.22, 0.12)), 320.0, false)
+	var mi: MeshInstance3D = _mesh_node(root, _tree_mesh(false), pos + Vector3(0.0, 4.0, 0.0), 320.0, false)
+	mi.rotation.y = yaw
+
+
+func _pocket_park(root: Node3D, base: Vector3, rng: RandomNumberGenerator, parks: Array) -> void:
+	_box(root, base + Vector3(0.0, 0.09, 0.0), Vector3(24.0, 0.06, 24.0), _mat(Color(0.25, 0.50, 0.22)), 0.0, false)
+	for off: Vector3 in [Vector3(-9.5, 0.0, -9.5), Vector3(9.5, 0.0, -9.5), Vector3(-9.5, 0.0, 9.5)]:
+		_add_tree(root, base + off, rng.randf() * TAU)
+	parks.append({"center": base + Vector3(0.0, 0.12, 0.0), "size": Vector2(24.0, 24.0), "radius": 12.0})
+
+
+func _build_park(root: Node3D, cx: float, cz: float, parks: Array) -> void:
+	var y: float = GROUND_Y
+	_box(root, Vector3(cx, y + 0.08, cz), Vector3(52.0, 0.08, 52.0), _mat(Color(0.25, 0.52, 0.22)), 0.0, false)
+	var path: StandardMaterial3D = _mat(Color(0.74, 0.66, 0.50))
+	_box(root, Vector3(cx, y + 0.135, cz), Vector3(52.0, 0.03, 4.0), path, 0.0, false)
+	_box(root, Vector3(cx, y + 0.17, cz), Vector3(4.0, 0.03, 52.0), path, 0.0, false)
+	for ox: float in [-23.0, 23.0]:
+		for oz: float in [-23.0, -9.0, 9.0, 23.0]:
+			_add_tree(root, Vector3(cx + ox, y, cz + oz), oz)
+	parks.append({"center": Vector3(cx, y + 0.19, cz), "size": Vector2(52.0, 52.0), "radius": 26.0})
+
+
+func _decorate_parks(root: Node3D, parks: Array) -> void:
+	if ResourceLoader.exists(PARKS_PATH):
+		var script: Script = load(PARKS_PATH) as Script
+		if script != null and script.can_instantiate():
+			for m: Dictionary in script.get_script_method_list():
+				if String(m["name"]) == "build_park_decor":
+					script.call("build_park_decor", root, parks, _terrain)
+					return
+	_fallback_park_decor(root, parks)
+
+
+# Dipakai hanya bila CityParksProps belum ada: petak bunga, bangku, pergola, air mancur.
+func _fallback_park_decor(root: Node3D, parks: Array) -> void:
+	var flowers: Array[Transform3D] = []
+	var benches: Array[Transform3D] = []
+	var wood: StandardMaterial3D = _mat(Color(0.48, 0.30, 0.15))
+	for park: Dictionary in parks:
+		var c: Vector3 = park["center"]
+		var r: float = park["radius"]
+		for sx: float in [-1.0, 1.0]:
+			for sz: float in [-1.0, 1.0]:
+				flowers.append(Transform3D(Basis(), c + Vector3(sx * r * 0.45, 0.2, sz * r * 0.45)))
+		benches.append(Transform3D(Basis(), c + Vector3(3.5, 0.5, r * 0.65)))
+		if r > 20.0:
+			var stone: StandardMaterial3D = _mat(Color(0.85, 0.83, 0.76))
+			_box(root, c + Vector3(0.0, 0.3, 0.0), Vector3(8.0, 0.6, 8.0), stone, 300.0, false)
+			_box(root, c + Vector3(0.0, 0.64, 0.0), Vector3(6.8, 0.1, 6.8), _mat(Color(0.20, 0.55, 0.80), 0.2), 300.0, false)
+			_box(root, c + Vector3(0.0, 1.3, 0.0), Vector3(1.0, 1.4, 1.0), stone, 300.0, false)
+			var pergola: Vector3 = c + Vector3(-13.0, 0.0, -13.0)
+			for px: float in [-3.0, 3.0]:
+				for pz: float in [-2.0, 2.0]:
+					_box(root, pergola + Vector3(px, 1.4, pz), Vector3(0.25, 2.8, 0.25), wood, 200.0, false)
+			for i in range(6):
+				_box(root, pergola + Vector3(-3.0 + i * 1.2, 2.9, 0.0), Vector3(0.3, 0.15, 5.0), wood, 200.0, false)
+	_multimesh(root, _box_mesh(Vector3(4.0, 0.3, 4.0), _mat(Color(0.80, 0.30, 0.45))), flowers, 180.0, false)
+	_multimesh(root, _box_mesh(Vector3(2.4, 0.3, 0.8), wood), benches, 140.0, false)
+
+
 func _build_lamps(root: Node3D) -> void:
 	var poles: Array[Transform3D] = []
 	var heads: Array[Transform3D] = []
@@ -494,7 +710,7 @@ func _build_lamps(root: Node3D) -> void:
 					if absf(road + side) > 248.0:
 						continue
 					for p: Vector2 in [Vector2(road + side, center + off), Vector2(center + off, road + side)]:
-						if p.length() > 250.0 and off > 0.0:
+						if absf(p.x) + absf(p.y) > CORNER_CUT - 12.0:
 							continue
 						poles.append(Transform3D(Basis(), Vector3(p.x, GROUND_Y + 3.0, p.y)))
 						heads.append(Transform3D(Basis(), Vector3(p.x, GROUND_Y + 6.1, p.y)))
@@ -547,12 +763,17 @@ func _build_street_props(root: Node3D, rng: RandomNumberGenerator) -> void:
 			body.name = "StreetTrees_%d_%d" % [bx, bz]
 			for side in range(4):
 				var turn: Basis = Basis(Vector3.UP, side * PI * 0.5)
-				for along: float in [-25.0, -11.0, 11.0, 25.0]:
+				for along: float in [-24.0, -11.0, 11.0, 24.0]:
 					var local: Vector3 = turn * Vector3(along, 0.0, 29.6)
+					if absf(c.x + local.x) + absf(c.z + local.z) > CORNER_CUT - 24.0:
+						continue
 					var s: float = rng.randf_range(0.75, 1.1)
 					trunks.append(Transform3D(Basis(), c + local + Vector3(0.0, 1.4, 0.0)))
 					crowns.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU) * Basis.from_scale(Vector3(s, s, s)), c + local + Vector3(0.0, 3.7, 0.0)))
 					_shape(body, tree_shape, local + Vector3(0.0, 2.5, 0.0))
+				var spot: Vector3 = c + turn * Vector3(-3.0, 0.0, 29.6)
+				if absf(spot.x) + absf(spot.z) > CORNER_CUT - 24.0:
+					continue
 				benches.append(Transform3D(turn, c + turn * Vector3(-3.0, 0.55, 29.6)))
 				backs.append(Transform3D(turn, c + turn * Vector3(-3.0, 0.95, 29.25)))
 				bins.append(Transform3D(Basis(), c + turn * Vector3(3.0, 0.55, 29.6)))
@@ -564,182 +785,279 @@ func _build_street_props(root: Node3D, rng: RandomNumberGenerator) -> void:
 	_multimesh(root, _box_mesh(Vector3(0.6, 0.9, 0.6), _mat(Color(0.10, 0.35, 0.25))), bins, 100.0, false)
 
 
-# ---------- Jalan luar kota ----------
-func _highways() -> Array:
-	var result: Array = []
-	if _biome_funcs.has("get_highways"):
-		var raw: Array = _biome.call("get_highways")
-		for item: Variant in raw:
-			var pts: PackedVector2Array = _to_points(item)
-			if pts.size() >= 2:
-				result.append(pts)
-	if result.is_empty():
-		var lake: Vector2 = TerrainChunkBuilder.LAKE_CENTER
-		result.append(PackedVector2Array([Vector2(-247, 80), Vector2(-300, 120), lake + Vector2(185, -110)]))
-		result.append(PackedVector2Array([Vector2(160, -247), Vector2(280, -340), TerrainChunkBuilder.DESERT_CAMP + Vector2(-70, 50)]))
-		result.append(PackedVector2Array([Vector2(247, 160), Vector2(275, 250), Vector2(300, 300)]))
-		result.append(PackedVector2Array([Vector2(-80, -247), Vector2(-150, -380), Vector2(-260, -520)]))
-	return result
+# ---------- Indeks jalan (dipakai clearance rumah dan pohon) ----------
+func _cell(p: Vector2) -> Vector2i:
+	return Vector2i(floori(p.x / HASH_CELL), floori(p.y / HASH_CELL))
 
 
-func _to_points(item: Variant) -> PackedVector2Array:
-	var out: PackedVector2Array = PackedVector2Array()
-	var src: Variant = item
-	if src is Dictionary:
-		var d: Dictionary = src
-		src = d.get("points", d.get("path", [d.get("from"), d.get("to")]))
-	if src is Array or src is PackedVector2Array or src is PackedVector3Array:
-		for p: Variant in src:
-			if p is Vector2:
-				out.append(p)
-			elif p is Vector3:
-				out.append(Vector2(p.x, p.z))
+func _register_road(a: Vector2, b: Vector2, half: float) -> void:
+	var pad: Vector2 = Vector2.ONE * (half + 14.0)
+	var lo: Vector2i = _cell(a.min(b) - pad)
+	var hi: Vector2i = _cell(a.max(b) + pad)
+	var seg: Array = [a, b, half]
+	for x in range(lo.x, hi.x + 1):
+		for y in range(lo.y, hi.y + 1):
+			var key: Vector2i = Vector2i(x, y)
+			if not _road_hash.has(key):
+				_road_hash[key] = []
+			_road_hash[key].append(seg)
+
+
+# true bila p lebih dekat dari clear meter (maks 14) ke tepi jalan mana pun.
+func _near_road(p: Vector2, clear: float) -> bool:
+	for seg: Array in _road_hash.get(_cell(p), []):
+		var a: Vector2 = seg[0]
+		var b: Vector2 = seg[1]
+		var half: float = seg[2]
+		if Geometry2D.get_closest_point_to_segment(p, a, b).distance_to(p) < half + clear:
+			return true
+	return float(_road_info(p.x, p.y).get("factor", 0.0)) > 0.6
+
+
+# ---------- Mesh jalan (digabung per petak dan material) ----------
+func _road_tool(pos: Vector2, kind: String) -> SurfaceTool:
+	var cell: Vector2i = Vector2i(floori(pos.x / ROAD_CHUNK), floori(pos.y / ROAD_CHUNK))
+	var key: Array = [cell, kind]
+	if not _road_tools.has(key):
+		var st: SurfaceTool = SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		_road_tools[key] = st
+	return _road_tools[key]
+
+
+func _commit_roads(root: Node3D) -> void:
+	var colors: Dictionary = {
+		"asphalt": Color(0.14, 0.14, 0.15), "dirt": Color(0.45, 0.33, 0.21),
+		"shoulder": Color(0.48, 0.43, 0.35), "paint": Color(0.90, 0.90, 0.86)
+	}
+	for key: Array in _road_tools:
+		var cell: Vector2i = key[0]
+		var kind: String = key[1]
+		var st: SurfaceTool = _road_tools[key]
+		var origin: Vector3 = Vector3((cell.x + 0.5) * ROAD_CHUNK, 0.0, (cell.y + 0.5) * ROAD_CHUNK)
+		# Verteks digeser supaya titik asal node ada di tengah petak (visibility range akurat).
+		var shifted: SurfaceTool = SurfaceTool.new()
+		shifted.append_from(st.commit(), 0, Transform3D(Basis(), -origin))
+		var mesh: ArrayMesh = shifted.commit()
+		mesh.surface_set_material(0, _mat(colors[kind]))
+		var reach: float = 260.0 if kind == "paint" else 700.0
+		_mesh_node(root, mesh, origin, reach + ROAD_CHUNK * 0.75, false)
+	_road_tools.clear()
+
+
+func _resample(path: PackedVector2Array) -> PackedVector2Array:
+	var out: PackedVector2Array = PackedVector2Array([path[0]])
+	for k in range(path.size() - 1):
+		var steps: int = maxi(1, ceili(path[k].distance_to(path[k + 1]) / 4.0))
+		for i in range(1, steps + 1):
+			out.append(path[k].lerp(path[k + 1], float(i) / steps))
 	return out
 
 
-func _build_outer_roads(root: Node3D, rng: RandomNumberGenerator) -> void:
-	for path: PackedVector2Array in _highways():
-		_road_path(root, path, 10.0, true)
-	# Jalan lingkungan berkelok, menyambung dari ujung grid.
-	for dir: Vector2 in [Vector2.RIGHT, Vector2.LEFT, Vector2.DOWN, Vector2.UP]:
-		for c: float in [-160.0, 0.0, 160.0]:
-			var side: Vector2 = Vector2(absf(dir.y), absf(dir.x))
-			var start: Vector2 = dir * CITY_LIMIT + side * c
-			var path: PackedVector2Array = PackedVector2Array([start])
-			var bend: float = rng.randf_range(-45.0, 45.0)
-			var reach: float = rng.randf_range(130.0, 280.0)
-			for i in range(1, 6):
-				var f: float = i / 5.0
-				path.append(start + dir * reach * f + side * (bend * f * f + c * 0.25 * f))
-			_road_path(root, path, 6.0, false)
+func _v(p: Vector2, lift: float) -> Vector3:
+	return Vector3(p.x, maxf(_ground(p.x, p.y), 0.6) + lift, p.y)
 
 
-func _road_path(root: Node3D, path: PackedVector2Array, width: float, major: bool) -> void:
-	var run: PackedVector2Array = PackedVector2Array()
-	for k in range(path.size() - 1):
-		var steps: int = maxi(1, ceili(path[k].distance_to(path[k + 1]) / 4.0))
-		for i in range(steps):
-			var p: Vector2 = path[k].lerp(path[k + 1], float(i) / steps)
-			var outside: bool = maxf(absf(p.x), absf(p.y)) >= CITY_LIMIT - 0.5
-			if outside and _ground(p.x, p.y) > 1.0:
-				run.append(p)
-				_mark_road(p)
-			else:
-				_road_run(root, run, width, major)
-				run = PackedVector2Array()
-	_road_run(root, run, width, major)
+# Pita datar mengikuti terrain, dari offset samping o0 ke o1.
+func _strip(st: SurfaceTool, a: Vector2, na: Vector2, b: Vector2, nb: Vector2, o0: float, o1: float, lift: float) -> void:
+	var l0: Vector3 = _v(a + na * o0, lift)
+	var r0: Vector3 = _v(a + na * o1, lift)
+	var l1: Vector3 = _v(b + nb * o0, lift)
+	var r1: Vector3 = _v(b + nb * o1, lift)
+	_tri(st, Vector3.UP, l0, l1, r0)
+	_tri(st, Vector3.UP, r0, l1, r1)
 
 
-func _mark_road(p: Vector2) -> void:
-	var key: Vector2i = Vector2i(floori(p.x / 24.0), floori(p.y / 24.0))
-	if not _road_cells.has(key):
-		_road_cells[key] = []
-	_road_cells[key].append(p)
+func _side_normal(pts: PackedVector2Array, i: int) -> Vector2:
+	var prev: Vector2 = pts[maxi(i - 1, 0)]
+	var next: Vector2 = pts[mini(i + 1, pts.size() - 1)]
+	var d: Vector2 = (next - prev).normalized()
+	return Vector2(-d.y, d.x)
 
 
-func _near_road(p: Vector2, dist: float) -> bool:
-	var key: Vector2i = Vector2i(floori(p.x / 24.0), floori(p.y / 24.0))
-	for dx in range(-1, 2):
-		for dz in range(-1, 2):
-			for q: Vector2 in _road_cells.get(key + Vector2i(dx, dz), []):
-				if p.distance_to(q) < dist:
-					return true
-	return false
-
-
-func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
-	for v: Vector3 in [a, c, b, b, c, d]:
-		st.set_normal(Vector3.UP)
-		st.add_vertex(v)
-
-
-func _lift(p: Vector2, lift: float, origin: Vector3) -> Vector3:
-	return Vector3(p.x, _ground(p.x, p.y) + lift, p.y) - origin
-
-
-func _road_run(root: Node3D, pts: PackedVector2Array, width: float, major: bool) -> void:
-	var n: int = pts.size()
-	if n < 2:
-		return
+# mark: 0 tanpa marka, 1 garis tengah putus, 2 garis tengah dan tepi.
+func _lay_road(pts: PackedVector2Array, width: float, lift: float, mark: int, dirt: bool = false) -> void:
 	var hw: float = width * 0.5
+	for i in range(pts.size() - 1):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[i + 1]
+		var na: Vector2 = _side_normal(pts, i)
+		var nb: Vector2 = _side_normal(pts, i + 1)
+		var mid: Vector2 = (a + b) * 0.5
+		var road: SurfaceTool = _road_tool(mid, "dirt" if dirt else "asphalt")
+		_strip(road, a, na, b, nb, -hw, -hw * 0.5, lift)
+		_strip(road, a, na, b, nb, -hw * 0.5, 0.0, lift)
+		_strip(road, a, na, b, nb, 0.0, hw * 0.5, lift)
+		_strip(road, a, na, b, nb, hw * 0.5, hw, lift)
+		var shoulder: SurfaceTool = _road_tool(mid, "shoulder")
+		_strip(shoulder, a, na, b, nb, -hw - 0.9, -hw, lift - 0.04)
+		_strip(shoulder, a, na, b, nb, hw, hw + 0.9, lift - 0.04)
+		if mark > 0 and not dirt:
+			var paint: SurfaceTool = _road_tool(mid, "paint")
+			if i % 3 != 0:
+				_strip(paint, a, na, b, nb, -0.14, 0.14, lift + 0.03)
+			if mark > 1:
+				_strip(paint, a, na, b, nb, -hw + 0.4, -hw + 0.65, lift + 0.03)
+				_strip(paint, a, na, b, nb, hw - 0.65, hw - 0.4, lift + 0.03)
+		_register_road(a, b, hw)
+
+
+func _add_street(path: PackedVector2Array, width: float, lift: float, mark: int) -> void:
+	var pts: PackedVector2Array = _resample(path)
+	_lay_road(pts, width, lift, mark)
+	_streets.append(pts)
+	_street_widths.append(width)
+
+
+# ---------- Jalan raya: persis dari BiomeLayout.get_highways() ----------
+func _build_highways(root: Node3D) -> void:
+	if not _biome_funcs.has("get_highways"):
+		return
 	var posts: Array[Transform3D] = []
-	var plates: Array[Transform3D] = []
-	var rails: Array[Transform3D] = []
 	var poles: Array[Transform3D] = []
 	var heads: Array[Transform3D] = []
-	var first: int = 0
-	while first < n - 1:
-		var last: int = mini(first + 40, n - 1)
-		var mid: Vector2 = pts[(first + last) / 2]
-		var origin: Vector3 = Vector3(mid.x, GROUND_Y, mid.y)
-		var road: SurfaceTool = SurfaceTool.new()
-		var gravel: SurfaceTool = SurfaceTool.new()
-		var paint: SurfaceTool = SurfaceTool.new()
-		road.begin(Mesh.PRIMITIVE_TRIANGLES)
-		gravel.begin(Mesh.PRIMITIVE_TRIANGLES)
-		paint.begin(Mesh.PRIMITIVE_TRIANGLES)
-		for i in range(first, last):
-			var dir: Vector2 = (pts[i + 1] - pts[i]).normalized()
-			var dir2: Vector2 = (pts[mini(i + 2, n - 1)] - pts[i + 1]).normalized()
-			if dir2 == Vector2.ZERO:
-				dir2 = dir
-			var r0: Vector2 = Vector2(-dir.y, dir.x)
-			var r1: Vector2 = Vector2(-dir2.y, dir2.x)
-			var l0: Vector3 = _lift(pts[i] - r0 * hw, 0.15, origin)
-			var c0: Vector3 = _lift(pts[i], 0.15, origin)
-			var e0: Vector3 = _lift(pts[i] + r0 * hw, 0.15, origin)
-			var l1: Vector3 = _lift(pts[i + 1] - r1 * hw, 0.15, origin)
-			var c1: Vector3 = _lift(pts[i + 1], 0.15, origin)
-			var e1: Vector3 = _lift(pts[i + 1] + r1 * hw, 0.15, origin)
-			_quad(road, l0, c0, l1, c1)
-			_quad(road, c0, e0, c1, e1)
-			_quad(gravel, _lift(pts[i] - r0 * (hw + 1.8), 0.09, origin), l0, _lift(pts[i + 1] - r1 * (hw + 1.8), 0.09, origin), l1)
-			_quad(gravel, e0, _lift(pts[i] + r0 * (hw + 1.8), 0.09, origin), e1, _lift(pts[i + 1] + r1 * (hw + 1.8), 0.09, origin))
-			if major:
-				var up: Vector3 = Vector3(0.0, 0.04, 0.0)
-				if i % 3 != 0:
-					var w: float = 0.15 / hw
-					_quad(paint, c0.lerp(l0, w) + up, c0.lerp(e0, w) + up, c1.lerp(l1, w) + up, c1.lerp(e1, w) + up)
-				_quad(paint, c0.lerp(l0, 0.93) + up, c0.lerp(l0, 0.89) + up, c1.lerp(l1, 0.93) + up, c1.lerp(l1, 0.89) + up)
-				_quad(paint, c0.lerp(e0, 0.89) + up, c0.lerp(e0, 0.93) + up, c1.lerp(e1, 0.89) + up, c1.lerp(e1, 0.93) + up)
-				var yaw: Basis = Basis(Vector3.UP, atan2(dir.x, dir.y))
-				if i % 25 == 12:
-					var kp: Vector2 = pts[i] + r0 * (hw + 2.6)
-					var ky: float = _ground(kp.x, kp.y)
-					posts.append(Transform3D(yaw, Vector3(kp.x, ky + 0.5, kp.y)))
-					plates.append(Transform3D(yaw, Vector3(kp.x, ky + 1.2, kp.y)))
-				for s: float in [-1.0, 1.0]:
-					var edge: Vector2 = pts[i] + r0 * s * (hw + 2.0)
-					var far: Vector2 = pts[i] + r0 * s * (hw + 9.0)
-					var ey: float = _ground(edge.x, edge.y)
-					if ey - _ground(far.x, far.y) > 1.4:
-						rails.append(Transform3D(yaw, Vector3(edge.x, ey + 0.7, edge.y)))
-				# Lampu makin jarang menjauhi kota.
-				var away: float = pts[i].length()
-				if away < 500.0 and i % (10 if away < 360.0 else 22) == 0:
-					var lp: Vector2 = pts[i] - r0 * (hw + 2.4)
-					var ly: float = _ground(lp.x, lp.y)
-					poles.append(Transform3D(Basis(), Vector3(lp.x, ly + 3.0, lp.y)))
-					heads.append(Transform3D(Basis(), Vector3(lp.x, ly + 6.1, lp.y)))
-		var asphalt: ArrayMesh = road.commit()
-		asphalt.surface_set_material(0, _mat(Color(0.14, 0.14, 0.15)))
-		_mesh_node(root, asphalt, origin, 700.0, false)
-		var shoulder: ArrayMesh = gravel.commit()
-		shoulder.surface_set_material(0, _mat(Color(0.48, 0.43, 0.35)))
-		_mesh_node(root, shoulder, origin, 600.0, false)
-		if major:
-			var lines: ArrayMesh = paint.commit()
-			lines.surface_set_material(0, _mat(Color(0.90, 0.90, 0.86)))
-			_mesh_node(root, lines, origin, 260.0, false)
-		first = last
+	var lines: Array = _biome.call("get_highways")
+	for line: PackedVector2Array in lines:
+		var run: PackedVector2Array = PackedVector2Array()
+		var pts: PackedVector2Array = _resample(line)
+		for p: Vector2 in pts:
+			# Bagian di dalam grid sudah diaspal oleh jalan grid.
+			if maxf(absf(p.x), absf(p.y)) >= 240.0:
+				run.append(p)
+		if run.size() < 2:
+			continue
+		var probe: Vector2 = run[run.size() / 2]
+		var info: Dictionary = _road_info(probe.x, probe.y)
+		var width: float = float(info.get("width", 0.0))
+		width = clampf(width, 9.0, 16.0) if width > 0.0 else HIGHWAY_WIDTH
+		var dirt: bool = bool(info.get("is_dirt", false))
+		_lay_road(run, width, 0.17, 2, dirt)
+		_streets.append(run)
+		_street_widths.append(width)
+		for i in range(6, run.size() - 1):
+			var n: Vector2 = _side_normal(run, i)
+			if i % 25 == 12:
+				var k: Vector2 = run[i] + n * (width * 0.5 + 2.0)
+				posts.append(Transform3D(Basis(), _v(k, 0.5)))
+			if run[i].length() < 620.0 and i % 12 == 0:
+				var lp: Vector2 = run[i] - n * (width * 0.5 + 1.8)
+				poles.append(Transform3D(Basis(), _v(lp, 3.0)))
+				heads.append(Transform3D(Basis(), _v(lp, 6.1)))
 	_multimesh(root, _box_mesh(Vector3(0.3, 1.0, 0.3), _mat(Color(0.86, 0.86, 0.82))), posts, 200.0, false)
-	_multimesh(root, _box_mesh(Vector3(0.8, 0.5, 0.12), _mat(Color(0.08, 0.40, 0.22))), plates, 200.0, false)
-	_multimesh(root, _box_mesh(Vector3(0.15, 0.35, 4.1), _mat(Color(0.65, 0.67, 0.70))), rails, 240.0, false)
 	_multimesh(root, _box_mesh(Vector3(0.2, 6.0, 0.2), _mat(Color(0.2, 0.21, 0.23))), poles, 220.0, false)
 	_multimesh(root, _box_mesh(Vector3(0.7, 0.3, 0.7), _mat(Color(1.0, 0.9, 0.6), 1.2)), heads, 240.0, false)
 
 
-# ---------- Suburb dan pinggiran ----------
+# ---------- Ring oktagonal, penghubung, kolektor suburb, dan gang ----------
+func _ring_points() -> PackedVector2Array:
+	var ring: PackedVector2Array = PackedVector2Array()
+	for i in range(8):
+		var dir: Vector2 = Vector2.from_angle(i * TAU / 8.0)
+		var r: float = 300.0
+		while r < 370.0 and _density(dir.x * r, dir.y * r) > 0.68:
+			r += 5.0
+		r = clampf(r, 325.0, 360.0)
+		if i % 4 == 2:
+			r += 16.0
+		ring.append(dir * r)
+	return ring
+
+
+func _ring_hit(start: Vector2, dir: Vector2, ring: PackedVector2Array) -> Vector2:
+	for i in range(ring.size()):
+		var hit: Variant = Geometry2D.segment_intersects_segment(start, start + dir * 260.0, ring[i], ring[(i + 1) % ring.size()])
+		if hit != null:
+			return hit
+	return Vector2.INF
+
+
+func _buildable(p: Vector2) -> bool:
+	return not _blocked(p.x, p.y) and _ground(p.x, p.y) > 1.4
+
+
+# Titik-titik dari a ke arah b selama lahannya boleh dibangun.
+func _reach(a: Vector2, b: Vector2) -> PackedVector2Array:
+	var out: PackedVector2Array = PackedVector2Array([a])
+	var steps: int = maxi(1, ceili(a.distance_to(b) / 12.0))
+	for i in range(1, steps + 1):
+		var p: Vector2 = a.lerp(b, float(i) / steps)
+		if not _buildable(p):
+			break
+		out.append(p)
+	return out
+
+
+func _cul_de_sac(c: Vector2) -> void:
+	var circle: PackedVector2Array = PackedVector2Array()
+	for i in range(13):
+		circle.append(c + Vector2.from_angle(i * TAU / 12.0) * 7.0)
+	_lay_road(_resample(circle), 5.0, 0.12, 0)
+
+
+func _build_local_roads(rng: RandomNumberGenerator) -> void:
+	var ring: PackedVector2Array = _ring_points()
+	var closed: PackedVector2Array = ring.duplicate()
+	closed.append(ring[0])
+	_add_street(closed, 11.0, 0.15, 1)
+	# Setiap ujung grid tersambung ke ring, tidak ada jalan putus.
+	for dir: Vector2 in [Vector2.RIGHT, Vector2.LEFT, Vector2.DOWN, Vector2.UP]:
+		var side: Vector2 = Vector2(absf(dir.y), absf(dir.x))
+		for c: float in [-160.0, -80.0, 0.0, 80.0, 160.0]:
+			var start: Vector2 = dir * 240.0 + side * c
+			var hit: Vector2 = _ring_hit(start, dir, ring)
+			if hit != Vector2.INF:
+				_add_street(PackedVector2Array([start, hit]), 8.0, 0.13, 0)
+	for i in range(4):
+		var diag: Vector2 = Vector2.from_angle(PI * 0.25 + i * PI * 0.5)
+		var start: Vector2 = Vector2(signf(diag.x), signf(diag.y)) * 200.0
+		_add_street(PackedVector2Array([start, ring[i * 2 + 1]]), 8.0, 0.13, 0)
+
+	var ends: Array[Vector2] = []
+	var linked: Array[bool] = []
+	for i in range(8):
+		var out: Vector2 = ring[i].normalized()
+		var side: Vector2 = Vector2(-out.y, out.x)
+		var bend: Vector2 = ring[i] + out * 70.0 + side * rng.randf_range(-24.0, 24.0)
+		var far: Vector2 = out * rng.randf_range(485.0, 530.0)
+		var path: PackedVector2Array = _reach(ring[i], bend)
+		if path[path.size() - 1].distance_to(bend) < 1.0:
+			var tail: PackedVector2Array = _reach(bend, far)
+			path.append_array(tail.slice(1))
+		if path.size() < 4:
+			ends.append(Vector2.INF)
+			linked.append(true)
+			continue
+		_add_street(path, 7.0, 0.14, 0)
+		ends.append(path[path.size() - 1])
+		linked.append(false)
+		# Gang tegak lurus di tengah kolektor, ujungnya bundaran.
+		var mid: Vector2 = path[path.size() / 2]
+		for s: float in [-1.0, 1.0]:
+			var lane: PackedVector2Array = _reach(mid, mid + side * s * rng.randf_range(48.0, 70.0))
+			if lane.size() >= 4:
+				_add_street(lane, 4.5, 0.11, 0)
+				_cul_de_sac(lane[lane.size() - 1])
+
+	# Lingkar luar menyambung ujung kolektor bertetangga.
+	for i in range(8):
+		var j: int = (i + 1) % 8
+		if ends[i] == Vector2.INF or ends[j] == Vector2.INF:
+			continue
+		var mid: Vector2 = (ends[i] + ends[j]).normalized() * ((ends[i].length() + ends[j].length()) * 0.5)
+		var first: PackedVector2Array = _reach(ends[i], mid)
+		var second: PackedVector2Array = _reach(mid, ends[j])
+		if first[first.size() - 1].distance_to(mid) > 1.0 or second[second.size() - 1].distance_to(ends[j]) > 1.0:
+			continue
+		first.append_array(second.slice(1))
+		_add_street(first, 6.0, 0.12, 0)
+		linked[i] = true
+		linked[j] = true
+	for i in range(8):
+		if not linked[i]:
+			_cul_de_sac(ends[i])
+
+
+# ---------- Suburb: rumah berjajar di tepi jalan dengan driveway ----------
 func _chunk_body(root: Node3D, x: float, z: float) -> StaticBody3D:
 	var key: Vector2i = Vector2i(floori(x / CHUNK_SIZE), floori(z / CHUNK_SIZE))
 	if not _chunk_bodies.has(key):
@@ -747,17 +1065,30 @@ func _chunk_body(root: Node3D, x: float, z: float) -> StaticBody3D:
 	return _chunk_bodies[key]
 
 
+func _house_free(p: Vector2, radius: float) -> bool:
+	var key: Vector2i = _cell(p)
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			for h: Vector3 in _house_hash.get(key + Vector2i(dx, dz), []):
+				if p.distance_to(Vector2(h.x, h.y)) < radius + h.z:
+					return false
+	return true
+
+
 func _build_suburbs(root: Node3D, rng: RandomNumberGenerator) -> void:
 	var walls: Array = [[], [], [], []]
 	var roofs: Array = [[], [], [], []]
 	var fences: Array[Transform3D] = []
-	var x: float = -680.0
-	while x <= 680.0:
-		var z: float = -680.0
-		while z <= 680.0:
-			_try_house(root, rng, x + rng.randf_range(-7.0, 7.0), z + rng.randf_range(-7.0, 7.0), walls, roofs, fences)
-			z += 34.0
-		x += 34.0
+	var drives: Array[Transform3D] = []
+	for s in range(_streets.size()):
+		var pts: PackedVector2Array = _streets[s]
+		var half: float = _street_widths[s] * 0.5
+		var i: int = 3
+		while i < pts.size() - 1:
+			var n: Vector2 = _side_normal(pts, i)
+			for side: float in [-1.0, 1.0]:
+				_try_house(root, rng, pts[i], n * side, half, walls, roofs, fences, drives)
+			i += 5
 	var wall_colors: Array[Color] = [Color(0.86, 0.78, 0.62), Color(0.80, 0.55, 0.40), Color(0.72, 0.76, 0.66), Color(0.55, 0.44, 0.34)]
 	var roof_colors: Array[Color] = [Color(0.62, 0.22, 0.14), Color(0.72, 0.38, 0.16), Color(0.42, 0.24, 0.18), Color(0.55, 0.45, 0.22)]
 	for i in range(4):
@@ -767,52 +1098,65 @@ func _build_suburbs(root: Node3D, rng: RandomNumberGenerator) -> void:
 		_multimesh(root, _box_mesh(Vector3.ONE, _mat(wall_colors[i])), walls[i], HOUSE_RANGE)
 		_multimesh(root, prism, roofs[i], HOUSE_RANGE)
 	_multimesh(root, _box_mesh(Vector3.ONE, _mat(Color(0.58, 0.46, 0.30))), fences, 180.0, false)
+	_multimesh(root, _box_mesh(Vector3.ONE, _mat(Color(0.30, 0.29, 0.28))), drives, 280.0, false)
 	_build_vegetation(root, rng)
 
 
-func _try_house(root: Node3D, rng: RandomNumberGenerator, x: float, z: float, walls: Array, roofs: Array, fences: Array[Transform3D]) -> void:
-	if maxf(absf(x), absf(z)) < 268.0:
-		return
-	var radius: float = _warped_radius(x, z)
-	if radius > 590.0 or rng.randf() > 0.3 + _density(x, z) * 0.6:
-		return
-	if _near_road(Vector2(x, z), 15.0) or _blocked(x, z):
-		return
-	var shed: bool = rng.randf() < 0.15
-	var size: Vector3 = Vector3(rng.randf_range(7.0, 11.0), rng.randf_range(3.2, 5.0), rng.randf_range(8.0, 13.0))
+func _try_house(root: Node3D, rng: RandomNumberGenerator, street: Vector2, out: Vector2, half: float, walls: Array, roofs: Array, fences: Array[Transform3D], drives: Array[Transform3D]) -> void:
+	var shed: bool = rng.randf() < 0.12
+	var size: Vector3 = Vector3(rng.randf_range(7.0, 10.0), rng.randf_range(3.2, 5.0), rng.randf_range(7.0, 10.0))
 	if shed:
-		size = Vector3(5.0, 2.6, 7.0)
-	var yaw: float = roundf(atan2(x, z) / (PI * 0.5)) * PI * 0.5 + rng.randf_range(-0.25, 0.25)
-	var turn: Basis = Basis(Vector3.UP, yaw)
+		size = Vector3(5.0, 2.6, 6.0)
+	var p: Vector2 = street + out * (half + 7.0 + size.z * 0.5)
+	if maxf(absf(p.x), absf(p.y)) < 268.0 or p.length() > 610.0:
+		return
+	if rng.randf() > 0.4 + _density(p.x, p.y) * 0.7:
+		return
+	var radius: float = Vector2(size.x, size.z).length() * 0.5
+	if not _house_free(p, radius + 0.4) or _near_road(p, radius + 1.0) or _blocked(p.x, p.y):
+		return
+	# Sumbu +Z lokal (depan rumah) menghadap jalan.
+	var turn: Basis = Basis(Vector3.UP, atan2(-out.x, -out.y))
 	var low: float = 1.0e9
 	var high: float = -1.0e9
 	for sx: float in [-0.5, 0.5]:
 		for sz: float in [-0.5, 0.5]:
 			var corner: Vector3 = turn * Vector3(size.x * sx, 0.0, size.z * sz)
-			var h: float = _ground(x + corner.x, z + corner.z)
+			var h: float = _ground(p.x + corner.x, p.y + corner.z)
 			low = minf(low, h)
 			high = maxf(high, h)
 	if low < 1.4 or high - low > 2.0:
 		return
 	var total: float = size.y + high - low + 0.6
-	var center: Vector3 = Vector3(x, low - 0.6 + total * 0.5, z)
+	var center: Vector3 = Vector3(p.x, low - 0.6 + total * 0.5, p.y)
 	var full: Vector3 = Vector3(size.x, total, size.z)
 	var color: int = rng.randi_range(0, 3)
 	walls[3 if shed else color].append(Transform3D(turn * Basis.from_scale(full), center))
 	var roof_h: float = 1.2 if shed else rng.randf_range(2.0, 3.2)
-	roofs[rng.randi_range(0, 3)].append(Transform3D(turn * Basis.from_scale(Vector3(size.x + 1.0, roof_h, size.z + 0.8)), Vector3(x, center.y + total * 0.5 + roof_h * 0.5, z)))
-	var shape: BoxShape3D = BoxShape3D.new()
-	shape.size = full + Vector3(0.0, roof_h * 0.6, 0.0)
-	_shape(_chunk_body(root, x, z), shape, center + Vector3(0.0, roof_h * 0.3, 0.0), turn)
-	_taken[Vector2i(floori(x / 12.0), floori(z / 12.0))] = true
-	if shed or rng.randf() > 0.6:
+	roofs[rng.randi_range(0, 3)].append(Transform3D(turn * Basis.from_scale(Vector3(size.x + 1.0, roof_h, size.z + 0.8)), Vector3(p.x, center.y + total * 0.5 + roof_h * 0.5, p.y)))
+	_box_shape(_chunk_body(root, p.x, p.y), center + Vector3(0.0, roof_h * 0.3, 0.0), full + Vector3(0.0, roof_h * 0.6, 0.0), turn)
+	var key: Vector2i = _cell(p)
+	if not _house_hash.has(key):
+		_house_hash[key] = []
+	_house_hash[key].append(Vector3(p.x, p.y, radius))
+
+	# Driveway dari tepi jalan sampai pintu depan.
+	var from: Vector2 = street + out * (half - 0.2)
+	var to: Vector2 = p - out * (size.z * 0.5 - 0.2)
+	var a: Vector3 = _v(from, 0.09)
+	var forward: Vector3 = _v(to, 0.09) - a
+	var right: Vector3 = Vector3.UP.cross(forward).normalized()
+	var up: Vector3 = forward.cross(right).normalized()
+	drives.append(Transform3D(Basis(right * 2.4, up * 0.08, forward), a + forward * 0.5))
+	_register_road(from, to, 1.2)
+
+	if shed or rng.randf() > 0.5:
 		return
-	for side: Vector3 in [Vector3(-1, 0, 0), Vector3(1, 0, 0), Vector3(0, 0, -1)]:
-		var off: Vector3 = turn * Vector3(side.x * 9.0, 0.0, side.z * 10.0)
-		var length: Vector3 = Vector3(0.15, 0.8, 18.0) if side.x != 0.0 else Vector3(18.0, 0.8, 0.15)
-		var fy: float = _ground(x + off.x, z + off.z)
-		if absf(fy - low) < 1.2:
-			fences.append(Transform3D(turn * Basis.from_scale(length), Vector3(x + off.x, fy + 0.4, z + off.z)))
+	for sx: float in [-1.0, 1.0]:
+		var off: Vector3 = turn * Vector3(sx * (size.x * 0.5 + 1.6), 0.0, 0.0)
+		var fy: float = _ground(p.x + off.x, p.y + off.z)
+		if absf(fy - low) < 1.2 and not _near_road(Vector2(p.x + off.x, p.y + off.z), 1.0):
+			fences.append(Transform3D(turn * Basis.from_scale(Vector3(0.15, 0.8, size.z + 3.0)), Vector3(p.x + off.x, fy + 0.4, p.y + off.z)))
 
 
 func _build_vegetation(root: Node3D, rng: RandomNumberGenerator) -> void:
@@ -829,11 +1173,9 @@ func _build_vegetation(root: Node3D, rng: RandomNumberGenerator) -> void:
 		while z <= 740.0:
 			var p: Vector2 = Vector2(x + rng.randf_range(-9.0, 9.0), z + rng.randf_range(-9.0, 9.0))
 			z += 19.0
-			var radius: float = _warped_radius(p.x, p.y)
-			if maxf(absf(p.x), absf(p.y)) < 262.0 or rng.randf() > 0.3 * (1.0 - smoothstep(590.0, 780.0, radius)):
+			if maxf(absf(p.x), absf(p.y)) < 262.0 or rng.randf() > 0.3 * (1.0 - smoothstep(590.0, 780.0, p.length())):
 				continue
-			var cell: Vector2i = Vector2i(floori(p.x / 12.0), floori(p.y / 12.0))
-			if _taken.has(cell) or _near_road(p, 10.0) or _blocked(p.x, p.y):
+			if not _house_free(p, 2.0) or _near_road(p, 3.5) or _blocked(p.x, p.y):
 				continue
 			var y: float = _ground(p.x, p.y)
 			if y < 1.4:
