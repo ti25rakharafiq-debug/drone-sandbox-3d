@@ -216,7 +216,7 @@ static func compute_drone_metrics(config: Dictionary) -> Dictionary:
 	var prop: Dictionary = found["propeller"]
 	var esc: Dictionary = found["esc"]
 	var battery: Dictionary = found["battery"]
-	var motor_count: int = int(config.get("motor_count", frame["motor_count"]))
+	var motor_count: int = maxi(int(config.get("motor_count", frame["motor_count"])), 1)
 
 	var mass: float = 0.0
 	for slot in get_slot_names():
