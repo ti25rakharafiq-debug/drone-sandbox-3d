@@ -239,7 +239,11 @@ func _on_demo() -> void:
 func _on_back() -> void:
 	var gs := get_node_or_null("/root/GameState")
 	if gs:
-		gs.set("force_android_ui", false)
+		if "force_android_ui" in gs:
+			gs.set("force_android_ui", false)
+		if gs.has_method("set_mode"):
+			gs.call("set_mode", "workbench")
+			return
 	get_tree().change_scene_to_file(MAIN_SCENE)
 
 

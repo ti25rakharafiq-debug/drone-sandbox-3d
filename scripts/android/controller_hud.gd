@@ -7,6 +7,12 @@ signal action_pressed(action: String)
 signal disconnect_pressed()
 
 const PULSE_MS := 250
+const ARM_THR_MAX := 0.12
+const MSG_MS := 3000
+const RED := Color(0.82, 0.12, 0.12)
+const GREEN := Color(0.08, 0.62, 0.22)
+const ORANGE := Color(0.85, 0.48, 0.05)
+const YELLOW := Color(1.0, 0.85, 0.15)
 
 
 class TouchBtn extends Button:
@@ -20,7 +26,9 @@ class TouchBtn extends Button:
 		mouse_filter = MOUSE_FILTER_IGNORE
 		focus_mode = FOCUS_NONE
 		custom_minimum_size = Vector2(140, 58)
-		visibility_changed.connect(func() -> void: index = -1)
+		visibility_changed.connect(func() -> void:
+			index = -1
+			self_modulate = Color.WHITE)
 
 	func _input(e: InputEvent) -> void:
 		if not e is InputEventScreenTouch:
@@ -49,38 +57,48 @@ class TouchBtn extends Button:
 
 
 class Horizon extends Control:
-	var pitch := 0.0
-	var roll := 0.0
+	var pitch := 0.0 # derajat
+	var roll := 0.0 # derajat
 
 	func _draw() -> void:
 		var c := size * 0.5
+		var far := size.x + size.y
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.1, 0.35, 0.6))
 		draw_set_transform(c, deg_to_rad(-roll))
-		var y := clampf(pitch * 1.5, -size.y, size.y)
-		draw_rect(Rect2(-size.x, y, size.x * 2, size.y * 2), Color(0.4, 0.25, 0.1))
-		draw_line(Vector2(-size.x, y), Vector2(size.x, y), Color.WHITE, 2.0)
+		var y := clampf(pitch * 1.8, -size.y * 0.5, size.y * 0.5)
+		draw_rect(Rect2(-far, y, far * 2.0, far * 2.0), Color(0.4, 0.25, 0.1))
+		draw_line(Vector2(-far, y), Vector2(far, y), Color.WHITE, 2.0)
 		draw_set_transform(Vector2.ZERO)
-		draw_line(c - Vector2(40, 0), c - Vector2(12, 0), Color.YELLOW, 4.0)
-		draw_line(c + Vector2(12, 0), c + Vector2(40, 0), Color.YELLOW, 4.0)
+		draw_line(c - Vector2(46, 0), c - Vector2(14, 0), Color.YELLOW, 4.0)
+		draw_line(c + Vector2(14, 0), c + Vector2(46, 0), Color.YELLOW, 4.0)
+		draw_circle(c, 3.0, Color.YELLOW)
 
 
 var left := VirtualJoystick.new()
 var right := VirtualJoystick.new()
-var armed := false
+var armed := false # permintaan ARM yang dikirim ke PC
 var rth_on := false
 var flight_mode := "ANGLE"
 var gyro_on := false
 
-var _info := Label.new()
-var _warn := Label.new()
+var _info := RichTextLabel.new()
+var _banner := Label.new()
+var _spring_warn := Label.new()
+var _thr := Label.new()
 var _horizon := Horizon.new()
-var _arm: TouchBtn
+var _arm := TouchBtn.new()
+var _arm_style := StyleBoxFlat.new()
 var _rth: TouchBtn
 var _gyro: TouchBtn
+var _spring: TouchBtn
 var _mode_btns: Dictionary = {}
 var _pulse_until: Dictionary = {}
 var _telem: Dictionary = {}
-var _ping := 0
+var _ping := -1
+var _last_rx := -100000
+var _pc_was_armed := false
+var _msg := ""
+var _msg_until := 0
 
 
 func _ready() -> void:
@@ -90,25 +108,41 @@ func _ready() -> void:
 	bg.color = Color(0.04, 0.06, 0.09)
 	bg.mouse_filter = MOUSE_FILTER_IGNORE
 	_place(bg, 0.0, 0.0, 1.0, 1.0, Rect2(0, 0, 0, 0))
-	_place(_info, 0.0, 0.0, 1.0, 0.0, Rect2(12, 8, -24, 30))
-	_info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+	_info.bbcode_enabled = true
+	_info.scroll_active = false
+	_info.mouse_filter = MOUSE_FILTER_IGNORE
+	_info.add_theme_font_size_override("normal_font_size", 22)
+	_place(_info, 0.0, 0.0, 1.0, 0.0, Rect2(8, 8, -16, 46))
+	_label(_banner, 24, Color(1.0, 0.45, 0.35))
+	_place(_banner, 0.0, 0.0, 1.0, 0.0, Rect2(12, 58, -24, 40))
 	_horizon.clip_contents = true
-	_place(_horizon, 0.5, 0.0, 0.5, 0.0, Rect2(-120, 44, 240, 130))
-	_place(_warn, 0.0, 0.0, 1.0, 0.0, Rect2(12, 180, -24, 30))
-	_warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_horizon.mouse_filter = MOUSE_FILTER_IGNORE
+	_place(_horizon, 0.5, 0.0, 0.5, 0.0, Rect2(-140, 104, 280, 140))
+	_label(_spring_warn, 19, YELLOW)
+	_spring_warn.text = "SPRING ON aktif: THR terkunci tengah (tidak aman untuk ARM)"
+	_place(_spring_warn, 0.0, 0.0, 1.0, 0.0, Rect2(12, 250, -24, 30))
 
 	left.auto_center_y = false
 	left.title = "THR / YAW"
 	right.title = "PITCH / ROLL"
 	_place(left, 0.0, 1.0, 0.0, 1.0, Rect2(12, -312, 300, 300))
 	_place(right, 1.0, 1.0, 1.0, 1.0, Rect2(-312, -312, 300, 300))
+	_label(_thr, 38, Color.WHITE)
+	_place(_thr, 0.0, 1.0, 0.0, 1.0, Rect2(12, -368, 300, 52))
+
+	_place(_arm, 0.5, 1.0, 0.5, 1.0, Rect2(-216, -364, 432, 84))
+	_arm.add_theme_font_size_override("font_size", 30)
+	_arm.add_theme_color_override("font_color", Color.WHITE)
+	_arm_style.set_corner_radius_all(14)
+	_arm_style.set_border_width_all(3)
+	_arm_style.border_color = Color.WHITE
+	_arm.add_theme_stylebox_override("normal", _arm_style)
+	_arm.tapped.connect(_on_arm_tap)
 
 	var grid := GridContainer.new()
 	grid.columns = 3
-	_place(grid, 0.5, 1.0, 0.5, 1.0, Rect2(-216, -270, 432, 260))
-	_arm = _btn(grid, "TAHAN: ARM")
-	_arm.held.connect(_try_arm)
-	_arm.tapped.connect(func() -> void: set_armed(false))
+	_place(grid, 0.5, 1.0, 0.5, 1.0, Rect2(-216, -268, 432, 260))
 	var pay := _btn(grid, "PAYLOAD")
 	pay.modulate = Color(1.0, 0.5, 0.4)
 	pay.tapped.connect(_pulse.bind("trigger_payload"))
@@ -122,14 +156,20 @@ func _ready() -> void:
 	_btn(grid, "RESPAWN").tapped.connect(_pulse.bind("respawn"))
 	_gyro = _btn(grid, "GYRO OFF")
 	_gyro.tapped.connect(_toggle_gyro)
-	var spring := _btn(grid, "SPRING OFF")
-	spring.tapped.connect(func() -> void:
+	_spring = _btn(grid, "SPRING OFF")
+	_spring.tapped.connect(func() -> void:
 		set_armed(false)
-		left.set_spring_y(not left.auto_center_y)
-		spring.text = "SPRING ON" if left.auto_center_y else "SPRING OFF")
+		_set_spring(not left.auto_center_y))
 	_btn(grid, "PUTUS").tapped.connect(func() -> void: disconnect_pressed.emit())
+	_set_spring(false)
 	_pick_mode("ANGLE")
-	_refresh()
+
+
+func _label(l: Label, font_size: int, color: Color) -> void:
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.mouse_filter = MOUSE_FILTER_IGNORE
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_color", color)
 
 
 func _place(c: Control, al: float, at: float, ar: float, ab: float, r: Rect2) -> void:
@@ -151,13 +191,19 @@ func _btn(parent: Node, label: String) -> TouchBtn:
 	return b
 
 
-func _try_arm() -> void:
+func _on_arm_tap() -> void:
 	if armed:
+		set_armed(false)
 		return
-	if not left.auto_center_y and left.get_throttle() > 0.1:
-		_warn.text = "Turunkan throttle dulu sebelum ARM"
+	if left.get_throttle() > ARM_THR_MAX:
+		_show_msg("Turunkan stik THR ke 0% dulu!")
 		return
 	set_armed(true)
+
+
+func _show_msg(text: String) -> void:
+	_msg = text
+	_msg_until = Time.get_ticks_msec() + MSG_MS
 
 
 func _pulse(key: String) -> void:
@@ -183,6 +229,13 @@ func set_gyro(on: bool) -> void:
 	_gyro.text = "GYRO ON" if on else "GYRO OFF"
 
 
+func _set_spring(on: bool) -> void:
+	left.set_spring_y(on)
+	_spring.text = "SPRING ON" if on else "SPRING OFF"
+	_spring.modulate = YELLOW if on else Color.WHITE
+	_spring_warn.visible = on
+
+
 func _set_rth(on: bool) -> void:
 	rth_on = on
 	_rth.text = "RTH ON" if on else "RTH OFF"
@@ -199,9 +252,8 @@ func _pick_mode(m: String) -> void:
 
 func set_armed(on: bool) -> void:
 	armed = on
-	_warn.text = ""
-	_arm.text = "ARMED - TAP OFF" if on else "TAHAN: ARM"
-	_arm.modulate = Color(1.0, 0.2, 0.2) if on else Color.WHITE
+	_pc_was_armed = false
+	_msg_until = 0
 	arm_toggled.emit(on)
 	_refresh()
 
@@ -209,31 +261,100 @@ func set_armed(on: bool) -> void:
 func reset_controls() -> void:
 	set_armed(false)
 	_set_rth(false)
+	_set_spring(false)
 	_pulse_until.clear()
 	left.reset()
 	right.reset()
 	_telem = {}
-	_ping = 0
+	_ping = -1
+	_last_rx = -100000
 	_refresh()
 
 
 func update_telemetry(t: Dictionary) -> void:
 	_telem = t
-	_horizon.pitch = float(t.get("pitch_deg", 0))
-	_horizon.roll = float(t.get("roll_deg", 0))
-	_horizon.queue_redraw()
+	_last_rx = Time.get_ticks_msec()
+	if armed and t.has("armed"):
+		if NetProtocol.read_bool(t["armed"]):
+			_pc_was_armed = true
+		elif _pc_was_armed:
+			set_armed(false)
+			_show_msg("PC melakukan DISARM. " + str(t.get("arm_block_reason", "")))
 	_refresh()
 
 
 func update_ping(ms: int) -> void:
 	_ping = ms
+	_last_rx = Time.get_ticks_msec()
+	_refresh()
+
+
+func _num(keys: Array, fallback: float) -> float:
+	for k: String in keys:
+		if _telem.has(k):
+			return float(_telem[k])
+	return fallback
+
+
+func _waiting_pc() -> bool:
+	return armed and _telem.has("armed") and not NetProtocol.read_bool(_telem["armed"])
+
+
+func _process(delta: float) -> void:
+	if not is_visible_in_tree():
+		return
+	var thr := left.get_throttle()
+	_thr.text = "THR: %d%%" % roundi(thr * 100.0)
+	_thr.modulate = Color(0.4, 1.0, 0.5) if thr <= ARM_THR_MAX else ORANGE
+
+	# Horizon: telemetri PC (radian), atau preview dari stik kanan
+	var stick := right.get_value()
+	var roll := stick.x * 30.0
+	var pitch := stick.y * -20.0
+	if _telem.has("roll_rad") or _telem.has("roll_deg"):
+		roll = rad_to_deg(float(_telem["roll_rad"])) if _telem.has("roll_rad") else float(_telem["roll_deg"])
+	if _telem.has("pitch_rad") or _telem.has("pitch_deg"):
+		pitch = rad_to_deg(float(_telem["pitch_rad"])) if _telem.has("pitch_rad") else float(_telem["pitch_deg"])
+	var w := minf(delta * 15.0, 1.0)
+	_horizon.roll = rad_to_deg(lerp_angle(deg_to_rad(_horizon.roll), deg_to_rad(roll), w))
+	_horizon.pitch = lerpf(_horizon.pitch, pitch, w)
+	_horizon.queue_redraw()
 	_refresh()
 
 
 func _refresh() -> void:
-	_info.text = "%s | %s | %.1fV %d%% | ALT %.1fm | %.0fkm/h | HDG %03d | DMG %d%% | %dms" % [
-		"ARMED" if armed else "DISARMED", flight_mode,
-		float(_telem.get("battery_v", 0)), int(_telem.get("battery_pct", 0)),
-		float(_telem.get("alt", 0)), float(_telem.get("speed_kmh", 0)),
-		int(_telem.get("heading", 0)), int(_telem.get("damage", 0)), _ping]
-	_info.modulate = Color(1.0, 0.35, 0.3) if armed else Color(0.5, 1.0, 0.7)
+	if not is_node_ready() and _spring == null:
+		return
+	var status := "DISARMED"
+	var color := RED
+	var caption := "DISARMED (TAP ARM)"
+	if _waiting_pc():
+		status = "MENUNGGU"
+		color = ORANGE
+		caption = "MENUNGGU PC (TAP BATAL)"
+	elif armed:
+		status = "ARMED"
+		color = GREEN
+		caption = "ARMED (TAP DISARM)"
+	_arm.text = caption
+	_arm_style.bg_color = color
+
+	var now := Time.get_ticks_msec()
+	var age := now - _last_rx
+	var link := "NO LINK"
+	var dot := "#ff4040"
+	if age < 2500:
+		var slow := age > 1000 or _ping > 100
+		dot = "#ffd830" if slow else "#40e060"
+		link = ("LINK LEMAH" if slow else "LINK OK") + (" (%d ms)" % _ping if _ping >= 0 else "")
+	_info.text = "[center][color=%s]●[/color] %s | %s | %.1fV | %d%% | ALT %.1fm | %.0fkm/h | %s[/center]" % [
+		dot, status, flight_mode,
+		_num(["voltage", "battery_v"], 0.0), int(_num(["percent", "battery_pct"], 0.0)),
+		_num(["altitude", "alt"], 0.0), _num(["speed_kmh"], 0.0), link]
+
+	var reason := ""
+	if now < _msg_until:
+		reason = _msg
+	elif _waiting_pc():
+		reason = str(_telem.get("arm_block_reason", ""))
+	_banner.text = reason

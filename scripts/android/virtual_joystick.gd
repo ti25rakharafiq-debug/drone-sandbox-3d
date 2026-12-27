@@ -27,10 +27,8 @@ func reset() -> void:
 
 func set_spring_y(on: bool) -> void:
 	auto_center_y = on
-	_index = -1
-	# Spring = hover di tengah. Tanpa spring, throttle mulai dari nol.
-	value = Vector2(0.0, 0.0 if on else -1.0)
-	queue_redraw()
+	# Spring = tengah. Tanpa spring, throttle mulai dari nol.
+	reset()
 
 
 func get_value() -> Vector2:
@@ -103,6 +101,11 @@ func _draw() -> void:
 	draw_arc(c, r * 1.18, 0, TAU, 64, Color(0.2, 0.8, 1.0), 3.0, true)
 	draw_line(c - Vector2(r, 0), c + Vector2(r, 0), Color(1, 1, 1, 0.2), 1.0)
 	draw_line(c - Vector2(0, r), c + Vector2(0, r), Color(1, 1, 1, 0.2), 1.0)
+	if not auto_center_y:
+		var h := get_throttle() * r * 2.0
+		var bar := Color(0.3, 0.9, 0.4) if get_throttle() <= 0.12 else Color(1.0, 0.6, 0.1)
+		draw_rect(Rect2(4.0, c.y - r, 10.0, r * 2.0), Color(1, 1, 1, 0.15))
+		draw_rect(Rect2(4.0, c.y + r - h, 10.0, h), bar)
 	draw_line(c, k, Color(1.0, 0.6, 0.1), 4.0, true)
 	draw_circle(k, r * 0.3, Color(0.3, 0.38, 0.48))
-	draw_string(ThemeDB.fallback_font, Vector2(8, 18), title)
+	draw_string(ThemeDB.fallback_font, Vector2(8, 20), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 18)
