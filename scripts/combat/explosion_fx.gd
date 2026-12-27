@@ -4,7 +4,12 @@ extends Node3D
 
 const SELF_PATH := "res://scripts/combat/explosion_fx.gd"
 const LAYER_DEBRIS := 64
-const MAX_DEBRIS := 90
+const MAX_DEBRIS := 48
+const COLOR_STEP := 1.0 / 32.0
+
+## Material dibagi pakai antar semua objek. JANGAN diubah langsung; duplicate() dulu.
+static var _mat_cache: Dictionary = {}
+static var _particle_mats: Dictionary = {}
 
 var blast_radius: float = 4.0
 var cookoff: bool = false
@@ -39,37 +44,31 @@ static func spawn_smoke_puff(parent: Node, pos: Vector3, color: Color) -> void:
 
 
 static func make_mat(color: Color, emissive: bool = false, transparent: bool = false) -> StandardMaterial3D:
+	# Warna dikuantisasi agar warna acak (puing) tidak menambah material tanpa batas
+	var q := Color(snappedf(color.r, COLOR_STEP), snappedf(color.g, COLOR_STEP), snappedf(color.b, COLOR_STEP), snappedf(color.a, COLOR_STEP))
+	var key := "%s|%d|%d" % [q.to_html(true), int(emissive), int(transparent)]
+	if _mat_cache.has(key):
+		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
-	m.albedo_color = color
+	m.albedo_color = q
 	m.roughness = 0.85
 	if emissive:
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.emission_enabled = true
-		m.emission = color
+		m.emission = q
 		m.emission_energy_multiplier = 2.0
 	if transparent:
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_mat_cache[key] = m
 	return m
 
 
-static func make_particles(amount: int, lifetime: float, size: float, color: Color, emissive: bool) -> CPUParticles3D:
-	var p := CPUParticles3D.new()
-	p.emitting = false
-	p.amount = amount
-	p.lifetime = lifetime
-	var mesh := SphereMesh.new()
-	mesh.radius = size
-	mesh.height = size * 2.0
-	mesh.radial_segments = 6
-	mesh.rings = 3
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	if emissive:
-		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mesh.material = mat
+static func _particle_mat(emissive: bool) -> StandardMaterial3D:
+	if _particle_mats.has(emissive):
+		return _particle_mats[emissive]
+	mesh.material = _particle_mat(emissive)
 	p.mesh = mesh
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var grad := Gradient.new()
 	grad.set_color(0, color)
 	grad.set_color(1, Color(color.r, color.g, color.b, 0.0))
@@ -104,6 +103,7 @@ static func spawn_debris(parent: Node, pos: Vector3, size: Vector3, color: Color
 	bm.size = size
 	mi.mesh = bm
 	mi.material_override = make_mat(color)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var cs := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
@@ -142,8 +142,9 @@ func _fireball() -> void:
 	sm.radial_segments = 16
 	sm.rings = 8
 	mi.mesh = sm
-	var mat := make_mat(Color(1.0, 0.95, 0.4, 0.95), true, true)
+	var mat := make_mat(Color(1.0, 0.95, 0.4, 0.95), true, true).duplicate() as StandardMaterial3D
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.scale = Vector3.ONE * 0.2
 	add_child(mi)
 	var tw := create_tween()
@@ -161,8 +162,9 @@ func _shockwave() -> void:
 	tm.inner_radius = 0.85
 	tm.outer_radius = 1.0
 	mi.mesh = tm
-	var mat := make_mat(Color(1.0, 0.85, 0.6, 0.7), true, true)
+	var mat := make_mat(Color(1.0, 0.85, 0.6, 0.7), true, true).duplicate() as StandardMaterial3D
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.scale = Vector3(0.2, 0.15, 0.2)
 	add_child(mi)
 	var tw := create_tween().set_parallel(true)
@@ -175,7 +177,7 @@ func _flash() -> void:
 	var light := OmniLight3D.new()
 	light.light_color = Color(1.0, 0.65, 0.25)
 	light.light_energy = 8.0
-	light.omni_range = blast_radius * 4.0
+	light.omni_range = minf(blast_radius * 2.5, 24.0)
 	light.position.y = 1.0
 	add_child(light)
 	var tw := create_tween()

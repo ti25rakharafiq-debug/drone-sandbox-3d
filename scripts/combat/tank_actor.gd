@@ -9,6 +9,13 @@ const DETECT_RANGE := 120.0
 const MOVE_SPEED := 3.2
 const RESPAWN_TIME := 25.0
 const POINTS := 500
+const VIS_RANGE := 520.0
+const VIS_MARGIN := 30.0
+const BEEP_GAP_MS := 2500
+
+static var _mesh_cache: Dictionary = {}
+static var _vcol_mat: StandardMaterial3D
+static var _last_beep_ms: int = -BEEP_GAP_MS
 const ARMOR := {"front": 0.45, "side": 0.95, "top": 2.2, "rear": 2.2}
 
 var hp: float = MAX_HP
@@ -27,6 +34,8 @@ var _lock_time: float = 0.0
 var _tracer_cd: float = 0.0
 var _locked: bool = false
 var _scan_t: float = 0.0
+var _drone: Node3D
+var _drone_cd: float = 0.0
 
 
 func _init() -> void:
@@ -38,6 +47,7 @@ func _init() -> void:
 
 func _ready() -> void:
 	_scan_t = randf() * TAU
+	_drone_cd = randf() * 0.5
 	_add_shape(Vector3(3.4, 1.2, 6.0), Vector3(0, 1.0, 0))
 	_turret_shape = _add_shape(Vector3(2.4, 0.8, 2.8), Vector3(0, 2.0, 0.2))
 	_build_visual()
@@ -85,70 +95,137 @@ func _box(parent: Node3D, sz: Vector3, at: Vector3, mat: Material, rot: Vector3 
 	mi.material_override = mat
 	mi.position = at
 	mi.rotation = rot
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = VIS_RANGE
+	mi.visibility_range_end_margin = VIS_MARGIN
 	parent.add_child(mi)
 	return mi
 
 
-func _cyl(parent: Node3D, radius: float, length: float, at: Vector3, mat: Material, rot: Vector3) -> void:
-	var mi := MeshInstance3D.new()
+# Daftar part: [mesh, transform, warna]; digabung menjadi satu ArrayMesh
+func _pb(list: Array, sz: Vector3, at: Vector3, color: Color, rot: Vector3 = Vector3.ZERO) -> void:
+	var bm := BoxMesh.new()
+	bm.size = sz
+	list.append([bm, Transform3D(Basis.from_euler(rot), at), color])
+
+
+func _pc(list: Array, radius: float, length: float, at: Vector3, color: Color, rot: Vector3 = Vector3.ZERO) -> void:
 	var cm := CylinderMesh.new()
 	cm.top_radius = radius
 	cm.bottom_radius = radius
 	cm.height = length
 	cm.radial_segments = 10
-	mi.mesh = cm
-	mi.material_override = mat
-	mi.position = at
-	mi.rotation = rot
+	cm.rings = 0
+	list.append([cm, Transform3D(Basis.from_euler(rot), at), color])
+
+
+func _merge(list: Array) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var base := 0
+	for part in list:
+		var arrays: Array = (part[0] as PrimitiveMesh).get_mesh_arrays()
+		var xf: Transform3D = part[1]
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		for i in verts.size():
+			st.set_color(part[2])
+			st.set_normal(xf.basis * normals[i])
+			st.add_vertex(xf * verts[i])
+		for idx in indices:
+			st.add_index(base + idx)
+		base += verts.size()
+	return st.commit()
+
+
+func _build_mesh_cache() -> void:
+	if not _mesh_cache.is_empty():
+		return
+	_vcol_mat = StandardMaterial3D.new()
+	_vcol_mat.vertex_color_use_as_albedo = true
+	_vcol_mat.vertex_color_is_srgb = true
+	_vcol_mat.roughness = 0.85
+
+	var olive := Color(0.29, 0.33, 0.17)
+	var dark := Color(0.09, 0.09, 0.08)
+	var era := Color(0.36, 0.39, 0.22)
+
+	var hull: Array = []
+	var hull_detail: Array = []
+	_pb(hull, Vector3(2.5, 0.8, 5.4), Vector3(0, 1.0, 0), olive)
+	_pb(hull, Vector3(2.5, 0.15, 1.5), Vector3(0, 1.15, -2.9), olive, Vector3(0.55, 0, 0))
+	_pb(hull, Vector3(2.3, 0.18, 1.5), Vector3(0, 1.5, 1.9), dark)
+	for i in 5:
+		_pb(hull_detail, Vector3(1.8, 0.04, 0.1), Vector3(0, 1.62, 1.35 + i * 0.27), olive)
+	for side in [-1.0, 1.0]:
+		_pb(hull, Vector3(0.65, 0.75, 6.0), Vector3(side * 1.45, 0.55, 0), dark)
+		_pb(hull, Vector3(0.75, 0.12, 6.1), Vector3(side * 1.45, 1.0, 0), olive)
+		for i in 6:
+			_pc(hull, 0.36, 0.72, Vector3(side * 1.45, 0.42, -2.4 + i * 0.96), olive, Vector3(0, 0, PI / 2))
+		for i in 6:
+			_pb(hull_detail, Vector3(0.14, 0.38, 0.65), Vector3(side * 1.86, 0.92, -2.1 + i * 0.82), era)
+	for i in 4:
+		_pb(hull_detail, Vector3(0.52, 0.16, 0.45), Vector3(-0.9 + i * 0.6, 1.42, -2.35), era, Vector3(0.3, 0, 0))
+
+	var turret: Array = []
+	var turret_detail: Array = []
+	_pb(turret, Vector3(2.1, 0.7, 2.5), Vector3(0, 0.4, 0), olive)
+	_pb(turret, Vector3(1.5, 0.55, 0.8), Vector3(0, 0.35, 1.55), olive)
+	_pc(turret, 0.38, 0.22, Vector3(0.5, 0.85, 0.3), dark)
+	for side in [-1.0, 1.0]:
+		_pb(turret_detail, Vector3(0.6, 0.45, 0.35), Vector3(side * 0.72, 0.4, -1.35), era, Vector3(0, -side * 0.45, 0))
+		for i in 3:
+			_pb(turret_detail, Vector3(0.18, 0.4, 0.55), Vector3(side * 1.14, 0.4, -0.7 + i * 0.65), era)
+	_pc(turret_detail, 0.025, 2.2, Vector3(-0.8, 1.85, 1.1), dark)
+
+	var gun: Array = []
+	_pb(gun, Vector3(0.6, 0.45, 0.45), Vector3.ZERO, olive)
+	_pc(gun, 0.12, 3.8, Vector3(0, 0, -2.0), olive, Vector3(PI / 2, 0, 0))
+	_pc(gun, 0.18, 0.4, Vector3(0, 0, -3.95), dark, Vector3(PI / 2, 0, 0))
+
+	_mesh_cache = {
+		"hull": _merge(hull), "hull_detail": _merge(hull_detail),
+		"turret": _merge(turret), "turret_detail": _merge(turret_detail),
+		"gun": _merge(gun),
+	}
+
+
+func _part(parent: Node3D, key: String, shadow: bool) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = _mesh_cache[key]
+	mi.material_override = _vcol_mat
+	if not shadow:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = VIS_RANGE
+	mi.visibility_range_end_margin = VIS_MARGIN
 	parent.add_child(mi)
 
 
 func _build_visual() -> void:
+	_build_mesh_cache()
 	_visual = Node3D.new()
 	add_child(_visual)
-	var olive: StandardMaterial3D = FX.make_mat(Color(0.29, 0.33, 0.17))
-	var dark: StandardMaterial3D = FX.make_mat(Color(0.09, 0.09, 0.08))
-	var era: StandardMaterial3D = FX.make_mat(Color(0.36, 0.39, 0.22))
-
-	_box(_visual, Vector3(2.5, 0.8, 5.4), Vector3(0, 1.0, 0), olive)
-	_box(_visual, Vector3(2.5, 0.15, 1.5), Vector3(0, 1.15, -2.9), olive, Vector3(0.55, 0, 0))
-	_box(_visual, Vector3(2.3, 0.18, 1.5), Vector3(0, 1.5, 1.9), dark)
-	for i in 5:
-		_box(_visual, Vector3(1.8, 0.04, 0.1), Vector3(0, 1.62, 1.35 + i * 0.27), olive)
-	for side in [-1.0, 1.0]:
-		_box(_visual, Vector3(0.65, 0.75, 6.0), Vector3(side * 1.45, 0.55, 0), dark)
-		_box(_visual, Vector3(0.75, 0.12, 6.1), Vector3(side * 1.45, 1.0, 0), olive)
-		for i in 6:
-			_cyl(_visual, 0.36, 0.72, Vector3(side * 1.45, 0.42, -2.4 + i * 0.96), olive, Vector3(0, 0, PI / 2))
-		for i in 6:
-			_box(_visual, Vector3(0.14, 0.38, 0.65), Vector3(side * 1.86, 0.92, -2.1 + i * 0.82), era)
-	for i in 4:
-		_box(_visual, Vector3(0.52, 0.16, 0.45), Vector3(-0.9 + i * 0.6, 1.42, -2.35), era, Vector3(0.3, 0, 0))
+	_part(_visual, "hull", true)
+	_part(_visual, "hull_detail", false)
 
 	_turret = Node3D.new()
 	_turret.position = Vector3(0, 1.6, 0.2)
 	_visual.add_child(_turret)
-	_box(_turret, Vector3(2.1, 0.7, 2.5), Vector3(0, 0.4, 0), olive)
-	_box(_turret, Vector3(1.5, 0.55, 0.8), Vector3(0, 0.35, 1.55), olive)
-	_cyl(_turret, 0.38, 0.22, Vector3(0.5, 0.85, 0.3), dark, Vector3.ZERO)
-	for side in [-1.0, 1.0]:
-		_box(_turret, Vector3(0.6, 0.45, 0.35), Vector3(side * 0.72, 0.4, -1.35), era, Vector3(0, -side * 0.45, 0))
-		for i in 3:
-			_box(_turret, Vector3(0.18, 0.4, 0.55), Vector3(side * 1.14, 0.4, -0.7 + i * 0.65), era)
-	_cyl(_turret, 0.025, 2.2, Vector3(-0.8, 1.85, 1.1), dark, Vector3.ZERO)
+	_part(_turret, "turret", true)
+	_part(_turret, "turret_detail", false)
 
 	_gun = Node3D.new()
 	_gun.position = Vector3(0, 0.4, -1.25)
 	_turret.add_child(_gun)
-	_box(_gun, Vector3(0.6, 0.45, 0.45), Vector3.ZERO, olive)
-	_cyl(_gun, 0.12, 3.8, Vector3(0, 0, -2.0), olive, Vector3(PI / 2, 0, 0))
-	_cyl(_gun, 0.18, 0.4, Vector3(0, 0, -3.95), dark, Vector3(PI / 2, 0, 0))
+	_part(_gun, "gun", true)
 
-	_warn_mat = FX.make_mat(Color(0.25, 0.02, 0.02))
+	# Lampu peringatan berkedip, jadi materialnya lokal per tank
+	_warn_mat = FX.make_mat(Color(0.25, 0.02, 0.02)).duplicate() as StandardMaterial3D
 	_box(_turret, Vector3(0.16, 0.16, 0.16), Vector3(-0.5, 0.85, -0.5), _warn_mat)
 	_warn_light = OmniLight3D.new()
 	_warn_light.light_color = Color(1, 0.05, 0.02)
-	_warn_light.omni_range = 7.0
+	_warn_light.omni_range = 5.0
 	_warn_light.position = Vector3(-0.5, 1.1, -0.5)
 	_warn_light.visible = false
 	_turret.add_child(_warn_light)
@@ -186,9 +263,19 @@ func _find_drone() -> Node3D:
 	return n as Node3D
 
 
+func _cached_drone(delta: float) -> Node3D:
+	_drone_cd -= delta
+	if _drone_cd <= 0.0:
+		_drone_cd = 0.5
+		_drone = _find_drone()
+	if is_instance_valid(_drone):
+		return _drone
+	return null
+
+
 func _track_drone(delta: float) -> void:
 	_scan_t += delta
-	var drone := _find_drone()
+	var drone := _cached_drone(delta)
 	var want := sin(_scan_t * 0.35) * 1.4
 	var pitch := 0.0
 	var in_range := false
@@ -207,7 +294,9 @@ func _track_drone(delta: float) -> void:
 	else:
 		_lock_time = maxf(0.0, _lock_time - delta * 2.0)
 	var now_locked := in_range and _lock_time > 1.2
-	if now_locked and not _locked:
+	# Jeda global: banyak tank / lock putus-sambung tidak membanjiri beep
+	if now_locked and not _locked and Time.get_ticks_msec() - _last_beep_ms >= BEEP_GAP_MS:
+		_last_beep_ms = Time.get_ticks_msec()
 		get_tree().call_group("procedural_audio", "play_beep", "warning")
 	_locked = now_locked
 	var blink := _locked and fmod(_scan_t, 0.4) < 0.2
@@ -272,10 +361,9 @@ func _cook_off(impulse: Vector3) -> void:
 	_warn_light.visible = false
 	_locked = false
 	var burnt := Color(0.035, 0.03, 0.028)
+	var burnt_mat: StandardMaterial3D = FX.make_mat(burnt)
 	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
-		var mat := (mi as MeshInstance3D).material_override as StandardMaterial3D
-		if mat != null:
-			mat.albedo_color = burnt
+		(mi as MeshInstance3D).material_override = burnt_mat
 	FX.spawn(get_parent(), global_position + Vector3.UP * 1.8, 7.0, true)
 	_throw_turret(impulse)
 	_start_fire()
@@ -329,7 +417,7 @@ func _start_fire() -> void:
 	var glow := OmniLight3D.new()
 	glow.light_color = Color(1.0, 0.45, 0.1)
 	glow.light_energy = 2.5
-	glow.omni_range = 10.0
+	glow.omni_range = 7.0
 	glow.position.y = 2.2
 	_visual.add_child(glow)
 

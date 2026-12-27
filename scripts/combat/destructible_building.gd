@@ -4,6 +4,12 @@ extends StaticBody3D
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
 const POINTS := 300
+const SEG_RANGE := 650.0
+const SEG_MARGIN := 35.0
+const DETAIL_RANGE := 350.0
+const DETAIL_MARGIN := 25.0
+
+static var _glass_mat: StandardMaterial3D
 
 class Segment:
 	var node: MeshInstance3D
@@ -13,6 +19,8 @@ class Segment:
 	var extent: Vector3
 	var hp: float
 	var alive: bool = true
+	var color: Color
+	var hits: int = 0
 	var windows: Array[int] = []
 
 var destroyed: bool = false
@@ -69,6 +77,8 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 		pole.mesh = bm
 		pole.material_override = FX.make_mat(Color(0.2, 0.2, 0.2))
 		pole.position.y = 1.7
+		pole.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_set_range(pole, DETAIL_RANGE, DETAIL_MARGIN)
 		roof.node.add_child(pole)
 	_build_window_mesh()
 	total_hp = max_total_hp
@@ -95,12 +105,14 @@ func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_poin
 	seg.center = at
 	seg.extent = sz
 	seg.hp = hit_points
+	seg.color = color
 	seg.node = MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = sz
 	seg.node.mesh = bm
 	seg.node.material_override = FX.make_mat(color)
 	seg.node.position = at
+	_set_range(seg.node, SEG_RANGE, SEG_MARGIN)
 	add_child(seg.node)
 	seg.shape = CollisionShape3D.new()
 	var box := BoxShape3D.new()
@@ -110,6 +122,11 @@ func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_poin
 	add_child(seg.shape)
 	_segments.append(seg)
 	return seg
+
+
+func _set_range(gi: GeometryInstance3D, range_end: float, margin: float) -> void:
+	gi.visibility_range_end = range_end
+	gi.visibility_range_end_margin = margin
 
 
 ## Hanya mencatat transform; semua jendela digambar 1 MultiMesh per gedung.
@@ -129,12 +146,13 @@ func _add_windows(seg: Segment, width: float, fh: float, th: float, s: float, al
 func _build_window_mesh() -> void:
 	if _window_xforms.is_empty():
 		return
-	var glass: StandardMaterial3D = FX.make_mat(Color(0.35, 0.6, 0.75))
-	glass.metallic = 0.6
-	glass.roughness = 0.15
+	if _glass_mat == null:
+		_glass_mat = FX.make_mat(Color(0.35, 0.6, 0.75)).duplicate() as StandardMaterial3D
+		_glass_mat.metallic = 0.6
+		_glass_mat.roughness = 0.15
 	var mesh := BoxMesh.new()
 	mesh.size = Vector3.ONE
-	mesh.material = glass
+	mesh.material = _glass_mat
 	_windows_mm = MultiMesh.new()
 	_windows_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_windows_mm.mesh = mesh
@@ -143,6 +161,7 @@ func _build_window_mesh() -> void:
 		_windows_mm.set_instance_transform(i, _window_xforms[i])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = _windows_mm
+	_set_range(mmi, DETAIL_RANGE, DETAIL_MARGIN)
 	add_child(mmi)
 
 
@@ -200,8 +219,9 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 		if seg.hp <= 0.001:
 			_break_segment(seg, p, push)
 		else:
-			var mat := seg.node.material_override as StandardMaterial3D
-			mat.albedo_color = mat.albedo_color.darkened(0.12)
+			# Ganti ke varian gelap dari cache; material bersama tidak dimutasi
+			seg.hits += 1
+			seg.node.material_override = FX.make_mat(seg.color.darkened(1.0 - pow(0.88, seg.hits)))
 
 	get_tree().call_group("procedural_audio", "play_impact", clampf(damage / 100.0, 0.2, 1.0))
 	call_deferred("_dust", hit_pos)
@@ -251,6 +271,8 @@ func _add_scar(p: Vector3, seg: Segment) -> void:
 		else:
 			mi.rotation.x = PI / 2
 			mi.position.z = half.z * signf(seg.center.z)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(mi, DETAIL_RANGE, DETAIL_MARGIN)
 	seg.node.add_child(mi)
 
 
@@ -299,6 +321,8 @@ func _collapse() -> void:
 		mi.material_override = FX.make_mat(_color.darkened(randf_range(0.15, 0.55)))
 		mi.position = Vector3(randf_range(-0.4, 0.4) * _size.x, sz.y * 0.35, randf_range(-0.4, 0.4) * _size.z)
 		mi.rotation = Vector3(randf_range(-0.35, 0.35), randf_range(-PI, PI), randf_range(-0.35, 0.35))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_set_range(mi, SEG_RANGE, SEG_MARGIN)
 		add_child(mi)
 	var cs := CollisionShape3D.new()
 	var box := BoxShape3D.new()
