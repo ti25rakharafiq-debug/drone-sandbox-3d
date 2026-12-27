@@ -9,6 +9,11 @@ const DesertB := preload("res://scripts/world/desert_zone_builder.gd")
 # Dimuat saat runtime agar error parse di satu modul tidak mematikan seluruh dunia.
 const CITY_PATH: String = "res://scripts/world/city_builder.gd"
 const FOREST_PATH: String = "res://scripts/world/forest_water_builder.gd"
+# Dibaca lewat konstanta saat runtime: dunia tetap jalan walau modul layout belum ter-push.
+const LAYOUT_PATH: String = "res://scripts/world/biome_layout.gd"
+const BASE_WORLD_SIZE: float = 2048.0
+const DESERT_MARGIN: float = 20.0
+const HORIZON_COLOR: Color = Color(0.61, 0.73, 0.84)
 const MANAGERS: Dictionary = {
     "traffic": "res://scripts/entities/traffic_manager.gd",
     "npc": "res://scripts/entities/npc_crowd_manager.gd",
@@ -26,6 +31,8 @@ var _root: Node3D
 var _data: Dictionary = {}
 var _managers: Dictionary = {}
 var _zone: String = "city"
+var _layout: Dictionary = {}
+var _desert_filter: Rect2 = Rect2()
 
 
 func _ready() -> void:
@@ -40,6 +47,7 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     _root = Node3D.new()
     _root.name = "GeneratedWorld"
     add_child(_root)
+    _load_layout()
     _setup_environment()
     _root.add_child(_terrain.build(world_seed))
 
@@ -97,18 +105,19 @@ func get_spawn_transform(zone_id: String) -> Transform3D:
     var p: Vector2 = Vector2(0.0, 62.0)
     var yaw: float = 0.0  # 0 = menghadap utara (-Z)
     var min_y: float = 0.0
+    _load_layout()
     match _normalize_zone(zone_id):
         "forest":
             p = Vector2(-430.0, -390.0)
             yaw = 0.8
         "military":
-            p = Vector2(480.0, 340.0)
+            p = _military_center()
         "lake":
-            p = Vector2(-307.0, 320.0)
+            p = _lake_center() + Vector2(_lake_radius() + 3.0, 0.0)
             yaw = PI * 0.5
             min_y = 0.95  # permukaan dermaga
         "desert":
-            p = Vector2(550.0, -490.0)
+            p = _desert_camp() + Vector2(0.0, 40.0)
     var top: float = min_y
     for ox: float in [-2.0, 0.0, 2.0]:
         for oz: float in [-2.0, 0.0, 2.0]:
@@ -144,6 +153,43 @@ func _instantiate(path: String) -> Object:
     return script.new()
 
 
+func _load_layout() -> void:
+    _layout = {}
+    if ResourceLoader.exists(LAYOUT_PATH):
+        var script: Variant = load(LAYOUT_PATH)
+        if script is GDScript:
+            _layout = script.get_script_constant_map()
+    _desert_filter = _desert_rect().grow(DESERT_MARGIN)
+
+
+func _world_size() -> float:
+    return _layout.get("WORLD_SIZE", BASE_WORLD_SIZE)
+
+
+func _desert_rect() -> Rect2:
+    return _layout.get("DESERT_RECT", TerrainB.DESERT_RECT)
+
+
+func _desert_camp() -> Vector2:
+    return _layout.get("DESERT_CAMP", TerrainB.DESERT_CAMP)
+
+
+func _lake_center() -> Vector2:
+    return _layout.get("LAKE_CENTER", TerrainB.LAKE_CENTER)
+
+
+func _lake_radius() -> float:
+    return _layout.get("LAKE_RADIUS", TerrainB.LAKE_RADIUS)
+
+
+func _military_rect() -> Rect2:
+    return _layout.get("MILITARY_RECT", Rect2(300.0, 160.0, 360.0, 360.0))
+
+
+func _military_center() -> Vector2:
+    return _layout.get("MILITARY_CENTER", Vector2(480.0, 340.0))
+
+
 # Pohon dan batu dari ForestWaterBuilder tidak boleh tumbuh di gurun.
 # Scatter menambah node bertahap, jadi node yang datang belakangan juga disaring.
 func _clear_desert_vegetation(forest_root: Node3D) -> void:
@@ -153,7 +199,7 @@ func _clear_desert_vegetation(forest_root: Node3D) -> void:
 
 
 func _in_desert(p: Vector3) -> bool:
-    return TerrainB.DESERT_RECT.grow(20.0).has_point(Vector2(p.x, p.z))
+    return _desert_filter.has_point(Vector2(p.x, p.z))
 
 
 func _filter_forest_node(node: Node) -> void:
@@ -181,6 +227,12 @@ func _filter_multimesh(node: MultiMeshInstance3D) -> void:
     var old: MultiMesh = node.multimesh
     if old == null or old.instance_count == 0:
         return
+    # Early-exit: petak yang tidak menyentuh gurun tidak perlu diperiksa per instance.
+    var box: AABB = node.transform * old.get_aabb()
+    if box.has_surface():
+        var area: Rect2 = Rect2(box.position.x, box.position.z, box.size.x, box.size.z)
+        if not _desert_filter.intersects(area, true):
+            return
     var keep: Array[int] = []
     for i in range(old.instance_count):
         # Transform instance bersifat lokal terhadap node, ubah dulu ke posisi dunia.
@@ -227,6 +279,9 @@ func _make_world_data(city_data: Dictionary, forest: Object) -> Dictionary:
     var towers: Array = []
     for at: Vector2 in [Vector2(-640.0, -520.0), Vector2(520.0, -600.0)]:
         towers.append(Vector3(at.x, get_height_at(at.x, at.y) + 16.0, at.y))
+    var lake: Vector2 = _lake_center()
+    var base: Vector2 = _military_center()
+    var scale_f: float = _world_size() / BASE_WORLD_SIZE
     var terrain: TerrainB = _terrain
     var seed_now: int = world_seed
     var height_fn: Callable = func(x: float, z: float) -> float:
@@ -238,14 +293,14 @@ func _make_world_data(city_data: Dictionary, forest: Object) -> Dictionary:
         "sidewalk_segments": sidewalks,
         "building_slots": city_data.get("building_slots", []),
         "city_spots": spots,
-        "lake_info": {"center": Vector3(-480.0, 0.0, 320.0), "radius": 170.0, "surface_y": 0.0},
-        "forest_bounds": Rect2(-980.0, -980.0, 660.0, 660.0),
-        "desert_bounds": TerrainB.DESERT_RECT,
-        "military_bounds": Rect2(300.0, 160.0, 360.0, 360.0),
-        "military_bases": [Vector3(480.0, MIL_Y, 340.0)],
+        "lake_info": {"center": Vector3(lake.x, 0.0, lake.y), "radius": _lake_radius(), "surface_y": 0.0},
+        "forest_bounds": Rect2(Vector2(-980.0, -980.0) * scale_f, Vector2(660.0, 660.0) * scale_f),
+        "desert_bounds": _desert_rect(),
+        "military_bounds": _military_rect(),
+        "military_bases": [Vector3(base.x, MIL_Y, base.y)],
         "tank_patrol_routes": routes,
         "towers": towers,
-        "world_size": 2048.0,
+        "world_size": _world_size(),
         "water_y": 0.0,
         "seed": world_seed,
     }
@@ -311,30 +366,60 @@ func _resolve(param: Dictionary) -> Array:
 
 
 func _setup_environment() -> void:
-    var sun: DirectionalLight3D = DirectionalLight3D.new()
-    sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
-    sun.light_color = Color(1.0, 0.95, 0.85)
-    sun.light_energy = 1.2
-    sun.shadow_enabled = true
-    sun.directional_shadow_max_distance = 200.0
-    _root.add_child(sun)
+    _setup_sun()
     var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-    sky_mat.sky_top_color = Color(0.22, 0.46, 0.85)
-    sky_mat.sky_horizon_color = Color(0.70, 0.82, 0.94)
-    sky_mat.ground_horizon_color = Color(0.70, 0.82, 0.94)
-    sky_mat.ground_bottom_color = Color(0.35, 0.32, 0.28)
+    sky_mat.sky_top_color = Color(0.17, 0.40, 0.78)
+    sky_mat.sky_horizon_color = HORIZON_COLOR
+    sky_mat.sky_curve = 0.12
+    sky_mat.ground_horizon_color = Color(0.56, 0.64, 0.58)
+    sky_mat.ground_bottom_color = Color(0.29, 0.28, 0.19)
+    sky_mat.ground_curve = 0.08
+    # Cakram kecil bertepi lembut. light_angular_distance tetap 0 agar PCSS tidak aktif.
+    sky_mat.sun_angle_max = 3.0
+    sky_mat.sun_curve = 0.5
     var sky: Sky = Sky.new()
     sky.sky_material = sky_mat
+    sky.radiance_size = Sky.RADIANCE_SIZE_128
     var env: Environment = Environment.new()
     env.background_mode = Environment.BG_SKY
     env.sky = sky
     env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-    env.ambient_light_energy = 0.8
-    env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-    env.fog_enabled = true
-    env.fog_light_color = Color(0.70, 0.82, 0.94)
-    env.fog_density = 0.00045
-    env.fog_sky_affect = 0.15
+    env.ambient_light_color = Color(0.52, 0.58, 0.68)
+    env.ambient_light_sky_contribution = 0.75
+    env.ambient_light_energy = 0.85
+    env.tonemap_mode = Environment.TONE_MAPPER_ACES
+    env.tonemap_exposure = 0.95
+    env.tonemap_white = 6.0
+    _setup_fog(env)
     var world_env: WorldEnvironment = WorldEnvironment.new()
     world_env.environment = env
     _root.add_child(world_env)
+
+
+func _setup_sun() -> void:
+    var sun: DirectionalLight3D = DirectionalLight3D.new()
+    sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
+    sun.light_color = Color(1.0, 0.93, 0.82)
+    sun.light_energy = 1.15
+    sun.shadow_enabled = true
+    # Dua split lebih ringan di iGPU; split pertama (~23 m) menjaga bayangan drone tajam.
+    sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+    sun.directional_shadow_max_distance = 115.0
+    sun.directional_shadow_split_1 = 0.2
+    sun.directional_shadow_fade_start = 0.85
+    sun.shadow_bias = 0.04
+    sun.shadow_normal_bias = 1.3
+    _root.add_child(sun)
+
+
+# Depth fog: nol sampai 620 m, penuh di 1700 m. Di mode ini density = kepekatan maksimum.
+func _setup_fog(env: Environment) -> void:
+    env.fog_enabled = true
+    env.fog_mode = Environment.FOG_MODE_DEPTH
+    env.fog_light_color = HORIZON_COLOR
+    env.fog_density = 1.0
+    env.fog_depth_begin = 620.0
+    env.fog_depth_end = 1700.0
+    env.fog_depth_curve = 1.2
+    env.fog_aerial_perspective = 0.35
+    env.fog_sky_affect = 0.0
