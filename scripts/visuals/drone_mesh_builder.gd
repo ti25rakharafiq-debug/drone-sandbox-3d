@@ -125,6 +125,10 @@ func _put(group_name: String, node: Node3D) -> Node3D:
 	_groups[group_name].add_child(node)
 	return node
 
+## Seperti _put, tetapi tanpa bayangan (pin, baut, LED, antena tipis).
+func _put_small(group_name: String, mesh: MeshInstance3D) -> void:
+	_put(group_name, PartGeometryLib.no_shadow(mesh))
+
 func _id(slot: String, fallback: String) -> String:
 	return PartGeometryLib.part_id(_config, slot, fallback)
 
@@ -173,7 +177,7 @@ func _build_frame(frame: Dictionary, positions: Array, diameter: float, ducted: 
 		_put("FrameGroup", PartGeometryLib.make_box(Vector3(0.05 * scale_xz, 0.004, 0.11 * scale_xz), carbon, Vector3(0, y, 0)))
 	for x in [-0.021, 0.021]:
 		for z in [-0.045, 0.045]:
-			_put("FrameGroup", PartGeometryLib.make_cylinder(0.0028, 0.028, alu, Vector3(x, 0.014, z), -1.0, 8))
+			_put_small("FrameGroup", PartGeometryLib.make_cylinder(0.0028, 0.028, alu, Vector3(x, 0.014, z), -1.0, 8))
 	for p in positions:
 		var m: Vector3 = p
 		if m.y < 0.0:
@@ -220,12 +224,13 @@ func _build_motors_props(positions: Array, dirs: Array, coax: bool, diameter: fl
 		_put("MotorsGroup", PartGeometryLib.make_cylinder(r * 0.8, 0.007, copper, base + Vector3(0, up * 0.009, 0)))
 		_put("MotorsGroup", PartGeometryLib.make_cylinder(r, 0.003, bell, base + Vector3(0, up * 0.0045, 0)))
 		_put("MotorsGroup", PartGeometryLib.make_cylinder(r, 0.006, bell, base + Vector3(0, up * 0.0155, 0)))
-		_put("MotorsGroup", PartGeometryLib.make_cylinder(0.0022, 0.012, steel, base + Vector3(0, up * 0.024, 0), -1.0, 8))
+		_put_small("MotorsGroup", PartGeometryLib.make_cylinder(0.0022, 0.012, steel, base + Vector3(0, up * 0.024, 0), -1.0, 8))
 
 		var node: Node3D = PartGeometryLib.make_propeller_mesh(diameter, blades, pitch, blade_mat, int(dirs[i]))
 		node.name = "Prop%d" % i
 		node.position = base + Vector3(0, up * 0.027, 0)
-		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(diameter * 0.5, 0.001, disc_mat, Vector3.ZERO, -1.0, 32)
+		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(diameter * 0.5, 0.001, disc_mat, Vector3.ZERO, -1.0, 24)
+		PartGeometryLib.no_shadow(disc)
 		disc.visible = false
 		node.add_child(disc)
 		_put("PropsGroup", node)
@@ -239,7 +244,7 @@ func _build_electronics(esc_pos: Vector3, fc_pos: Vector3) -> void:
 	_put("EscBoard", PartGeometryLib.make_box(Vector3(0.036, 0.003, 0.036), _mat("#14532d", 0.1, 0.5), esc_pos))
 	for x in [-0.012, 0.012]:
 		for z in [-0.012, 0.012]:
-			_put("EscBoard", PartGeometryLib.make_box(Vector3(0.007, 0.003, 0.007), chip, esc_pos + Vector3(x, 0.003, z)))
+			_put_small("EscBoard", PartGeometryLib.make_box(Vector3(0.007, 0.003, 0.007), chip, esc_pos + Vector3(x, 0.003, z)))
 
 	var fc_id: String = _id("fc", "stm32_f722_pro")
 	if fc_id.begins_with("smart_gps_"):
@@ -248,16 +253,16 @@ func _build_electronics(esc_pos: Vector3, fc_pos: Vector3) -> void:
 		return
 	var arduino: bool = fc_id.begins_with("arduino_")
 	_put("FcBoard", PartGeometryLib.make_box(Vector3(0.033, 0.002, 0.038), _mat("#0b5ed7" if arduino else "#101113", 0.2, 0.4), fc_pos))
-	_put("FcBoard", PartGeometryLib.make_box(Vector3(0.01, 0.0025, 0.01), chip, fc_pos + Vector3(0, 0.002, 0)))
+	_put_small("FcBoard", PartGeometryLib.make_box(Vector3(0.01, 0.0025, 0.01), chip, fc_pos + Vector3(0, 0.002, 0)))
 	for x in [-0.0145, 0.0145]:
 		if arduino:
-			_put("FcBoard", PartGeometryLib.make_box(Vector3(0.0028, 0.0025, 0.032), chip, fc_pos + Vector3(x, 0.002, 0)))
+			_put_small("FcBoard", PartGeometryLib.make_box(Vector3(0.0028, 0.0025, 0.032), chip, fc_pos + Vector3(x, 0.002, 0)))
 		for i in 7:
 			var pin := Vector3(x, 0.0045 if arduino else 0.0014, -0.0135 + i * 0.0045)
 			var size := Vector3(0.001, 0.004, 0.001) if arduino else Vector3(0.003, 0.0008, 0.0025)
-			_put("FcBoard", PartGeometryLib.make_box(size, gold, fc_pos + pin))
+			_put_small("FcBoard", PartGeometryLib.make_box(size, gold, fc_pos + pin))
 	if arduino:
-		_put("FcBoard", PartGeometryLib.make_box(Vector3(0.009, 0.005, 0.008), _mat("#cfd4da", 1.0, 0.25), fc_pos + Vector3(0, 0.0035, -0.017)))
+		_put_small("FcBoard", PartGeometryLib.make_box(Vector3(0.009, 0.005, 0.008), _mat("#cfd4da", 1.0, 0.25), fc_pos + Vector3(0, 0.0035, -0.017)))
 
 func _build_battery(pos: Vector3) -> void:
 	var id: String = _id("battery", "lipo_6s_1300mah_120c")
@@ -295,7 +300,7 @@ func _build_camera() -> void:
 	head.add_child(barrel)
 	var lens: MeshInstance3D = PartGeometryLib.make_sphere(0.0065, _mat("#1c3f75", 0.9, 0.05), Vector3(0, 0, front - 0.008))
 	lens.scale.z = 0.45
-	head.add_child(lens)
+	head.add_child(PartGeometryLib.no_shadow(lens))
 	if gimbal:
 		var arm: StandardMaterial3D = _mat("#868e96", 0.9, 0.25)
 		var top := Vector3(0, -0.004, -0.045)
@@ -306,7 +311,7 @@ func _build_camera() -> void:
 		_put("CameraGroup", PartGeometryLib.make_tube_between(yaw, side, 0.003, arm))
 		_put("CameraGroup", PartGeometryLib.make_tube_between(side, joint, 0.003, arm))
 		for p in [yaw, joint]:
-			_put("CameraGroup", PartGeometryLib.make_sphere(0.0055, arm, p))
+			_put_small("CameraGroup", PartGeometryLib.make_sphere(0.0055, arm, p))
 
 func _build_vtx(folding: bool) -> void:
 	var id: String = _id("vtx", "vtx_analog_600mw")
@@ -316,14 +321,14 @@ func _build_vtx(folding: bool) -> void:
 	var accent: StandardMaterial3D = _mat(_color(_spec("vtx", id), "#e8590c"), 0.3, 0.4)
 	if folding:
 		for x in [-0.02, 0.02]:
-			_put("VtxGroup", PartGeometryLib.make_tube_between(Vector3(x, 0.028, 0.055), Vector3(x * 2.0, 0.065, 0.085), 0.0028, black))
+			_put_small("VtxGroup", PartGeometryLib.make_tube_between(Vector3(x, 0.028, 0.055), Vector3(x * 2.0, 0.065, 0.085), 0.0028, black))
 		return
 	var tip := Vector3(0, 0.082, 0.092)
 	var base := Vector3(0, 0.032, 0.062)
-	_put("VtxGroup", PartGeometryLib.make_tube_between(base, tip, 0.0018, black))
+	_put_small("VtxGroup", PartGeometryLib.make_tube_between(base, tip, 0.0018, black))
 	for i in 3:
 		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(0.011 - i * 0.002, 0.0018, accent, tip + Vector3(0, i * 0.005, 0))
-		_put("VtxGroup", disc)
+		_put_small("VtxGroup", disc)
 
 func _build_payload(pos: Vector3) -> void:
 	var id: String = _id("payload", "none")
@@ -380,14 +385,30 @@ func _build_leds(positions: Array) -> void:
 		var mat: StandardMaterial3D = _mat(hex, 0.0, 0.3, 2.0).duplicate()
 		var led: MeshInstance3D = PartGeometryLib.make_box(Vector3(0.012, 0.004, 0.006), mat, Vector3(m.x * 0.86, -0.006, m.z * 0.86))
 		led.rotation.y = atan2(-m.x, -m.z)
-		_put("LedsGroup", led)
+		_put_small("LedsGroup", led)
 		_leds.append(mat)
+
+## RPM motor ke-i secara aman: array kosong atau tipe tak dikenal menghasilkan 0.
+func _rpm_at(motor_rpms: Array, index: int) -> float:
+	if motor_rpms.is_empty():
+		return 0.0
+	var value: Variant = motor_rpms[index % motor_rpms.size()]
+	if value is Dictionary:
+		value = value.get("rpm", 0.0)
+	var rpm: float = 0.0
+	if value is float or value is int:
+		rpm = float(value)
+	elif value is String and value.is_valid_float():
+		rpm = value.to_float()
+	if not is_finite(rpm):
+		return 0.0
+	return absf(rpm)
 
 func update_visuals(motor_rpms: Array, delta: float, armed: bool, dmg_ratio: float = 1.0, esc_temp_c: float = 25.0) -> void:
 	for i in prop_nodes.size():
-		var rpm: float = 0.0
-		if not motor_rpms.is_empty():
-			rpm = absf(float(motor_rpms[i % motor_rpms.size()]))
+		if i >= prop_dirs.size() or i >= _discs.size() or not is_instance_valid(prop_nodes[i]):
+			continue
+		var rpm: float = _rpm_at(motor_rpms, i)
 		var node: Node3D = prop_nodes[i]
 		var speed: float = minf(rpm * TAU / 60.0, 95.0)
 		node.rotate_y(speed * float(prop_dirs[i]) * delta)
@@ -461,7 +482,7 @@ func _build_receiver() -> void:
 	_put("ReceiverGroup", PartGeometryLib.make_box(Vector3(0.018, 0.005, 0.012), _mat(_color(spec, "#1f6f4a"), 0.2, 0.5), pos))
 	var black: StandardMaterial3D = _mat("#17181b", 0.2, 0.5)
 	for x in [-1.0, 1.0]:
-		_put("ReceiverGroup", PartGeometryLib.make_tube_between(pos + Vector3(x * 0.007, 0, 0.004), pos + Vector3(x * 0.038, 0.012, 0.035), 0.0009, black))
+		_put_small("ReceiverGroup", PartGeometryLib.make_tube_between(pos + Vector3(x * 0.007, 0, 0.004), pos + Vector3(x * 0.038, 0.012, 0.035), 0.0009, black))
 
 func _build_wire_group() -> void:
 	_groups["WiresGroup"] = WireHarnessBuilder.new().build_wires(self, _config, _wire_args[0], _wire_args[1], _wire_args[2], _wire_args[3], _wire_args[4])

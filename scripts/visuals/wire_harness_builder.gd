@@ -1,14 +1,17 @@
 class_name WireHarnessBuilder
 extends RefCounted
-## Kabel 3D melengkung (Catmull-Rom) sebagai tube ArrayMesh.
+## Kabel 3D melengkung (Catmull-Rom). Semua kabel digabung ke satu ArrayMesh (warna per vertex).
 
-const SIDES: int = 5
-const STEPS: int = 6
+const SIDES: int = 4
+const STEPS: int = 3
 
 func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, battery_pos: Vector3, fc_pos: Vector3, esc_pos: Vector3, payload_pos: Vector3) -> Node3D:
 	var group := Node3D.new()
 	group.name = "WiresGroup"
 	parent.add_child(group)
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var wiring: Dictionary = {}
 	if config.get("wiring") is Dictionary:
@@ -25,7 +28,7 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 			var off: Vector3 = side * (i - 1) * 0.0028
 			var start: Vector3 = esc_pos + flat.normalized() * 0.018 + off
 			var mid := Vector3(m.x * 0.55, 0.007, m.z * 0.55) + off
-			_wire(group, [start, mid, m + off * 0.6 + Vector3(0, -0.006, 0)], 0.0011, phase[i])
+			_wire(st, [start, mid, m + off * 0.6 + Vector3(0, -0.006, 0)], 0.0011, phase[i])
 
 	# Daya baterai -> XT60 ESC
 	var power: Array = ["#d91f1f", "#101010"] if auto else ["#ff7a00", "#7b2cff"]
@@ -34,8 +37,7 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 	for i in 2:
 		var off := Vector3(-0.004 + i * 0.008, 0, 0)
 		var loop: Vector3 = (batt_tail + xt60) * 0.5 + Vector3(0, 0, 0.028)
-		_wire(group, [batt_tail + off, loop + off, xt60 + off], 0.0022, power[i])
-	group.add_child(PartGeometryLib.make_box(Vector3(0.016, 0.008, 0.01), PartGeometryLib.get_material("#f2c230", 0.0, 0.5), xt60))
+		_wire(st, [batt_tail + off, loop + off, xt60 + off], 0.0022, power[i])
 
 	# Sinyal ESC -> FC
 	var arduino: bool = PartGeometryLib.part_id(config, "fc").begins_with("arduino_")
@@ -46,13 +48,13 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 		var off := Vector3((i - signal_colors.size() * 0.5) * 0.0022, 0, 0)
 		var a: Vector3 = esc_pos + off + Vector3(0, 0.002, 0.017)
 		var b: Vector3 = fc_pos + off + Vector3(0, 0.001, 0.017)
-		_wire(group, [a, (a + b) * 0.5 + Vector3(0, 0, 0.012), b], 0.0006, signal_colors[i])
+		_wire(st, [a, (a + b) * 0.5 + Vector3(0, 0, 0.012), b], 0.0006, signal_colors[i])
 
 	# Kamera (depan) dan coax antena VTX (belakang)
 	if PartGeometryLib.part_id(config, "camera", "cam_analog_1200tvl") not in ["cam_none", "none", ""]:
-		_wire(group, [fc_pos + Vector3(0.008, 0, -0.017), fc_pos + Vector3(0.016, 0.006, -0.036), Vector3(0.008, 0.016, -0.058)], 0.0009, "#e9ecef" if auto else "#00d5ff")
+		_wire(st, [fc_pos + Vector3(0.008, 0, -0.017), fc_pos + Vector3(0.016, 0.006, -0.036), Vector3(0.008, 0.016, -0.058)], 0.0009, "#e9ecef" if auto else "#00d5ff")
 	if PartGeometryLib.part_id(config, "vtx", "vtx_analog_600mw") not in ["vtx_none", "none", ""]:
-		_wire(group, [fc_pos + Vector3(-0.009, 0, 0.017), Vector3(-0.018, 0.026, 0.045), Vector3(0, 0.032, 0.062)], 0.0012, "#343a40" if auto else "#ff7a00")
+		_wire(st, [fc_pos + Vector3(-0.009, 0, 0.017), Vector3(-0.018, 0.026, 0.045), Vector3(0, 0.032, 0.062)], 0.0012, "#343a40" if auto else "#ff7a00")
 
 	# Payload / servo
 	var payload: String = PartGeometryLib.part_id(config, "payload", "none")
@@ -60,10 +62,19 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 		var colors: Array = ["#6b4423", "#d92b2b", "#f08c00"] if auto else ["#ff2fa0", "#00d5ff", "#7b2cff"]
 		for i in 3:
 			var off := Vector3(0.022 + i * 0.0022, 0, 0)
-			_wire(group, [fc_pos + off * 0.7, esc_pos + off + Vector3(0.012, -0.012, 0), payload_pos + Vector3(off.x * 0.3, 0.012, 0)], 0.0007, colors[i])
+			_wire(st, [fc_pos + off * 0.7, esc_pos + off + Vector3(0.012, -0.012, 0), payload_pos + Vector3(off.x * 0.3, 0.012, 0)], 0.0007, colors[i])
+
+	var wires := MeshInstance3D.new()
+	wires.name = "WireMesh"
+	wires.mesh = st.commit()
+	wires.material_override = PartGeometryLib.get_vertex_color_material()
+	group.add_child(PartGeometryLib.no_shadow(wires))
+
+	var plug: MeshInstance3D = PartGeometryLib.make_box(Vector3(0.016, 0.008, 0.01), PartGeometryLib.get_material("#f2c230", 0.0, 0.5), xt60)
+	group.add_child(PartGeometryLib.no_shadow(plug))
 	return group
 
-func _wire(parent: Node3D, points: Array, radius: float, color_hex: String) -> void:
+func _wire(st: SurfaceTool, points: Array, radius: float, color_hex: String) -> void:
 	var path: Array[Vector3] = []
 	for i in points.size() - 1:
 		var p0: Vector3 = points[maxi(i - 1, 0)]
@@ -89,14 +100,9 @@ func _wire(parent: Node3D, points: Array, radius: float, color_hex: String) -> v
 			ring.append(path[i] + (normal * cos(a) + binormal * sin(a)) * radius)
 		rings.append(ring)
 
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_color(PartGeometryLib.hex_to_color(color_hex))
 	for i in rings.size() - 1:
 		for k in SIDES:
 			var n: int = (k + 1) % SIDES
 			var outward: Vector3 = (rings[i][k] + rings[i][n]) * 0.5 - path[i]
 			PartGeometryLib.add_quad(st, rings[i][k], rings[i + 1][k], rings[i + 1][n], rings[i][n], outward)
-	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
-	mi.material_override = PartGeometryLib.get_material(color_hex, 0.0, 0.45)
-	parent.add_child(mi)

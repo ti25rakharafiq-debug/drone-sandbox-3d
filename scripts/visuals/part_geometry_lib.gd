@@ -2,6 +2,13 @@ class_name PartGeometryLib
 extends RefCounted
 ## Helper material PBR (cached) dan mesh prosedural.
 
+const CYLINDER_SEGMENTS: int = 10
+const SPHERE_SEGMENTS: int = 10
+const SPHERE_RINGS: int = 6
+const TORUS_RINGS: int = 16
+const TORUS_RING_SEGMENTS: int = 6
+const DUCT_SEGMENTS: int = 18
+
 static var _mat_cache: Dictionary = {}
 static var _carbon_tex: ImageTexture = null
 
@@ -48,16 +55,29 @@ static func get_material(color_hex: String, metallic: float = 0.0, roughness: fl
 	_mat_cache[key] = mat
 	return mat
 
+## Satu material untuk mesh gabungan yang warnanya disimpan per vertex.
+static func get_vertex_color_material(metallic: float = 0.0, roughness: float = 0.45) -> StandardMaterial3D:
+	var key: String = "vcol|%.2f|%.2f" % [metallic, roughness]
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.metallic = metallic
+	mat.roughness = roughness
+	_mat_cache[key] = mat
+	return mat
+
 static func get_carbon_material() -> StandardMaterial3D:
 	if _mat_cache.has("carbon"):
 		return _mat_cache["carbon"]
 	if _carbon_tex == null:
-		var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
-		for x in 32:
-			for y in 32:
-				var cell: int = (int(x / 4) + int(y / 4)) % 4
+		var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+		for x in 64:
+			for y in 64:
+				var cell: int = ((x >> 3) + (y >> 3)) % 4
 				var shade: float = 0.07 if cell < 2 else 0.15
-				if (x if cell < 2 else y) % 2 == 0:
+				if ((x if cell < 2 else y) >> 1) % 2 == 0:
 					shade += 0.025
 				img.set_pixel(x, y, Color(shade, shade, shade * 1.1))
 		img.generate_mipmaps()
@@ -66,10 +86,16 @@ static func get_carbon_material() -> StandardMaterial3D:
 	mat.albedo_texture = _carbon_tex
 	mat.metallic = 0.35
 	mat.roughness = 0.38
-	mat.uv1_triplanar = true
-	mat.uv1_scale = Vector3.ONE * 28.0
+	# UV bawaan mesh. BoxMesh membagi UV 3x2 per sisi, jadi skala 6x4 = 2x2 tile per sisi.
+	mat.uv1_scale = Vector3(6.0, 4.0, 1.0)
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	_mat_cache["carbon"] = mat
 	return mat
+
+## Matikan bayangan untuk detail kecil.
+static func no_shadow(mi: MeshInstance3D) -> MeshInstance3D:
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
 
 static func _instance(mesh: Mesh, mat: Material, pos: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -83,7 +109,7 @@ static func make_box(size: Vector3, mat: Material, pos: Vector3 = Vector3.ZERO) 
 	mesh.size = size
 	return _instance(mesh, mat, pos)
 
-static func make_cylinder(radius: float, height: float, mat: Material, pos: Vector3 = Vector3.ZERO, top_radius: float = -1.0, segments: int = 16) -> MeshInstance3D:
+static func make_cylinder(radius: float, height: float, mat: Material, pos: Vector3 = Vector3.ZERO, top_radius: float = -1.0, segments: int = CYLINDER_SEGMENTS) -> MeshInstance3D:
 	var mesh := CylinderMesh.new()
 	mesh.bottom_radius = radius
 	mesh.top_radius = radius if top_radius < 0.0 else top_radius
@@ -96,16 +122,16 @@ static func make_sphere(radius: float, mat: Material, pos: Vector3 = Vector3.ZER
 	var mesh := SphereMesh.new()
 	mesh.radius = radius
 	mesh.height = radius * 2.0
-	mesh.radial_segments = 16
-	mesh.rings = 8
+	mesh.radial_segments = SPHERE_SEGMENTS
+	mesh.rings = SPHERE_RINGS
 	return _instance(mesh, mat, pos)
 
 static func make_torus(inner_radius: float, outer_radius: float, mat: Material, pos: Vector3 = Vector3.ZERO) -> MeshInstance3D:
 	var mesh := TorusMesh.new()
 	mesh.inner_radius = inner_radius
 	mesh.outer_radius = outer_radius
-	mesh.rings = 32
-	mesh.ring_segments = 8
+	mesh.rings = TORUS_RINGS
+	mesh.ring_segments = TORUS_RING_SEGMENTS
 	return _instance(mesh, mat, pos)
 
 ## Quad dengan winding otomatis menghadap `outward` (front face Godot = CW).
@@ -131,9 +157,9 @@ static func make_duct_ring(radius: float, height: float, thickness: float, mat: 
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var up := Vector3.UP * (height * 0.5)
-	for i in 32:
-		var d0 := Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 32.0)
-		var d1 := Vector3.RIGHT.rotated(Vector3.UP, TAU * (i + 1) / 32.0)
+	for i in DUCT_SEGMENTS:
+		var d0 := Vector3.RIGHT.rotated(Vector3.UP, TAU * i / float(DUCT_SEGMENTS))
+		var d1 := Vector3.RIGHT.rotated(Vector3.UP, TAU * (i + 1) / float(DUCT_SEGMENTS))
 		var mid: Vector3 = (d0 + d1).normalized()
 		var i0: Vector3 = d0 * radius
 		var i1: Vector3 = d1 * radius
@@ -198,6 +224,6 @@ static func make_propeller_mesh(diameter_m: float, blades: int, pitch_deg: float
 	root.add_child(blade_mi)
 	var metal: StandardMaterial3D = get_material("#c8ccd4", 0.9, 0.25)
 	root.add_child(make_cylinder(hub_r, radius * 0.1, mat))
-	root.add_child(make_cylinder(hub_r * 0.65, radius * 0.06, metal, Vector3(0, radius * 0.08, 0), -1.0, 6))
-	root.add_child(make_cylinder(hub_r * 0.45, radius * 0.09, metal, Vector3(0, radius * 0.15, 0), 0.0005))
+	root.add_child(no_shadow(make_cylinder(hub_r * 0.65, radius * 0.06, metal, Vector3(0, radius * 0.08, 0), -1.0, 6)))
+	root.add_child(no_shadow(make_cylinder(hub_r * 0.45, radius * 0.09, metal, Vector3(0, radius * 0.15, 0), 0.0005, 8)))
 	return root
