@@ -6,10 +6,12 @@ const FX = preload("res://scripts/combat/explosion_fx.gd")
 const Tank = preload("res://scripts/combat/tank_actor.gd")
 const Building = preload("res://scripts/combat/destructible_building.gd")
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
+const Layout = preload("res://scripts/world/biome_layout.gd")
 
 const ROADS := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
 const PARK := Vector2(40, 40)
-const MIL_BOUNDS := Rect2(300, 160, 360, 360)
+const MIL_BOUNDS := Layout.MILITARY_RECT
+const PEOPLE_TYPES := ["npc", "tourist", "rider", "camel_rider", "soldier", "civilian", "pedestrian"]
 const MAX_TANKS := 8
 
 
@@ -60,28 +62,30 @@ func trigger_payload_blast(origin: Vector3, radius: float = 22.0, damage: float 
 	var tree := get_tree()
 	var world: Node = tree.current_scene if tree.current_scene != null else get_parent()
 	_payload_visuals(world, origin, radius, cause)
+	summary["destroyed"] = 0
+	summary["points"] = 0
 	if cause == "smoke_pod":
 		return summary
 
-	var nodes: Array[Node] = []
+	var direct: Dictionary = {}
+	var managers: Dictionary = {}
+	# Pindai scene: menangkap target/manager baru yang belum masuk grup apa pun
+	_scan(world, world, direct, managers)
 	for group: String in ["tanks", "destructible_buildings", "damageable"]:
 		for node in tree.get_nodes_in_group(group):
-			if node is Node3D and not nodes.has(node):
-				nodes.append(node)
+			if node is Node3D and _manager_of(node, world) == null:
+				direct[node] = true
+			elif node is Node3D:
+				managers[_manager_of(node, world)] = true
 
-	var managed: Dictionary = {}
-	for node in nodes:
+	for node: Variant in direct:
 		var target := node as Node3D
-		var parent := target.get_parent()
-		if parent != null and parent.has_method("trigger_blast_in_radius"):
-			if not managed.has(parent):
-				managed[parent] = []
-			managed[parent].append(target)
+		if target == null or target.is_queued_for_deletion() or _is_dead(target):
 			continue
 		var dist := origin.distance_to(target.global_position)
 		if target.has_method("get_blast_distance"):
 			dist = float(target.call("get_blast_distance", origin))
-		if dist >= radius or _is_dead(target):
+		if dist >= radius:
 			continue
 		var falloff := pow(1.0 - dist / radius, 1.5)
 		var dealt := damage * falloff
@@ -98,22 +102,65 @@ func trigger_payload_blast(origin: Vector3, radius: float = 22.0, damage: float 
 		summary[key] = int(summary[key]) + 1
 		summary["hits"] = int(summary["hits"]) + 1
 		if _is_dead(target):
-			_record_target(target, key, cause)
+			summary["destroyed"] = int(summary["destroyed"]) + 1
+			summary["points"] = int(summary["points"]) + _record_target(target, key, cause)
 
 	# Manager NPC/satwa mengurus korbannya sendiri
-	for manager: Node in managed:
-		var members: Array = managed[manager]
-		var alive: Array = members.filter(func(n: Node) -> bool: return not _is_dead(n))
+	for manager: Node in managers:
+		var alive: Array = []
+		for child: Node in manager.get_children():
+			if child is Node3D and child.is_in_group("damageable") and not _is_dead(child):
+				alive.append(child)
 		var count := int(manager.call("trigger_blast_in_radius", origin, radius, 18.0, damage))
-		if count <= 0 or members.is_empty():
+		if count <= 0:
 			continue
-		var key := _category(members[0])
+		var key := _manager_category(manager, alive)
 		summary[key] = int(summary[key]) + count
 		summary["hits"] = int(summary["hits"]) + count
-		for member: Node in alive:
-			if _is_dead(member):
-				_record_target(member as Node3D, _category(member), cause)
+		for member: Variant in alive:
+			if is_instance_valid(member) and _is_dead(member):
+				summary["destroyed"] = int(summary["destroyed"]) + 1
+				summary["points"] = int(summary["points"]) + _record_target(member as Node3D, _category(member), cause)
 	return summary
+
+
+func _is_direct(node: Node) -> bool:
+	return node is Tank or node is Building or node is Kit
+
+
+## Manager terdekat di atas node (current_scene tidak dihitung). Tank/gedung/kendaraan selalu langsung.
+func _manager_of(node: Node, world: Node) -> Node:
+	if _is_direct(node):
+		return null
+	var p := node.get_parent()
+	while p != null and p != world:
+		if p.has_method("trigger_blast_in_radius"):
+			return p
+		p = p.get_parent()
+	return null
+
+
+func _scan(node: Node, world: Node, direct: Dictionary, managers: Dictionary) -> void:
+	for child in node.get_children():
+		if child != self and child.has_method("trigger_blast_in_radius") and not _is_direct(child):
+			managers[child] = true
+			continue
+		if child is Node3D and child.has_method("on_blast_hit"):
+			direct[child] = true
+			continue
+		_scan(child, world, direct, managers)
+
+
+func _manager_category(manager: Node, members: Array) -> String:
+	if not members.is_empty():
+		return _category(members[0])
+	var script: Script = manager.get_script()
+	var id := (str(manager.name) + " " + (script.resource_path if script != null else "")).to_lower()
+	if "wildlife" in id or "fish" in id or "animal" in id:
+		return "animals"
+	if "vehicle" in id or "convoy" in id or "traffic" in id:
+		return "vehicles"
+	return "npcs"
 
 
 func _payload_visuals(world: Node, origin: Vector3, radius: float, cause: String) -> void:
@@ -152,10 +199,10 @@ func _category(node: Node) -> String:
 		return "buildings"
 	if node is Kit:
 		return "vehicles"
-	return "npcs" if str(node.get("entity_type")) == "npc" else "animals"
+	return "npcs" if str(node.get("entity_type")) in PEOPLE_TYPES else "animals"
 
 
-func _record_target(target: Node3D, key: String, cause: String) -> void:
+func _record_target(target: Node3D, key: String, cause: String) -> int:
 	var type := ""
 	var points := 0
 	match key:
@@ -176,6 +223,7 @@ func _record_target(target: Node3D, key: String, cause: String) -> void:
 			if value != null:
 				points = int(value)
 	_record_kill(type, points, target.global_position, cause)
+	return points
 
 
 # Menyesuaikan dengan signature GameState.record_kill berdasarkan nama/tipe parameter
@@ -208,9 +256,9 @@ func spawn_destructible_targets(world_root: Node3D, world_data: Dictionary, heig
 	var tanks: Array = []
 	var buildings: Array = []
 
-	var base := MIL_BOUNDS
+	var base: Rect2 = MIL_BOUNDS
 	if world_data.get("military_bounds") is Rect2:
-		base = world_data["military_bounds"].abs()
+		base = base.merge(world_data["military_bounds"].abs()) if base.intersects(world_data["military_bounds"].abs()) else base
 
 	for route in _tank_routes(world_data, base, height_fn):
 		var tank := Tank.new()
@@ -233,7 +281,8 @@ func spawn_destructible_targets(world_root: Node3D, world_data: Dictionary, heig
 	var city_count := mini(city.size(), 12)
 	for i in city_count:
 		var sz := Vector3(randf_range(7, 11), randf_range(7, 18), randf_range(7, 11))
-		buildings.append(_place_building(world_root, city[i], sz, "office", colors[i % colors.size()], height_fn))
+		var style: String = ["office", "office_chamfer", "office", "office_lshape"][i % 4]
+		buildings.append(_place_building(world_root, city[i], sz, style, colors[i % colors.size()], height_fn))
 
 	# menara & bunker di dalam base: di luar jalur truk, rute tank, dan gerbang barat
 	var mil_spots := [Vector2(0.11, 0.11), Vector2(0.89, 0.89), Vector2(0.89, 0.11), Vector2(0.11, 0.89),
@@ -261,23 +310,21 @@ func _tank_routes(world_data: Dictionary, base: Rect2, height_fn: Callable) -> A
 			for p in r:
 				if p is Vector3:
 					route.append(_ground(p, height_fn))
-			if route.size() >= 2 and routes.size() < MAX_TANKS:
+			# Rute di dalam base diganti loop luas di bawah; rute luar base dipertahankan
+			if route.size() >= 2 and not base.grow(20.0).has_point(Vector2(route[0].x, route[0].z)):
 				routes.append(route)
-	if not routes.is_empty():
-		return routes
-	# cadangan: 5 tank di base militer, 2 di hutan
-	var centers: Array = []
-	for f: Vector2 in [Vector2(0.28, 0.3), Vector2(0.5, 0.3), Vector2(0.72, 0.3), Vector2(0.36, 0.67), Vector2(0.64, 0.67)]:
-		var at := base.position + base.size * f
-		centers.append(Vector3(at.x, 4.0, at.y))
-	centers.append(Vector3(-430, 0, -390))
-	centers.append(Vector3(-385, 0, -430))
-	for c: Vector3 in centers:
-		var route: Array = []
-		for off: Vector3 in [Vector3(-18, 0, -14), Vector3(18, 0, -14), Vector3(18, 0, 14), Vector3(-18, 0, 14)]:
-			route.append(_ground(c + off, height_fn))
-		routes.append(route)
-	return routes
+	var outside := routes.slice(0, MAX_TANKS - 5)
+	if outside.is_empty():
+		for c: Vector3 in [Vector3(-430, 0, -390), Vector3(-385, 0, -430)]:
+			var route: Array = []
+			for off: Vector3 in [Vector3(-18, 0, -14), Vector3(18, 0, -14), Vector3(18, 0, 14), Vector3(-18, 0, 14)]:
+				route.append(_ground(c + off, height_fn))
+			outside.append(route)
+	var result: Array = []
+	for loop: Array in Tank.military_patrol_loops(base):
+		result.append(loop.map(func(p: Vector3) -> Vector3: return _ground(p, height_fn)))
+	result.append_array(outside)
+	return result
 
 
 ## Tolak titik di luar kota, di badan jalan, di taman, atau terlalu rapat.
@@ -288,6 +335,8 @@ func _is_safe_city_spot(p: Vector3, taken: Array) -> bool:
 		if absf(p.x - road) < 13.0 or absf(p.z - road) < 13.0:
 			return false
 	if absf(p.x - PARK.x) < 33.0 and absf(p.z - PARK.y) < 33.0:
+		return false
+	if Layout.get_road_factor(p.x, p.z) > 0.01:
 		return false
 	for other: Vector3 in taken:
 		if Vector2(p.x - other.x, p.z - other.z).length() < 13.0:

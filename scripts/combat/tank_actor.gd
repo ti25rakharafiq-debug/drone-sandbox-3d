@@ -12,6 +12,8 @@ const POINTS := 500
 const VIS_RANGE := 520.0
 const VIS_MARGIN := 30.0
 const BEEP_GAP_MS := 2500
+const DUST_RANGE := 220.0
+const FAR_RANGE := 600.0
 
 static var _mesh_cache: Dictionary = {}
 static var _vcol_mat: StandardMaterial3D
@@ -37,6 +39,10 @@ var _scan_t: float = 0.0
 var _drone: Node3D
 var _drone_cd: float = 0.0
 var _wreck: TurretToss
+var _dust: CPUParticles3D
+var _beacon: MeshInstance3D
+var _beacon_t: float = 0.0
+var _far_accum: float = 0.0
 
 
 ## Turret terlempar: balistik + pantulan manual, pasti mendarat miring di tanah
@@ -97,6 +103,18 @@ func setup(patrol_points: Array, height_fn: Callable = Callable()) -> void:
 		if p is Vector3:
 			_points.append(p)
 	_reset_position()
+
+
+## Rute patroli yang menutup seluruh rect militer (4 sektor + 1 ring luar),
+## tetap di dalam fraksi 0.2..0.8 agar tidak menabrak menara/bunker di tepi.
+static func military_patrol_loops(rect: Rect2) -> Array:
+	var loops: Array = []
+	for cell: Rect2 in [Rect2(0.2, 0.2, 0.26, 0.26), Rect2(0.54, 0.2, 0.26, 0.26),
+			Rect2(0.2, 0.56, 0.26, 0.24), Rect2(0.54, 0.56, 0.26, 0.24), Rect2(0.21, 0.21, 0.58, 0.58)]:
+		var a := rect.position + rect.size * cell.position
+		var b := rect.position + rect.size * cell.end
+		loops.append([Vector3(a.x, 0, a.y), Vector3(b.x, 0, a.y), Vector3(b.x, 0, b.y), Vector3(a.x, 0, b.y)])
+	return loops
 
 
 func get_blast_distance(pos: Vector3) -> float:
@@ -215,11 +233,19 @@ func _build_mesh_cache() -> void:
 		for i in 3:
 			_pb(turret_detail, Vector3(0.18, 0.4, 0.55), Vector3(side * 1.14, 0.4, -0.7 + i * 0.65), era)
 	_pc(turret_detail, 0.025, 2.2, Vector3(-0.8, 1.85, 1.1), dark)
+	_pc(turret_detail, 0.018, 1.5, Vector3(0.85, 1.5, 1.15), dark, Vector3(0, 0, -0.12))
+	# Wajah turret berbaji, keranjang belakang, dan senapan atap
+	for side in [-1.0, 1.0]:
+		_pb(turret_detail, Vector3(0.85, 0.12, 0.6), Vector3(side * 0.6, 0.8, -1.05), era, Vector3(0.28, -side * 0.45, 0))
+	_pb(turret_detail, Vector3(1.9, 0.06, 0.06), Vector3(0, 0.62, 1.95), dark)
+	_pb(turret_detail, Vector3(0.07, 0.09, 0.9), Vector3(0.5, 1.08, 0.0), dark)
 
 	var gun: Array = []
 	_pb(gun, Vector3(0.6, 0.45, 0.45), Vector3.ZERO, olive)
 	_pc(gun, 0.12, 3.8, Vector3(0, 0, -2.0), olive, Vector3(PI / 2, 0, 0))
-	_pc(gun, 0.18, 0.4, Vector3(0, 0, -3.95), dark, Vector3(PI / 2, 0, 0))
+	_pc(gun, 0.18, 0.3, Vector3(0, 0, -3.95), dark, Vector3(PI / 2, 0, 0))
+	_pb(gun, Vector3(0.42, 0.2, 0.16), Vector3(0, 0, -4.14), dark)
+	_pc(gun, 0.17, 0.6, Vector3(0, 0, -2.3), olive, Vector3(PI / 2, 0, 0))
 
 	_mesh_cache = {
 		"hull": _merge(hull), "hull_detail": _merge(hull_detail),
@@ -267,12 +293,41 @@ func _build_visual() -> void:
 	_warn_light.visible = false
 	_turret.add_child(_warn_light)
 
+	# Lampu patroli kecil: emisif tanpa cahaya dinamis
+	_beacon = _box(_turret, Vector3(0.12, 0.1, 0.12), Vector3(0.75, 0.82, 0.75), FX.make_mat(Color(1.0, 0.65, 0.05), true))
+
+	_dust = FX.make_particles(10, 1.3, 0.35, Color(0.62, 0.53, 0.38, 0.45), false)
+	FX.soften(_dust, 0.45, false)
+	_dust.position = Vector3(0, 0.3, 3.1)
+	_dust.direction = Vector3(0, 0.4, 1)
+	_dust.spread = 35.0
+	_dust.initial_velocity_min = 0.4
+	_dust.initial_velocity_max = 1.2
+	_dust.gravity = Vector3(0, 0.3, 0)
+	_dust.emission_sphere_radius = 1.2
+	_dust.visibility_range_end = DUST_RANGE
+	_visual.add_child(_dust)
+
 
 func _physics_process(delta: float) -> void:
 	if destroyed:
 		return
-	_patrol(delta)
-	_track_drone(delta)
+	# Jauh dari kamera: update tiap ~0,2 dtk (mesh tetap tampil, tidak disembunyikan)
+	var cam := get_viewport().get_camera_3d()
+	var cam_d := cam.global_position.distance_to(global_position) if cam != null else 0.0
+	_far_accum += delta
+	if cam_d > FAR_RANGE and _far_accum < 0.2:
+		return
+	var step := minf(_far_accum, 0.25)
+	_far_accum = 0.0
+	var before := global_position
+	_patrol(step)
+	var moving := before.distance_squared_to(global_position) > 0.0001 and cam_d < DUST_RANGE
+	if _dust.emitting != moving:
+		_dust.emitting = moving
+	_beacon_t += step
+	_beacon.visible = fmod(_beacon_t, 1.2) < 0.6
+	_track_drone(step)
 
 
 func _patrol(delta: float) -> void:
@@ -411,6 +466,8 @@ func _take_damage(damage: float, zone: String, impulse: Vector3) -> bool:
 
 func _cook_off(impulse: Vector3) -> void:
 	_warn_light.visible = false
+	_beacon.visible = false
+	_dust.emitting = false
 	_locked = false
 	var burnt_mat: StandardMaterial3D = FX.make_mat(Color(0.035, 0.03, 0.028))
 	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
@@ -467,6 +524,7 @@ func _start_fire() -> void:
 	fire.initial_velocity_max = 3.0
 	fire.gravity = Vector3(0, 1.5, 0)
 	fire.emission_sphere_radius = 0.9
+	FX.soften(fire, 0.4, true)
 	fire.position.y = 1.6
 	_visual.add_child(fire)
 	fire.emitting = true
@@ -477,6 +535,7 @@ func _start_fire() -> void:
 	smoke.initial_velocity_max = 3.0
 	smoke.gravity = Vector3(0.3, 0.7, 0)
 	smoke.position.y = 2.4
+	FX.soften(smoke, 0.75, false)
 	_visual.add_child(smoke)
 	smoke.emitting = true
 	var glow := OmniLight3D.new()

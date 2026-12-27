@@ -26,6 +26,13 @@ const BLAST_KINDS := {
 ## Material dibagi pakai antar semua objek. JANGAN diubah langsung; duplicate() dulu.
 static var _mat_cache: Dictionary = {}
 static var _particle_mats: Dictionary = {}
+const TEX_SIZE := 64
+static var _soft_tex: ImageTexture
+static var _soft_mats: Dictionary = {}
+static var _soft_quad: QuadMesh
+static var _scorch_mesh: PlaneMesh
+static var _scorch_mat: StandardMaterial3D
+static var _ring_mesh: TorusMesh
 
 var blast_radius: float = 4.0
 var cookoff: bool = false
@@ -52,6 +59,7 @@ static func spawn_smoke_puff(parent: Node, pos: Vector3, color: Color) -> void:
 	p.initial_velocity_min = 0.6
 	p.initial_velocity_max = 2.2
 	p.gravity = Vector3(0, 0.6, 0)
+	soften(p, 0.45, false)
 	p.top_level = true
 	p.position = pos
 	parent.add_child(p)
@@ -114,6 +122,84 @@ static func make_particles(amount: int, lifetime: float, size: float, color: Col
 	p.scale_amount_min = 0.6
 	p.scale_amount_max = 1.4
 	return p
+
+
+## Glow/asap radial putih dengan tepi pudar bergerigi halus. Dibuat sekali.
+static func soft_texture() -> ImageTexture:
+	if _soft_tex != null:
+		return _soft_tex
+	var noise := FastNoiseLite.new()
+	noise.seed = 4711
+	noise.frequency = 0.085
+	var img := Image.create(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
+	var half := TEX_SIZE * 0.5
+	for y in TEX_SIZE:
+		for x in TEX_SIZE:
+			var d := Vector2(x + 0.5 - half, y + 0.5 - half).length() / half
+			var lump := noise.get_noise_2d(x, y)
+			var a := 1.0 - smoothstep(0.25, 1.0, d - lump * 0.22 * d)
+			a *= clampf(0.88 + lump * 0.35, 0.0, 1.0) * (1.0 - smoothstep(0.86, 1.0, d))
+			img.set_pixel(x, y, Color(1, 1, 1, a))
+	img.generate_mipmaps()
+	_soft_tex = ImageTexture.create_from_image(img)
+	return _soft_tex
+
+
+## mode: 0 partikel asap, 1 partikel api (aditif), 2 billboard api, 3 billboard asap/debu.
+## Dibagi pakai; duplicate() dulu sebelum di-tween.
+static func _soft_mat(mode: int) -> StandardMaterial3D:
+	if _soft_mats.has(mode):
+		return _soft_mats[mode]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_texture = soft_texture()
+	m.billboard_keep_scale = true
+	if mode < 2:
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		m.vertex_color_use_as_albedo = true
+	else:
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	if mode == 1 or mode == 2:
+		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_soft_mats[mode] = m
+	return m
+
+
+## Ubah partikel dari make_particles (bola segi-6) menjadi billboard lembut.
+static func soften(p: CPUParticles3D, size: float, emissive: bool) -> void:
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * size * 2.6
+	quad.material = _soft_mat(1 if emissive else 0)
+	p.mesh = quad
+	p.angle_min = 0.0
+	p.angle_max = 360.0
+
+
+static func _billboard(parent: Node3D, mode: int, color: Color, at: Vector3) -> MeshInstance3D:
+	if _soft_quad == null:
+		_soft_quad = QuadMesh.new()
+		_soft_quad.size = Vector2(2, 2)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _soft_quad
+	var mat := _soft_mat(mode).duplicate() as StandardMaterial3D
+	mat.albedo_color = color
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = at
+	parent.add_child(mi)
+	return mi
+
+
+## Material jelaga bertepi lembut, satu untuk semua decal dan bekas tembakan.
+static func soot_material() -> StandardMaterial3D:
+	if _scorch_mat == null:
+		_scorch_mat = StandardMaterial3D.new()
+		_scorch_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_scorch_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_scorch_mat.albedo_texture = soft_texture()
+		_scorch_mat.albedo_color = Color(0.035, 0.028, 0.022, 0.88)
+	return _scorch_mat
 
 
 static func spawn_debris(parent: Node, pos: Vector3, size: Vector3, color: Color, velocity: Vector3, life: float) -> RigidBody3D:
@@ -185,8 +271,8 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 		lt.tween_callback(light.queue_free)
 
 	_ring(holder, radius)
-	_core_ball(holder, radius * 0.35, Color(1.0, 0.96, 0.7, 0.95), 0.25)
-	_core_ball(holder, radius * 0.6, Color(fire_color.r, fire_color.g, fire_color.b, 0.6), 0.55)
+	_core_ball(holder, radius * 0.55, Color(1.0, 0.93, 0.62, 1.0), 0.25)
+	_core_ball(holder, radius * 0.95, Color(fire_color.r, fire_color.g, fire_color.b, 0.85), 0.55)
 
 	var embers := make_particles(int(cfg["embers"]), 1.1, clampf(radius * 0.025, 0.04, 0.16), fire_color, true)
 	embers.one_shot = true
@@ -196,10 +282,13 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	embers.initial_velocity_min = radius * 1.2
 	embers.initial_velocity_max = radius * 2.8
 	embers.gravity = Vector3(0, -14.0, 0)
+	soften(embers, clampf(radius * 0.03, 0.05, 0.18), true)
 	holder.add_child(embers)
 	embers.emitting = true
 
-	var smoke := make_particles(16, 3.2, radius * 0.16, Color(dark, dark, dark, 0.8), false)
+	var gray := dark + 0.12
+	var smoke := make_particles(16, 3.2, radius * 0.16, Color(gray, gray, gray, 0.75), false)
+	soften(smoke, radius * 0.2, false)
 	smoke.one_shot = true
 	smoke.explosiveness = 0.7
 	smoke.direction = Vector3.UP
@@ -222,24 +311,20 @@ static func spawn_scorch_decal(parent: Node, pos: Vector3, radius: float = 3.0) 
 		return
 	var tree := parent.get_tree()
 	_trim_group(tree, "scorch_decals", MAX_DECALS)
-	# Piringan tipis (bukan Decal) agar jalan di renderer Compatibility juga
+	# Bidang datar bertekstur (bukan Decal) agar jalan di renderer Compatibility juga
+	if _scorch_mesh == null:
+		_scorch_mesh = PlaneMesh.new()
+		_scorch_mesh.size = Vector2(2, 2)
 	var mi := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 1.0
-	cm.bottom_radius = 1.0
-	cm.height = 0.01
-	cm.radial_segments = 14
-	cm.rings = 0
-	cm.cap_bottom = false
-	mi.mesh = cm
-	mi.material_override = make_mat(Color(0.03, 0.025, 0.02, 0.72), true, true)
+	mi.mesh = _scorch_mesh
+	mi.material_override = soot_material()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visibility_range_end = 260.0
 	mi.add_to_group("scorch_decals")
 	mi.top_level = true
-	mi.position = pos + Vector3.UP * randf_range(0.04, 0.07)
+	mi.position = pos + Vector3.UP * randf_range(0.05, 0.08)
 	mi.rotation.y = randf() * TAU
-	mi.scale = Vector3(radius * randf_range(0.85, 1.1), 1.0, radius * randf_range(0.85, 1.1))
+	mi.scale = Vector3(radius * randf_range(1.05, 1.3), 1.0, radius * randf_range(1.05, 1.3))
 	parent.add_child(mi)
 	tree.create_timer(DECAL_LIFETIME).timeout.connect(mi.queue_free)
 
@@ -249,7 +334,8 @@ static func spawn_smoke_column(parent: Node, pos: Vector3, duration: float = 6.0
 		return
 	_trim_group(parent.get_tree(), "smoke_columns", MAX_SMOKE_COLUMNS)
 	var s := clampf(scale_f, 0.3, 3.0)
-	var p := make_particles(26, 4.0, 0.45 * s, Color(0.055, 0.05, 0.048, 0.85), false)
+	var p := make_particles(22, 4.0, 0.45 * s, Color(0.16, 0.15, 0.145, 0.8), false)
+	soften(p, 0.6 * s, false)
 	p.add_to_group("smoke_columns")
 	p.direction = Vector3.UP
 	p.spread = 12.0
@@ -300,38 +386,29 @@ static func _trim_group(tree: SceneTree, group: String, cap: int) -> void:
 
 
 static func _ring(holder: Node3D, radius: float) -> void:
+	if _ring_mesh == null:
+		_ring_mesh = TorusMesh.new()
+		_ring_mesh.inner_radius = 0.94
+		_ring_mesh.outer_radius = 1.0
+		_ring_mesh.rings = 32
+		_ring_mesh.ring_segments = 4
 	var mi := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.86
-	tm.outer_radius = 1.0
-	tm.rings = 24
-	tm.ring_segments = 6
-	mi.mesh = tm
-	var mat := make_mat(Color(1.0, 0.85, 0.6, 0.6), true, true).duplicate() as StandardMaterial3D
+	mi.mesh = _ring_mesh
+	var mat := make_mat(Color(1.0, 0.85, 0.6, 0.5), true, true).duplicate() as StandardMaterial3D
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.scale = Vector3(0.2, 0.12, 0.2)
+	mi.scale = Vector3(0.2, 0.08, 0.2)
 	holder.add_child(mi)
 	var tw := mi.create_tween().set_parallel(true)
-	tw.tween_property(mi, "scale", Vector3(radius * 1.7, 0.12, radius * 1.7), 0.45).set_ease(Tween.EASE_OUT)
+	tw.tween_property(mi, "scale", Vector3(radius * 1.7, 0.08, radius * 1.7), 0.45).set_ease(Tween.EASE_OUT)
 	tw.tween_property(mat, "albedo_color:a", 0.0, 0.45)
 	tw.chain().tween_callback(mi.queue_free)
 
 
 static func _core_ball(holder: Node3D, radius: float, color: Color, duration: float) -> void:
-	var mi := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 1.0
-	sm.height = 2.0
-	sm.radial_segments = 12
-	sm.rings = 6
-	mi.mesh = sm
-	var mat := make_mat(color, true, true).duplicate() as StandardMaterial3D
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.scale = Vector3.ONE * radius * 0.25
-	mi.position.y = radius * 0.3
-	holder.add_child(mi)
+	var mi := _billboard(holder, 2, color, Vector3(0, radius * 0.45, 0))
+	var mat := mi.material_override as StandardMaterial3D
+	mi.scale = Vector3.ONE * radius * 0.3
 	var tw := mi.create_tween().set_parallel(true)
 	tw.tween_property(mi, "scale", Vector3.ONE * radius, duration).set_ease(Tween.EASE_OUT)
 	tw.tween_property(mat, "albedo_color:a", 0.0, duration).set_ease(Tween.EASE_IN)
@@ -355,46 +432,26 @@ func _burst() -> void:
 
 
 func _fireball() -> void:
-	var mi := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = 1.0
-	sm.height = 2.0
-	sm.radial_segments = 16
-	sm.rings = 8
-	mi.mesh = sm
-	var mat := make_mat(Color(1.0, 0.95, 0.4, 0.95), true, true).duplicate() as StandardMaterial3D
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mi := _billboard(self, 2, Color(1.0, 0.92, 0.45, 1.0), Vector3(0, blast_radius * 0.25, 0))
+	var mat := mi.material_override as StandardMaterial3D
 	mi.scale = Vector3.ONE * 0.2
-	add_child(mi)
-	var tw := create_tween()
-	tw.tween_property(mi, "scale", Vector3.ONE * blast_radius * 0.7, 0.35).set_ease(Tween.EASE_OUT)
-	var tc := create_tween()
-	for c in [Color(1.0, 0.55, 0.05, 0.9), Color(0.8, 0.1, 0.02, 0.6), Color(0.25, 0.02, 0.0, 0.0)]:
+	var tw := mi.create_tween()
+	tw.tween_property(mi, "scale", Vector3.ONE * blast_radius * 1.05, 0.35).set_ease(Tween.EASE_OUT)
+	var tc := mi.create_tween()
+	for c: Color in [Color(1.0, 0.55, 0.05, 0.95), Color(0.85, 0.18, 0.02, 0.6), Color(0.25, 0.02, 0.0, 0.0)]:
 		tc.tween_property(mat, "albedo_color", c, 0.22)
-		tc.parallel().tween_property(mat, "emission", c, 0.22)
 	tc.tween_callback(mi.queue_free)
 
 
 func _shockwave() -> void:
-	var mi := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.85
-	tm.outer_radius = 1.0
-	mi.mesh = tm
-	var mat := make_mat(Color(1.0, 0.85, 0.6, 0.7), true, true).duplicate() as StandardMaterial3D
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.scale = Vector3(0.2, 0.15, 0.2)
-	add_child(mi)
-	var tw := create_tween().set_parallel(true)
-	tw.tween_property(mi, "scale", Vector3(blast_radius * 1.6, 0.15, blast_radius * 1.6), 0.5)
-	tw.tween_property(mat, "albedo_color:a", 0.0, 0.5)
-	tw.chain().tween_callback(mi.queue_free)
+	_ring(self, blast_radius * 0.95)
 
 
 func _flash() -> void:
+	if get_tree().get_nodes_in_group("blast_flash").size() >= MAX_FLASHES:
+		return
 	var light := OmniLight3D.new()
+	light.add_to_group("blast_flash")
 	light.light_color = Color(1.0, 0.65, 0.25)
 	light.light_energy = 8.0
 	light.omni_range = minf(blast_radius * 2.5, 24.0)
@@ -414,11 +471,12 @@ func _particles() -> void:
 	fire.initial_velocity_max = blast_radius * 2.5
 	fire.damping_min = 6.0
 	fire.damping_max = 10.0
+	soften(fire, blast_radius * 0.11, true)
 	add_child(fire)
 	fire.emitting = true
 
-	var dark := 0.12 if cookoff else 0.38
-	var smoke := make_particles(28, 4.0, blast_radius * 0.14, Color(dark, dark, dark, 0.8), false)
+	var dark := 0.2 if cookoff else 0.46
+	var smoke := make_particles(22, 4.0, blast_radius * 0.14, Color(dark, dark, dark, 0.8), false)
 	smoke.one_shot = true
 	smoke.explosiveness = 0.55
 	smoke.direction = Vector3.UP
@@ -428,6 +486,7 @@ func _particles() -> void:
 	smoke.gravity = Vector3(0, 0.8, 0)
 	smoke.damping_min = 0.6
 	smoke.damping_max = 1.4
+	soften(smoke, blast_radius * 0.18, false)
 	add_child(smoke)
 	smoke.emitting = true
 

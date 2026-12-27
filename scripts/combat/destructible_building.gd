@@ -23,6 +23,7 @@ class Segment:
 	var color: Color
 	var hits: int = 0
 	var windows: Array[int] = []
+	var basis: Basis = Basis.IDENTITY
 
 var destroyed: bool = false
 var total_hp: float = 0.0
@@ -45,6 +46,8 @@ func _init() -> void:
 	add_to_group("destructible_buildings")
 
 
+## style: "office", "tower", "bunker"; boleh diberi akhiran "chamfer" atau "lshape"
+## (mis. "office_chamfer", "office_lshape") untuk denah sudut terpotong / bentuk L.
 func build(size: Vector3, style: String, base_color: Color) -> void:
 	_size = size
 	_style = style
@@ -61,17 +64,38 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 	var floors := clampi(int(round(size.y / 3.5)), 1, 8)
 	var fh := size.y / floors
 	var th := 0.7 if style == "bunker" else 0.35
-	var wall_hp := max_total_hp * 0.55 / (floors * 4)
+	var poly := _footprint()
+	var axis_aligned := not style.contains("chamfer")
+	var wall_hp := max_total_hp * 0.55 / (floors * poly.size())
 	for i in floors:
 		var y := fh * (i + 0.5)
-		for s in [-1.0, 1.0]:
-			var front := _add_segment("facade", Vector3(size.x, fh - 0.04, th), Vector3(0, y, s * (size.z - th) * 0.5), base_color, wall_hp)
-			var side := _add_segment("facade", Vector3(th, fh - 0.04, size.z - th * 2.0), Vector3(s * (size.x - th) * 0.5, y, 0), base_color.darkened(0.08), wall_hp)
+		for e in poly.size():
+			var a := poly[e]
+			var b := poly[(e + 1) % poly.size()]
+			var d := b - a
+			var n := Vector2(d.y, -d.x).normalized()
+			var mid := (a + b) * 0.5 - n * th * 0.5
+			var length := d.length()
+			var side_wall := axis_aligned and absf(n.x) > 0.9
+			if side_wall:
+				# Dinding samping dipendekkan di sudut luar (tanpa z-fight), diperpanjang di sudut dalam
+				var t0 := -th if _is_convex(poly, e) else th
+				var t1 := -th if _is_convex(poly, (e + 1) % poly.size()) else th
+				length += t0 + t1
+				mid += d.normalized() * (t1 - t0) * 0.5
+			var wall_basis := Basis(Vector3.UP, atan2(n.x, n.y))
+			var shade := base_color.darkened(0.08) if absf(n.x) > 0.3 else base_color
+			var wall := _add_segment("facade", Vector3(length, fh - 0.04, th), Vector3(mid.x, y, mid.y), shade, wall_hp, wall_basis)
 			if style != "bunker":
-				_add_windows(front, size.x, fh, th, s, true)
-				_add_windows(side, size.z - th * 2.0, fh, th, s, false)
-	_add_segment("core", Vector3(size.x * 0.55, size.y - 0.1, size.z * 0.55), Vector3(0, size.y * 0.5, 0), Color(0.14, 0.13, 0.12), max_total_hp * 0.25)
-	var roof := _add_segment("top", Vector3(size.x + 0.3, 0.4, size.z + 0.3), Vector3(0, size.y + 0.2, 0), base_color.darkened(0.35), max_total_hp * 0.2)
+				_add_windows(wall, fh, th)
+
+	var core_size := Vector3(size.x * 0.55, size.y - 0.1, size.z * 0.55)
+	var core_at := Vector3(0, size.y * 0.5, 0)
+	if _is_l():
+		core_size.z = size.z * 0.3
+		core_at.z = -size.z * 0.25
+	_add_segment("core", core_size, core_at, Color(0.14, 0.13, 0.12), max_total_hp * 0.25)
+	var roof := _add_roof(poly, base_color.darkened(0.35), max_total_hp * 0.2)
 	if style == "tower":
 		var pole := MeshInstance3D.new()
 		var bm := BoxMesh.new()
@@ -89,6 +113,65 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 	_cracks = 0
 
 
+func _is_l() -> bool:
+	return _style.contains("lshape") or _style.contains("l_shape")
+
+
+## Denah (x, z) lokal, urut searah jarum jam dilihat dari atas.
+func _footprint() -> PackedVector2Array:
+	var hx := _size.x * 0.5
+	var hz := _size.z * 0.5
+	if _style.contains("chamfer"):
+		var c := minf(hx, hz) * 0.35
+		return PackedVector2Array([Vector2(hx, hz - c), Vector2(hx - c, hz), Vector2(-hx + c, hz), Vector2(-hx, hz - c),
+			Vector2(-hx, -hz + c), Vector2(-hx + c, -hz), Vector2(hx - c, -hz), Vector2(hx, -hz + c)])
+	if _is_l():
+		return PackedVector2Array([Vector2(hx, 0), Vector2(0, 0), Vector2(0, hz), Vector2(-hx, hz),
+			Vector2(-hx, -hz), Vector2(hx, -hz)])
+	return PackedVector2Array([Vector2(hx, hz), Vector2(-hx, hz), Vector2(-hx, -hz), Vector2(hx, -hz)])
+
+
+func _is_convex(poly: PackedVector2Array, i: int) -> bool:
+	var prev := poly[(i - 1 + poly.size()) % poly.size()]
+	var next := poly[(i + 1) % poly.size()]
+	return (poly[i] - prev).cross(next - poly[i]) > 0.0
+
+
+func _add_roof(poly: PackedVector2Array, color: Color, hit_points: float) -> Segment:
+	var at := Vector3(0, _size.y + 0.2, 0)
+	var box_size := Vector3(_size.x + 0.3, 0.4, _size.z + 0.3)
+	var roof := _add_segment("top", box_size, at, color, hit_points)
+	if not (_is_l() or _style.contains("chamfer")):
+		return roof
+	# Atap mengikuti denah: prisma setebal 0,4 m
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var tris := Geometry2D.triangulate_polygon(poly)
+	for t in range(0, tris.size(), 3):
+		var a := poly[tris[t]]
+		var b := poly[tris[t + 1]]
+		var c := poly[tris[t + 2]]
+		if (b - a).cross(c - a) < 0.0:
+			var swap := b
+			b = c
+			c = swap
+		st.set_normal(Vector3.UP)
+		for p: Vector2 in [a, b, c]:
+			st.add_vertex(Vector3(p.x, 0.2, p.y))
+	for i in poly.size():
+		var a := poly[i]
+		var b := poly[(i + 1) % poly.size()]
+		var n := Vector2(b.y - a.y, a.x - b.x).normalized()
+		st.set_normal(Vector3(n.x, 0, n.y))
+		var q := [Vector3(a.x, 0.2, a.y), Vector3(a.x, -0.2, a.y), Vector3(b.x, -0.2, b.y), Vector3(b.x, 0.2, b.y)]
+		for k: int in [0, 1, 2, 0, 2, 3]:
+			st.add_vertex(q[k])
+	var mesh := st.commit()
+	roof.node.mesh = mesh
+	roof.shape.shape = mesh.create_trimesh_shape()
+	return roof
+
+
 func rebuild() -> void:
 	build(_size, _style, _color)
 
@@ -102,11 +185,12 @@ func _clear() -> void:
 		c.queue_free()
 
 
-func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_points: float) -> Segment:
+func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_points: float, basis_local: Basis = Basis.IDENTITY) -> Segment:
 	var seg := Segment.new()
 	seg.kind = kind
 	seg.center = at
 	seg.extent = sz
+	seg.basis = basis_local
 	seg.hp = hit_points
 	seg.color = color
 	seg.node = MeshInstance3D.new()
@@ -114,14 +198,14 @@ func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_poin
 	bm.size = sz
 	seg.node.mesh = bm
 	seg.node.material_override = FX.make_mat(color)
-	seg.node.position = at
+	seg.node.transform = Transform3D(basis_local, at)
 	_set_range(seg.node, SEG_RANGE, SEG_MARGIN)
 	add_child(seg.node)
 	seg.shape = CollisionShape3D.new()
 	var box := BoxShape3D.new()
 	box.size = sz
 	seg.shape.shape = box
-	seg.shape.position = at
+	seg.shape.transform = Transform3D(basis_local, at)
 	add_child(seg.shape)
 	_segments.append(seg)
 	return seg
@@ -133,17 +217,15 @@ func _set_range(gi: GeometryInstance3D, range_end: float, margin: float) -> void
 
 
 ## Hanya mencatat transform; semua jendela digambar 1 MultiMesh per gedung.
-func _add_windows(seg: Segment, width: float, fh: float, th: float, s: float, along_x: bool) -> void:
+func _add_windows(seg: Segment, fh: float, th: float) -> void:
+	var width := seg.extent.x
 	var count := clampi(int(width / 2.2), 1, 6)
+	var win := Vector3(minf(1.1, width / count * 0.65), fh * 0.45, 0.06)
 	for i in count:
 		var off := (i + 0.5) * width / count - width * 0.5
-		var sz := Vector3(1.1, fh * 0.45, 0.06)
-		var at := Vector3(off, 0, s * (th * 0.5 + 0.02))
-		if not along_x:
-			sz = Vector3(0.06, fh * 0.45, 1.1)
-			at = Vector3(s * (th * 0.5 + 0.02), 0, off)
+		var at := seg.center + seg.basis * Vector3(off, 0, th * 0.5 + 0.02)
 		seg.windows.append(_window_xforms.size())
-		_window_xforms.append(Transform3D(Basis.from_scale(sz), seg.center + at))
+		_window_xforms.append(Transform3D(seg.basis * Basis.from_scale(win), at))
 
 
 func _build_window_mesh() -> void:
@@ -168,14 +250,25 @@ func _build_window_mesh() -> void:
 	add_child(mmi)
 
 
-func _dist_to_segment(p: Vector3, seg: Segment) -> float:
+# Ruang lokal segmen (dinding chamfer diputar 45 derajat)
+func _to_seg(p: Vector3, seg: Segment) -> Vector3:
+	return seg.basis.inverse() * (p - seg.center)
+
+
+func _closest_on_segment(p: Vector3, seg: Segment) -> Vector3:
 	var half := seg.extent * 0.5
-	var q := p.clamp(seg.center - half, seg.center + half)
-	return p.distance_to(q)
+	return seg.center + seg.basis * _to_seg(p, seg).clamp(-half, half)
+
+
+func _dist_to_segment(p: Vector3, seg: Segment) -> float:
+	return p.distance_to(_closest_on_segment(p, seg))
 
 
 func get_blast_distance(pos: Vector3) -> float:
 	var p := to_local(pos)
+	var seg := _nearest_segment(p, true)
+	if seg != null:
+		return _dist_to_segment(p, seg)
 	var half := Vector3(_size.x * 0.5, 0, _size.z * 0.5)
 	var q := p.clamp(-half, Vector3(half.x, _size.y, half.z))
 	return p.distance_to(q)
@@ -244,8 +337,8 @@ func on_blast_hit(blast_origin: Vector3, force: float, damage: float = 100.0) ->
 	if destroyed or damage <= 0.0 or not is_inside_tree():
 		return 0
 	var local := to_local(blast_origin)
-	var half := Vector3(_size.x * 0.5, 0.0, _size.z * 0.5)
-	var hit_local := local.clamp(-half, Vector3(half.x, _size.y, half.z))
+	var near := _nearest_segment(local, true)
+	var hit_local := _closest_on_segment(local, near) if near != null else local
 	var hit_pos := to_global(hit_local)
 	var away := global_position + Vector3.UP * _size.y * 0.5 - blast_origin
 	var impulse := away.normalized() * clampf(force * 0.3, 0.0, 6.0)
@@ -273,11 +366,9 @@ func _add_cracks(p: Vector3) -> void:
 	if seg == null or seg.kind != "facade":
 		return
 	var half := seg.extent * 0.5
-	var along_x := seg.extent.x >= seg.extent.z
-	var local := p.clamp(seg.center - half, seg.center + half) - seg.center
-	var u := local.x if along_x else local.z
+	var local := _to_seg(p, seg).clamp(-half, half)
+	var u := local.x
 	var v := local.y
-	var limit := half.x if along_x else half.z
 	for i in 4:
 		if _cracks >= MAX_CRACKS:
 			return
@@ -286,17 +377,10 @@ func _add_cracks(p: Vector3) -> void:
 		var length := randf_range(0.5, 1.0)
 		var mi := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		var crack_u := clampf(u + sin(angle) * 0.25, -limit * 0.9, limit * 0.9)
-		var crack_v := clampf(v, -half.y * 0.8, half.y * 0.8)
-		if along_x:
-			bm.size = Vector3(0.07, length, 0.03)
-			mi.position = Vector3(crack_u, crack_v, (half.z + 0.06) * signf(seg.center.z))
-			mi.rotation.z = angle
-		else:
-			bm.size = Vector3(0.03, length, 0.07)
-			mi.position = Vector3((half.x + 0.06) * signf(seg.center.x), crack_v, crack_u)
-			mi.rotation.x = angle
+		bm.size = Vector3(0.07, length, 0.03)
 		mi.mesh = bm
+		mi.position = Vector3(clampf(u + sin(angle) * 0.25, -half.x * 0.9, half.x * 0.9), clampf(v, -half.y * 0.8, half.y * 0.8), half.z + 0.06)
+		mi.rotation.z = angle
 		mi.material_override = FX.make_mat(Color(0.05, 0.045, 0.04))
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_set_range(mi, DETAIL_RANGE, DETAIL_MARGIN)
@@ -335,28 +419,24 @@ func _damage_core(amount: float) -> float:
 	return amount
 
 
+## Bekas hangus bertepi lembut; material dibagi pakai, ikut hilang bersama segmennya.
 func _add_scar(p: Vector3, seg: Segment) -> void:
-	if _scars >= 14:
+	if _scars >= 14 or seg.kind == "core":
 		return
 	_scars += 1
 	var half := seg.extent * 0.5
+	var local := _to_seg(p, seg).clamp(-half, half)
 	var mi := MeshInstance3D.new()
-	var sm := SphereMesh.new()
-	sm.radius = randf_range(0.35, 0.65)
-	sm.height = sm.radius * 0.5
-	sm.radial_segments = 7
-	sm.rings = 3
-	mi.mesh = sm
-	mi.material_override = FX.make_mat(Color(0.04, 0.035, 0.03))
-	var local := p.clamp(seg.center - half, seg.center + half) - seg.center
-	mi.position = local
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * randf_range(1.2, 2.0)
+	mi.mesh = quad
+	mi.material_override = FX.soot_material()
 	if seg.kind == "facade":
-		if seg.extent.x < seg.extent.z:
-			mi.rotation.z = PI / 2
-			mi.position.x = half.x * signf(seg.center.x)
-		else:
-			mi.rotation.x = PI / 2
-			mi.position.z = half.z * signf(seg.center.z)
+		mi.position = Vector3(local.x, local.y, half.z + 0.05)
+		mi.rotation.z = randf() * TAU
+	else:
+		mi.position = Vector3(local.x, half.y + 0.05, local.z)
+		mi.rotation.x = -PI / 2
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_set_range(mi, DETAIL_RANGE, DETAIL_MARGIN)
 	seg.node.add_child(mi)
@@ -376,11 +456,21 @@ func _break_segment(seg: Segment, hit_local: Vector3, push: Vector3) -> void:
 func _shatter(center: Vector3, extent: Vector3, hit_local: Vector3, push: Vector3) -> void:
 	for i in 6:
 		var off := Vector3(randf_range(-0.5, 0.5), randf_range(-0.5, 0.5), randf_range(-0.5, 0.5)) * extent
+		if extent.x > 0.0 and center.x * center.x + center.z * center.z > 0.0:
+			off = _wall_offset(center, off)
 		var sz := Vector3(randf_range(0.25, 0.8), randf_range(0.2, 0.6), randf_range(0.25, 0.6))
 		var vel := (center + off - hit_local).normalized() * randf_range(1.0, 4.0) + push * 0.4
 		var at := to_global(center + off)
 		FX.spawn_debris(get_parent(), at, sz, _color.darkened(randf() * 0.4), global_transform.basis * vel, randf_range(5.0, 8.0))
 	FX.spawn_smoke_puff(get_parent(), to_global(center), Color(0.65, 0.62, 0.57, 0.75))
+
+
+# Serpihan dinding menyebar sepanjang arah dinding, bukan selalu sumbu X
+func _wall_offset(center: Vector3, off: Vector3) -> Vector3:
+	for seg in _segments:
+		if seg.center.is_equal_approx(center):
+			return seg.basis * off
+	return off
 
 
 func _dust(at: Vector3) -> void:
