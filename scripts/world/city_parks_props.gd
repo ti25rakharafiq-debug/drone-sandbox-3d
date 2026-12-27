@@ -13,6 +13,7 @@ const FLOWER_COLORS: Array[Color] = [
 
 static var _meshes: Dictionary = {}
 static var _mats: Dictionary = {}
+static var _road_methods: Dictionary = {}
 
 
 # parks menerima Vector2, Vector3, Rect2, atau Dictionary {center|pos|position, size|radius|rect, y}.
@@ -99,13 +100,19 @@ static func _ground_height(terrain_script: Variant, p: Vector2) -> float:
 static func _clear_of_road(layout: Script, x: float, z: float) -> bool:
 	if layout == null:
 		return true
-	var names: Array = []
-	for method: Dictionary in layout.get_script_method_list():
-		names.append(method["name"])
-	if names.has("get_road_info"):
+	var key: int = layout.get_instance_id()
+	if not _road_methods.has(key):
+		var found: String = ""
+		for method: Dictionary in layout.get_script_method_list():
+			var method_name: String = String(method["name"])
+			if method_name == "get_road_info" or (method_name == "get_road_factor" and found == ""):
+				found = method_name
+		_road_methods[key] = found
+	var use: String = _road_methods[key]
+	if use == "get_road_info":
 		var info: Dictionary = layout.call("get_road_info", x, z)
 		return float(info.get("factor", 0.0)) < 0.2
-	if names.has("get_road_factor"):
+	if use == "get_road_factor":
 		return float(layout.call("get_road_factor", x, z)) < 0.2
 	return true
 
@@ -222,6 +229,9 @@ static func _mesh(kind: String) -> Mesh:
 	elif kind == "hedge":
 		parts.append([_box(Vector3(2.0, 0.75, 0.7)), _at(Vector3(0.0, 0.38, 0.0)), Color(0.14, 0.36, 0.13)])
 		parts.append([_box(Vector3(1.9, 0.15, 0.6)), _at(Vector3(0.0, 0.82, 0.0)), leaf])
+	elif kind == "shrub":
+		for offset: Vector3 in [Vector3(0.0, 0.3, 0.0), Vector3(0.34, 0.22, 0.14), Vector3(-0.28, 0.22, -0.18)]:
+			parts.append([_ball(0.34), _at(offset, 0.0, 0.0, Vector3(1.0, 0.85, 1.0)), Color(0.18, 0.42, 0.14)])
 	elif kind == "bench":
 		for i in range(3):
 			parts.append([_box(Vector3(2.2, 0.08, 0.2)), _at(Vector3(0.0, 0.55, -0.22 + i * 0.23)), wood])
@@ -411,11 +421,8 @@ static func _build_one(parent: Node3D, info: Dictionary, index: int, layout: Scr
 				var off: Vector2 = Vector2(float(ix) + 0.5, float(iz) + 0.5) / float(side) * bed - Vector2.ONE * bed * 0.5
 				flowers[(ix + b) % 4].append(_at(Vector3(c.x + off.x, 0.08, c.y + off.y), rng.randf() * TAU))
 	count += _emit(root, _mesh("soil"), soils, MID_RANGE, false)
-	for i in range(4):
-		count += _emit(root, _mesh("flower_%d" % i), flowers[i], SMALL_RANGE, false)
-
 	var grass: Array = []
-	var wanted: int = clampi(int(half.x * half.y * 0.45), 60, 360)
+	var wanted: int = clampi(int(half.x * half.y * 0.8), 110, 520)
 	for i in range(wanted):
 		var p: Vector2 = Vector2(rng.randf_range(-half.x + 0.8, half.x - 0.8), rng.randf_range(-half.y + 0.8, half.y - 0.8))
 		if p.length() < 4.0 or absf(p.x) < 1.6 or absf(p.y) < 1.6 or not ok.call(p):
@@ -423,4 +430,17 @@ static func _build_one(parent: Node3D, info: Dictionary, index: int, layout: Scr
 		var s: float = rng.randf_range(0.7, 1.35)
 		grass.append(_at(Vector3(p.x, 0.0, p.y), rng.randf() * TAU, 0.0, Vector3.ONE * s))
 	count += _emit(root, _mesh("grass"), grass, SMALL_RANGE, false)
+
+	var shrubs: Array = []
+	for i in range(clampi(int(small * 3.0), 24, 80)):
+		var p: Vector2 = Vector2(rng.randf_range(-half.x + 1.2, half.x - 1.2), rng.randf_range(-half.y + 1.2, half.y - 1.2))
+		if p.length() < 4.5 or absf(p.x) < 2.0 or absf(p.y) < 2.0 or not ok.call(p):
+			continue
+		if i % 3 == 0:
+			shrubs.append(_at(Vector3(p.x, 0.0, p.y), rng.randf() * TAU, 0.0, Vector3.ONE * rng.randf_range(0.8, 1.2)))
+		else:
+			flowers[i % 4].append(_at(Vector3(p.x, 0.0, p.y), rng.randf() * TAU))
+	count += _emit(root, _mesh("shrub"), shrubs, SMALL_RANGE, false)
+	for i in range(4):
+		count += _emit(root, _mesh("flower_%d" % i), flowers[i], SMALL_RANGE, false)
 	return count
