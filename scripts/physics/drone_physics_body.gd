@@ -11,6 +11,9 @@ const QUAD_DRAG_K: float = 0.016
 const MAX_SPEED_MS: float = 61.0 # +- 220 km/h
 const QUAD_DRAG_START_MS: float = 15.0 # di bawah ini drag tambahan nol
 const HARD_IMPACT_SPEED: float = 7.0
+# Di bawah ini sentuhan hanya memberi energi kinetik murni (hampir tanpa damage).
+const RAM_DAMAGE_SPEED: float = 5.0
+const MIN_CONTACTS: int = 8
 const ENTITY_GROUPS: Array[String] = ["damageable", "vehicle", "tank", "npc", "animal", "building"]
 
 # Pengaman anti-tembus tanah (lapis kedua setelah collision dan CCD).
@@ -68,10 +71,7 @@ var _terrain_seed: int = 0
 
 func _init() -> void:
     add_to_group("drone")
-    collision_layer = 2
-    collision_mask = 1 | 4 | 8 | 16 | 32
-    contact_monitor = true
-    max_contacts_reported = 8
+    _ensure_contact_setup()
     continuous_cd = true
     can_sleep = false
     linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -79,7 +79,15 @@ func _init() -> void:
     angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
     angular_damp = 0.0
 
+## Dipanggil ulang setelah masuk tree dan respawn: scene bisa menimpa nilai dari _init().
+func _ensure_contact_setup() -> void:
+    collision_layer = 2
+    collision_mask = 1 | 4 | 8 | 16 | 32
+    contact_monitor = true
+    max_contacts_reported = maxi(max_contacts_reported, MIN_CONTACTS)
+
 func _ready() -> void:
+    _ensure_contact_setup()
     if not _configured:
         configure({}, flight_controller)
     if find_children("*", "CollisionShape3D", false, false).is_empty():
@@ -348,8 +356,9 @@ func step_physics_manual(delta: float) -> void:
         return
     var basis_w: Basis = xf.basis.orthonormalized()
     for key in _contact_cooldown.keys():
-        _contact_cooldown[key] -= dt
-        if _contact_cooldown[key] <= 0.0:
+        var entry: Dictionary = _contact_cooldown[key]
+        entry["time"] = float(entry["time"]) - dt
+        if float(entry["time"]) <= 0.0:
             _contact_cooldown.erase(key)
 
     var accel_world: Vector3 = (linear_velocity - _prev_vel) / dt
@@ -580,13 +589,13 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
     state.linear_velocity = state.linear_velocity.limit_length(MAX_SPEED_MS)
     state.angular_velocity = state.angular_velocity.limit_length(60.0)
 
+    # Satu collider bisa punya beberapa titik kontak: pakai yang paling keras.
+    var best: Dictionary = {}
     for i in range(state.get_contact_count()):
         var collider: Object = state.get_contact_collider_object(i)
         if collider == null:
             continue
         var id: int = collider.get_instance_id()
-        if _contact_cooldown.has(id):
-            continue
         var hit: Vector3 = state.get_contact_local_position(i)
         var normal: Vector3 = state.get_contact_local_normal(i)
         var arm: Vector3 = hit - state.transform * center_of_mass
@@ -595,10 +604,23 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
         var speed: float = along + 0.25 * (rel - normal * rel.dot(normal)).length()
         if not is_finite(speed) or speed < 2.0:
             continue
-        _contact_cooldown[id] = 0.25
+        # Cooldown dari senggolan pelan tidak boleh menahan hantaman yang merusak.
+        if _contact_cooldown.has(id):
+            var last: Dictionary = _contact_cooldown[id]
+            if float(last["speed"]) >= RAM_DAMAGE_SPEED or speed < RAM_DAMAGE_SPEED:
+                continue
+        if best.has(id) and float(best[id]["speed"]) >= speed:
+            continue
+        best[id] = {"hit": hit, "rel": rel, "speed": speed}
+
+    for id: int in best:
+        var c: Dictionary = best[id]
+        var speed: float = c["speed"]
+        var hit: Vector3 = c["hit"]
+        _contact_cooldown[id] = {"time": 0.25, "speed": speed}
         var local_hit: Vector3 = state.transform.affine_inverse() * hit
         # Ditunda agar tidak mengubah scene di dalam callback fisika
-        _handle_impact.call_deferred(id, local_hit, hit, rel, speed)
+        _handle_impact.call_deferred(id, local_hit, hit, c["rel"], speed)
 
     _apply_floor_guard(state)
 
@@ -616,15 +638,38 @@ func _handle_impact(collider_id: int, local_hit: Vector3, hit: Vector3, rel: Vec
         var entity: Node = _find_entity(node)
         if entity != null:
             impact_entity_hit.emit(entity, hit, speed)
-    while node != null and not node.is_in_group("damageable"):
-        node = node.get_parent()
-    if node != null and node != self and node.has_method("apply_drone_impact"):
-        var energy: float = 0.5 * mass * speed * speed
-        info["target"] = node.name
-        info["target_result"] = node.call("apply_drone_impact", energy, hit, rel * mass, "drone_kinetic")
+    # Listener impact_entity_hit bisa saja sudah membebaskan node.
+    node = instance_from_id(collider_id) as Node if is_instance_id_valid(collider_id) else null
+    var target: Node = _find_damage_target(node)
+    if target != null:
+        var dmg: float = _kinetic_damage(speed)
+        info["target"] = target.name
+        if target.has_method("apply_drone_impact"):
+            info["target_result"] = target.call("apply_drone_impact", dmg, hit, rel * mass, "drone_kinetic")
+        elif speed >= RAM_DAMAGE_SPEED:
+            var count: Variant = target.call("on_blast_hit", hit, minf(speed, 18.0), dmg)
+            info["target_result"] = {"hit": int(count) > 0}
     impact_occurred.emit(info)
     if float(info["severity"]) > 0.0:
         _emit_bus_damaged(info)
+
+## Drone terlalu ringan untuk 1/2 m v^2, jadi tabrakan cepat diberi damage minimum.
+func _kinetic_damage(speed: float) -> float:
+    var energy: float = 0.5 * mass * speed * speed
+    if speed < RAM_DAMAGE_SPEED:
+        return energy
+    var floor_dmg: float = 180.0 if speed >= HARD_IMPACT_SPEED else speed * 12.0
+    return maxf(energy, maxf(speed * 16.0, floor_dmg))
+
+## Dari collider naik ke induk: node pertama yang bisa menerima damage.
+func _find_damage_target(node: Node) -> Node:
+    while node != null and node != self:
+        if node.has_method("apply_drone_impact"):
+            return node
+        if node.is_in_group("damageable") and node.has_method("on_blast_hit"):
+            return node
+        node = node.get_parent()
+    return null
 
 ## Naik ke induk sampai menemukan aktor yang bisa dihantam; medan biasa diabaikan.
 func _find_entity(node: Node) -> Node:
@@ -739,6 +784,7 @@ func detonate_reset() -> void:
 func restore_from_wreck() -> void:
     _wrecked = false
     freeze = false
+    _ensure_contact_setup()
     sleeping = false
     linear_velocity = Vector3.ZERO
     angular_velocity = Vector3.ZERO
@@ -754,6 +800,7 @@ func restore_from_wreck() -> void:
 func repair_and_reset(spawn_pos: Vector3, spawn_yaw: float = 0.0) -> void:
     if _wrecked:
         restore_from_wreck()
+    _ensure_contact_setup()
     var xf := Transform3D(Basis(Vector3.UP, spawn_yaw), spawn_pos)
     global_transform = xf
     linear_velocity = Vector3.ZERO

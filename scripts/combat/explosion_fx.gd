@@ -21,6 +21,8 @@ const BLAST_KINDS := {
 	"building": {"radius": 6.0, "fire": Color(1.0, 0.55, 0.15), "smoke": 0.4, "embers": 20},
 	"ground": {"radius": 4.0, "fire": Color(0.95, 0.55, 0.15), "smoke": 0.3, "embers": 14},
 	"medium": {"radius": 4.0, "fire": Color(1.0, 0.55, 0.1), "smoke": 0.22, "embers": 18},
+	"aircraft": {"radius": 5.5, "fire": Color(1.0, 0.62, 0.08), "smoke": 0.12, "embers": 26},
+	"boat": {"radius": 4.5, "fire": Color(1.0, 0.5, 0.07), "smoke": 0.05, "embers": 18, "puffs": 26},
 }
 
 ## Material dibagi pakai antar semua objek. JANGAN diubah langsung; duplicate() dulu.
@@ -242,7 +244,7 @@ static func spawn_debris(parent: Node, pos: Vector3, size: Vector3, color: Color
 
 
 static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "medium", scale_f: float = 1.0) -> void:
-	if not is_instance_valid(parent) or not parent.is_inside_tree():
+	if not is_instance_valid(parent) or parent.is_queued_for_deletion() or not parent.is_inside_tree():
 		return
 	var cfg: Dictionary = BLAST_KINDS.get(kind, BLAST_KINDS["medium"])
 	var radius: float = float(cfg["radius"]) * clampf(scale_f, 0.2, 4.0)
@@ -287,7 +289,7 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	embers.emitting = true
 
 	var gray := dark + 0.12
-	var smoke := make_particles(16, 3.2, radius * 0.16, Color(gray, gray, gray, 0.75), false)
+	var smoke := make_particles(int(cfg.get("puffs", 16)), 3.2, radius * 0.16, Color(gray, gray, gray, 0.75), false)
 	soften(smoke, radius * 0.2, false)
 	smoke.one_shot = true
 	smoke.explosiveness = 0.7
@@ -330,7 +332,7 @@ static func spawn_scorch_decal(parent: Node, pos: Vector3, radius: float = 3.0) 
 
 
 static func spawn_smoke_column(parent: Node, pos: Vector3, duration: float = 6.0, scale_f: float = 1.0) -> void:
-	if not is_instance_valid(parent) or not parent.is_inside_tree():
+	if not is_instance_valid(parent) or parent.is_queued_for_deletion() or not parent.is_inside_tree():
 		return
 	_trim_group(parent.get_tree(), "smoke_columns", MAX_SMOKE_COLUMNS)
 	var s := clampf(scale_f, 0.3, 3.0)
@@ -380,6 +382,8 @@ static func _trim_group(tree: SceneTree, group: String, cap: int) -> void:
 	for node in nodes:
 		if excess <= 0:
 			break
+		if not is_instance_valid(node) or node.is_queued_for_deletion():
+			continue
 		node.remove_from_group(group)
 		node.queue_free()
 		excess -= 1
@@ -421,6 +425,8 @@ func _ready() -> void:
 
 
 func _burst() -> void:
+	if not is_inside_tree():
+		return
 	_fireball()
 	_shockwave()
 	_flash()
