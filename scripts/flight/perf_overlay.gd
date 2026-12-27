@@ -3,11 +3,13 @@ extends CanvasLayer
 
 const Biome := preload("res://scripts/world/biome_layout.gd")
 const UPDATE_SEC := 0.25
+const MANAGER_KEYS: Array[String] = ["traffic", "npc", "wildlife", "impact"]
 
 var _label: Label
 var _elapsed_us := 0
 var _last_us := 0
 var _frames := 0
+var _has_road_info := false
 
 
 func _ready() -> void:
@@ -27,6 +29,13 @@ func _ready() -> void:
     _label.mouse_filter = Control.MOUSE_FILTER_IGNORE
     _label.add_theme_font_size_override("font_size", 14)
     panel.add_child(_label)
+
+    # Daftar method script dipakai karena fungsi yang dicek bersifat static.
+    var layout_script: GDScript = Biome
+    for info: Dictionary in layout_script.get_script_method_list():
+        if info["name"] == "get_road_info":
+            _has_road_info = true
+            break
 
     visible = false
     set_process(false)
@@ -68,9 +77,33 @@ func _process(_delta: float) -> void:
     lines.append("Physics: %.2f ms" % (Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0))
     lines.append("Process: %.2f ms" % (Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0))
     lines.append("GPU: %s" % RenderingServer.get_video_adapter_name())
+    _append_entities(lines)
     _append_zone(lines)
     _append_net(lines)
     _label.text = "\n".join(lines)
+
+
+# Manager boleh menyediakan get_perf_counts() -> {"active": int, "throttled": int}.
+# Tanpa itu yang ditampilkan hanya jumlah node anak langsung.
+func _append_entities(lines: PackedStringArray) -> void:
+    var world := get_tree().get_first_node_in_group("world_manager")
+    if world == null or not world.has_method("get_manager"):
+        lines.append("Entitas: tidak tersedia")
+        return
+    var parts := PackedStringArray()
+    for key: String in MANAGER_KEYS:
+        var found: Variant = world.call("get_manager", key)
+        if not is_instance_valid(found):
+            continue
+        var manager: Node = found
+        if manager.has_method("get_perf_counts"):
+            var raw: Variant = manager.call("get_perf_counts")
+            if raw is Dictionary:
+                var counts: Dictionary = raw
+                parts.append("%s %s aktif/%s throttled" % [key, _metric(counts, ["active"]), _metric(counts, ["throttled"])])
+                continue
+        parts.append("%s %d node" % [key, manager.get_child_count()])
+    lines.append("Entitas: %s" % ("-" if parts.is_empty() else ", ".join(parts)))
 
 
 func _append_zone(lines: PackedStringArray) -> void:
@@ -81,6 +114,21 @@ func _append_zone(lines: PackedStringArray) -> void:
     lines.append("Zona: %s (%d, %d) kota %d%% jalan %d%%" % [
         Biome.get_zone_name(p.x, p.z), int(p.x), int(p.z),
         int(Biome.get_city_density(p.x, p.z) * 100.0), int(Biome.get_road_factor(p.x, p.z) * 100.0)])
+    if not _has_road_info:
+        return
+    var layout_script: GDScript = Biome
+    var raw: Variant = layout_script.call("get_road_info", p.x, p.z)
+    if not (raw is Dictionary):
+        return
+    var info: Dictionary = raw
+    if float(info.get("factor", 0.0)) <= 0.0:
+        return
+    var kind := "jalan"
+    if bool(info.get("is_highway", false)):
+        kind = "jalan raya"
+    elif bool(info.get("is_dirt", false)):
+        kind = "jalan tanah"
+    lines.append("Ruas: %s, lebar %.0f m" % [kind, float(info.get("width", 0.0))])
 
 
 func _append_net(lines: PackedStringArray) -> void:

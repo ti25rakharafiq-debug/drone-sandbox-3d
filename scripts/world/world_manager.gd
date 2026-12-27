@@ -13,7 +13,10 @@ const FOREST_PATH: String = "res://scripts/world/forest_water_builder.gd"
 const LAYOUT_PATH: String = "res://scripts/world/biome_layout.gd"
 const BASE_WORLD_SIZE: float = 2048.0
 const DESERT_MARGIN: float = 20.0
-const HORIZON_COLOR: Color = Color(0.61, 0.73, 0.84)
+# Satu warna untuk horizon langit, horizon tanah, dan kabut agar tidak ada garis potong.
+const HORIZON_COLOR: Color = Color(0.64, 0.74, 0.85)
+const FOG_BEGIN: float = 560.0
+const FOG_END: float = 1780.0
 const MANAGERS: Dictionary = {
     "traffic": "res://scripts/entities/traffic_manager.gd",
     "npc": "res://scripts/entities/npc_crowd_manager.gd",
@@ -36,6 +39,7 @@ var _desert_filter: Rect2 = Rect2()
 
 
 func _ready() -> void:
+    add_to_group("world_manager")
     if auto_generate and _root == null:
         build_world("city", world_seed)
 
@@ -367,13 +371,15 @@ func _resolve(param: Dictionary) -> Array:
 
 func _setup_environment() -> void:
     _setup_sun()
+    _setup_fill_light()
     var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-    sky_mat.sky_top_color = Color(0.17, 0.40, 0.78)
+    sky_mat.sky_top_color = Color(0.22, 0.45, 0.80)
     sky_mat.sky_horizon_color = HORIZON_COLOR
-    sky_mat.sky_curve = 0.12
-    sky_mat.ground_horizon_color = Color(0.56, 0.64, 0.58)
-    sky_mat.ground_bottom_color = Color(0.29, 0.28, 0.19)
-    sky_mat.ground_curve = 0.08
+    sky_mat.sky_curve = 0.17
+    sky_mat.ground_horizon_color = HORIZON_COLOR
+    sky_mat.ground_bottom_color = Color(0.40, 0.37, 0.31)
+    # Kurva landai: warna tanah tidak langsung muncul tepat di bawah horizon.
+    sky_mat.ground_curve = 0.6
     # Cakram kecil bertepi lembut. light_angular_distance tetap 0 agar PCSS tidak aktif.
     sky_mat.sun_angle_max = 3.0
     sky_mat.sun_curve = 0.5
@@ -384,9 +390,9 @@ func _setup_environment() -> void:
     env.background_mode = Environment.BG_SKY
     env.sky = sky
     env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-    env.ambient_light_color = Color(0.52, 0.58, 0.68)
-    env.ambient_light_sky_contribution = 0.75
-    env.ambient_light_energy = 0.85
+    env.ambient_light_color = Color(0.64, 0.67, 0.74)
+    env.ambient_light_sky_contribution = 0.6
+    env.ambient_light_energy = 1.05
     env.tonemap_mode = Environment.TONE_MAPPER_ACES
     env.tonemap_exposure = 0.95
     env.tonemap_white = 6.0
@@ -412,14 +418,28 @@ func _setup_sun() -> void:
     _root.add_child(sun)
 
 
-# Depth fog: nol sampai 620 m, penuh di 1700 m. Di mode ini density = kepekatan maksimum.
+# Pantulan tanah hangat tanpa bayangan. Arahnya berlawanan dengan matahari dan sedikit
+# ke atas, jadi hanya mengisi dinding gelap dan sisi bawah, tidak mencuci permukaan tanah.
+func _setup_fill_light() -> void:
+    var fill: DirectionalLight3D = DirectionalLight3D.new()
+    fill.rotation_degrees = Vector3(18.0, 145.0, 0.0)
+    fill.light_color = Color(0.93, 0.83, 0.70)
+    fill.light_energy = 0.28
+    fill.light_specular = 0.0
+    fill.shadow_enabled = false
+    # Jangan menggambar cakram matahari kedua di langit.
+    fill.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
+    _root.add_child(fill)
+
+
+# Depth fog: nol sampai FOG_BEGIN, penuh di FOG_END. Di mode ini density = kepekatan maksimum.
 func _setup_fog(env: Environment) -> void:
     env.fog_enabled = true
     env.fog_mode = Environment.FOG_MODE_DEPTH
     env.fog_light_color = HORIZON_COLOR
     env.fog_density = 1.0
-    env.fog_depth_begin = 620.0
-    env.fog_depth_end = 1700.0
+    env.fog_depth_begin = FOG_BEGIN
+    env.fog_depth_end = FOG_END
     env.fog_depth_curve = 1.2
-    env.fog_aerial_perspective = 0.35
+    env.fog_aerial_perspective = 0.15
     env.fog_sky_affect = 0.0
