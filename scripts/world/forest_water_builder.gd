@@ -12,6 +12,9 @@ const LAKE_CENTER: Vector3 = Vector3(-480.0, 0.0, 320.0)
 const LAKE_RADIUS: float = 170.0
 const WATER_RADIUS: float = 194.0
 const FRAME_BUDGET_USEC: int = 4000
+const WATER_RANGE: float = 950.0
+const BUILDING_RANGE: float = 900.0
+const TOWER_RANGE: float = 700.0
 
 const WATER_SHADER: String = """
 shader_type spatial;
@@ -24,12 +27,11 @@ void vertex() {
 	VERTEX.y += sin(wpos.x * 0.11 + TIME * 1.1) * 0.07 + sin(wpos.z * 0.15 - TIME * 0.9) * 0.05;
 }
 void fragment() {
-	vec2 p = wpos.xz;
-	float dx = cos(p.x * 0.11 + TIME * 1.1) * 0.03 + cos(dot(p, vec2(0.71, 0.53)) + TIME * 1.7) * 0.05;
-	float dz = cos(p.y * 0.15 - TIME * 0.9) * 0.03 + cos(dot(p, vec2(-0.43, 0.89)) + TIME * 2.1) * 0.05;
-	vec3 n = normalize(vec3(-dx, 1.0, -dz));
-	NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
-	float fres = pow(1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0), 3.0);
+	float a = cos(dot(wpos.xz, vec2(0.71, 0.53)) + TIME * 1.7) * 0.06;
+	float b = cos(dot(wpos.xz, vec2(-0.43, 0.89)) + TIME * 2.1) * 0.06;
+	NORMAL = mat3(VIEW_MATRIX) * normalize(vec3(a - b * 0.5, 1.0, a * 0.5 + b));
+	float f = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
+	float fres = f * f * f;
 	ALBEDO = mix(deep_color, shallow_color, fres);
 	ALPHA = mix(0.72, 0.92, fres);
 	ROUGHNESS = 0.08;
@@ -104,15 +106,21 @@ func _mat(color: Color) -> StandardMaterial3D:
 	return _mats[key]
 
 
-func _box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, solid: bool = true, view_range: float = 0.0) -> Node3D:
+func _set_range(node: GeometryInstance3D, view_range: float) -> void:
+	node.visibility_range_end = view_range
+	node.visibility_range_end_margin = 50.0 if view_range >= 500.0 else 20.0
+
+
+func _box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, solid: bool = true, view_range: float = 0.0, shadow: bool = true) -> Node3D:
 	var mesh: BoxMesh = BoxMesh.new()
 	mesh.size = size
 	mesh.material = _mat(color)
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = mesh
 	if view_range > 0.0:
-		mi.visibility_range_end = view_range
-		mi.visibility_range_end_margin = 20.0
+		_set_range(mi, view_range)
+	if not shadow:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if not solid:
 		mi.position = pos
 		parent.add_child(mi)
@@ -168,12 +176,18 @@ func _tree_mesh() -> ArrayMesh:
 	return mesh
 
 
+# Danau dan sungai dipisah agar jarak pandang masing-masing dihitung dari pusatnya sendiri.
 func _build_water(root: Node3D) -> void:
-	var st: SurfaceTool = SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st.set_normal(Vector3.UP)
-	var segments: int = 96
-	var rings: int = 24
+	var shader: Shader = Shader.new()
+	shader.code = WATER_SHADER
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = shader
+
+	var lake: SurfaceTool = SurfaceTool.new()
+	lake.begin(Mesh.PRIMITIVE_TRIANGLES)
+	lake.set_normal(Vector3.UP)
+	var segments: int = 48
+	var rings: int = 12
 	for r in range(rings):
 		var r0: float = WATER_RADIUS * r / rings
 		var r1: float = WATER_RADIUS * (r + 1) / rings
@@ -182,7 +196,13 @@ func _build_water(root: Node3D) -> void:
 			var a1: float = TAU * (i + 1) / segments
 			var d0: Vector3 = Vector3(cos(a0), 0.0, sin(a0))
 			var d1: Vector3 = Vector3(cos(a1), 0.0, sin(a1))
-			_quad(st, LAKE_CENTER + d0 * r0, LAKE_CENTER + d0 * r1, LAKE_CENTER + d1 * r0, LAKE_CENTER + d1 * r1)
+			_quad(lake, d0 * r0, d0 * r1, d1 * r0, d1 * r1)
+	_add_water(root, "Water", lake, LAKE_CENTER, mat)
+
+	var river: SurfaceTool = SurfaceTool.new()
+	river.begin(Mesh.PRIMITIVE_TRIANGLES)
+	river.set_normal(Vector3.UP)
+	var origin: Vector3 = Vector3(LAKE_CENTER.x, 0.0, 767.0)
 	var z: float = 510.0
 	while z < 1024.0:
 		var z2: float = minf(z + 8.0, 1024.0)
@@ -191,17 +211,19 @@ func _build_water(root: Node3D) -> void:
 			var o1: float = o0 + 9.0
 			var x0: float = TerrainB.river_x(z)
 			var x1: float = TerrainB.river_x(z2)
-			_quad(st, Vector3(x0 + o0, 0.0, z), Vector3(x0 + o1, 0.0, z), Vector3(x1 + o0, 0.0, z2), Vector3(x1 + o1, 0.0, z2))
+			_quad(river, Vector3(x0 + o0, 0.0, z) - origin, Vector3(x0 + o1, 0.0, z) - origin, Vector3(x1 + o0, 0.0, z2) - origin, Vector3(x1 + o1, 0.0, z2) - origin)
 		z = z2
-	var shader: Shader = Shader.new()
-	shader.code = WATER_SHADER
-	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	_add_water(root, "River", river, origin, mat)
+
+
+func _add_water(root: Node3D, node_name: String, st: SurfaceTool, origin: Vector3, mat: Material) -> void:
 	var water: MeshInstance3D = MeshInstance3D.new()
-	water.name = "Water"
+	water.name = node_name
 	water.mesh = st.commit()
+	water.position = origin
 	water.material_override = mat
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(water, WATER_RANGE)
 	root.add_child(water)
 
 
@@ -237,9 +259,9 @@ func _build_military(root: Node3D) -> void:
 	var wall: Color = Color(0.38, 0.40, 0.34)
 	var dark: Color = Color(0.22, 0.24, 0.20)
 	var white: Color = Color(0.96, 0.96, 0.92)
-	_box(root, Vector3(480.0, MIL_Y - 0.01, 340.0), Vector3(360.0, 0.08, 360.0), concrete, false)
+	_box(root, Vector3(480.0, MIL_Y - 0.01, 340.0), Vector3(360.0, 0.08, 360.0), concrete, false, 0.0, false)
 	# Jalan dalam base dari gerbang barat
-	_box(root, Vector3(390.0, MIL_Y + 0.05, 340.0), Vector3(180.0, 0.03, 12.0), Color(0.18, 0.18, 0.19), false)
+	_box(root, Vector3(390.0, MIL_Y + 0.05, 340.0), Vector3(180.0, 0.03, 12.0), Color(0.18, 0.18, 0.19), false, 0.0, false)
 	# Perimeter, gerbang 30 m di sisi barat
 	_box(root, Vector3(480.0, MIL_Y + 1.75, 160.0), Vector3(360.0, 3.5, 1.0), wall)
 	_box(root, Vector3(480.0, MIL_Y + 1.75, 520.0), Vector3(360.0, 3.5, 1.0), wall)
@@ -247,30 +269,30 @@ func _build_military(root: Node3D) -> void:
 	_box(root, Vector3(300.0, MIL_Y + 1.75, 242.5), Vector3(1.0, 3.5, 165.0), wall)
 	_box(root, Vector3(300.0, MIL_Y + 1.75, 437.5), Vector3(1.0, 3.5, 165.0), wall)
 	for z: float in [324.0, 356.0]:
-		_box(root, Vector3(300.0, MIL_Y + 3.0, z), Vector3(3.0, 6.0, 3.0), Color(0.85, 0.65, 0.10))
+		_box(root, Vector3(300.0, MIL_Y + 3.0, z), Vector3(3.0, 6.0, 3.0), Color(0.85, 0.65, 0.10), true, 500.0)
 	# Barak berjendela
 	for x: float in [360.0, 420.0, 480.0]:
-		_box(root, Vector3(x, MIL_Y + 4.0, 188.0), Vector3(40.0, 8.0, 20.0), Color(0.36, 0.42, 0.26))
-		_box(root, Vector3(x, MIL_Y + 8.4, 188.0), Vector3(42.0, 0.8, 22.0), dark, false)
+		_box(root, Vector3(x, MIL_Y + 4.0, 188.0), Vector3(40.0, 8.0, 20.0), Color(0.36, 0.42, 0.26), true, BUILDING_RANGE)
+		_box(root, Vector3(x, MIL_Y + 8.4, 188.0), Vector3(42.0, 0.8, 22.0), dark, false, BUILDING_RANGE)
 		for i in range(6):
-			_box(root, Vector3(x - 15.0 + i * 6.0, MIL_Y + 4.5, 198.1), Vector3(2.5, 2.0, 0.2), Color(0.10, 0.18, 0.25), false, 250.0)
+			_box(root, Vector3(x - 15.0 + i * 6.0, MIL_Y + 4.5, 198.1), Vector3(2.5, 2.0, 0.2), Color(0.10, 0.18, 0.25), false, 250.0, false)
 	# Hanggar terbuka menghadap utara (-Z), drone bisa masuk
 	for x: float in [430.0, 500.0]:
 		for side: float in [-21.5, 21.5]:
-			_box(root, Vector3(x + side, MIL_Y + 5.0, 491.0), Vector3(1.0, 10.0, 30.0), wall)
-		_box(root, Vector3(x, MIL_Y + 5.0, 505.5), Vector3(42.0, 10.0, 1.0), wall)
-		_box(root, Vector3(x, MIL_Y + 10.4, 491.0), Vector3(45.0, 0.8, 31.0), dark)
-		_box(root, Vector3(x, MIL_Y + 11.4, 491.0), Vector3(30.0, 1.2, 31.0), dark)
-		_box(root, Vector3(x, MIL_Y + 0.07, 468.0), Vector3(30.0, 0.03, 1.0), Color(1.0, 0.8, 0.1), false, 250.0)
+			_box(root, Vector3(x + side, MIL_Y + 5.0, 491.0), Vector3(1.0, 10.0, 30.0), wall, true, BUILDING_RANGE)
+		_box(root, Vector3(x, MIL_Y + 5.0, 505.5), Vector3(42.0, 10.0, 1.0), wall, true, BUILDING_RANGE)
+		_box(root, Vector3(x, MIL_Y + 10.4, 491.0), Vector3(45.0, 0.8, 31.0), dark, true, BUILDING_RANGE)
+		_box(root, Vector3(x, MIL_Y + 11.4, 491.0), Vector3(30.0, 1.2, 31.0), dark, true, BUILDING_RANGE)
+		_box(root, Vector3(x, MIL_Y + 0.07, 468.0), Vector3(30.0, 0.03, 1.0), Color(1.0, 0.8, 0.1), false, 250.0, false)
 	# Menara jaga di empat sudut
 	for p: Vector2 in [Vector2(308, 168), Vector2(652, 168), Vector2(308, 512), Vector2(652, 512)]:
 		_towers.append(Vector3(p.x, MIL_Y, p.y))
 		for ox: float in [-2.0, 2.0]:
 			for oz: float in [-2.0, 2.0]:
-				_box(root, Vector3(p.x + ox, MIL_Y + 5.0, p.y + oz), Vector3(0.4, 10.0, 0.4), dark)
+				_box(root, Vector3(p.x + ox, MIL_Y + 5.0, p.y + oz), Vector3(0.4, 10.0, 0.4), dark, true, TOWER_RANGE)
 				_box(root, Vector3(p.x + ox, MIL_Y + 11.8, p.y + oz), Vector3(0.25, 2.8, 0.25), dark, false, 350.0)
-		_box(root, Vector3(p.x, MIL_Y + 10.2, p.y), Vector3(6.0, 0.5, 6.0), wall)
-		_box(root, Vector3(p.x, MIL_Y + 13.4, p.y), Vector3(7.0, 0.5, 7.0), dark)
+		_box(root, Vector3(p.x, MIL_Y + 10.2, p.y), Vector3(6.0, 0.5, 6.0), wall, true, TOWER_RANGE)
+		_box(root, Vector3(p.x, MIL_Y + 13.4, p.y), Vector3(7.0, 0.5, 7.0), dark, true, TOWER_RANGE)
 	# Tangki bahan bakar
 	for z: float in [210.0, 240.0, 270.0]:
 		var body: StaticBody3D = StaticBody3D.new()
@@ -279,6 +301,7 @@ func _build_military(root: Node3D) -> void:
 		body.collision_mask = 0
 		var mi: MeshInstance3D = MeshInstance3D.new()
 		mi.mesh = _cylinder(9.0, 10.0, Color(0.75, 0.10, 0.08), -1.0, 16)
+		_set_range(mi, BUILDING_RANGE)
 		body.add_child(mi)
 		var shape: CylinderShape3D = CylinderShape3D.new()
 		shape.radius = 9.0
@@ -291,24 +314,26 @@ func _build_military(root: Node3D) -> void:
 	var pad: MeshInstance3D = MeshInstance3D.new()
 	pad.mesh = _cylinder(18.0, 0.1, Color(0.20, 0.21, 0.22), -1.0, 32)
 	pad.position = Vector3(605.0, MIL_Y + 0.06, 490.0)
+	pad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(pad)
 	for ox: float in [-5.0, 5.0]:
-		_box(root, Vector3(605.0 + ox, MIL_Y + 0.13, 490.0), Vector3(2.0, 0.05, 16.0), white, false)
-	_box(root, Vector3(605.0, MIL_Y + 0.13, 490.0), Vector3(8.0, 0.05, 2.0), white, false)
+		_box(root, Vector3(605.0 + ox, MIL_Y + 0.13, 490.0), Vector3(2.0, 0.05, 16.0), white, false, 500.0, false)
+	_box(root, Vector3(605.0, MIL_Y + 0.13, 490.0), Vector3(8.0, 0.05, 2.0), white, false, 500.0, false)
 	for i in range(16):
 		var a: float = TAU * i / 16
-		_box(root, Vector3(605.0 + cos(a) * 17.0, MIL_Y + 0.3, 490.0 + sin(a) * 17.0), Vector3(0.6, 0.4, 0.6), Color(1.0, 0.75, 0.1), false, 250.0)
+		_box(root, Vector3(605.0 + cos(a) * 17.0, MIL_Y + 0.3, 490.0 + sin(a) * 17.0), Vector3(0.6, 0.4, 0.6), Color(1.0, 0.75, 0.1), false, 250.0, false)
 	# Bunker, pos radar, menara radar berputar
-	_box(root, Vector3(345.0, MIL_Y + 2.5, 492.0), Vector3(30.0, 5.0, 24.0), wall)
-	_box(root, Vector3(575.0, MIL_Y + 2.0, 185.0), Vector3(10.0, 4.0, 8.0), concrete)
+	_box(root, Vector3(345.0, MIL_Y + 2.5, 492.0), Vector3(30.0, 5.0, 24.0), wall, true, BUILDING_RANGE)
+	_box(root, Vector3(575.0, MIL_Y + 2.0, 185.0), Vector3(10.0, 4.0, 8.0), concrete, true, TOWER_RANGE)
 	_box(root, Vector3(575.0, MIL_Y + 4.6, 185.0), Vector3(3.0, 1.2, 3.0), dark, false, 350.0)
-	_box(root, Vector3(632.0, MIL_Y + 12.0, 182.0), Vector3(5.0, 24.0, 5.0), concrete)
+	_box(root, Vector3(632.0, MIL_Y + 12.0, 182.0), Vector3(5.0, 24.0, 5.0), concrete, true, BUILDING_RANGE)
 	var radar: Spinner = Spinner.new()
 	radar.position = Vector3(632.0, MIL_Y + 26.0, 182.0)
 	root.add_child(radar)
 	var dish: MeshInstance3D = MeshInstance3D.new()
 	dish.mesh = _cylinder(1.0, 2.5, white, 7.0, 16)
 	dish.rotation_degrees = Vector3(50.0, 0.0, 0.0)
+	_set_range(dish, BUILDING_RANGE)
 	radar.add_child(dish)
 
 
@@ -318,7 +343,8 @@ class Spinner extends Node3D:
 
 
 class Scatter extends Node:
-	const CHUNK: float = 340.0
+	const CHUNK: float = 220.0
+	const CHUNK_MARGIN: float = 35.0
 
 	var _root: Node3D
 	var _seed: int = 0
@@ -331,6 +357,7 @@ class Scatter extends Node:
 	var _cells: Dictionary = {}
 	var _bodies: Dictionary = {}
 	var _shore: Array[Vector3] = []
+	var _small_rocks: Array[Transform3D] = []
 	var _tree_shape: CylinderShape3D = CylinderShape3D.new()
 
 	func setup(root: Node3D, world_seed: int, terrain: TerrainB, assets: Dictionary) -> void:
@@ -380,6 +407,8 @@ class Scatter extends Node:
 
 	func _try_tree(x: float, z: float) -> void:
 		# Penolakan murah dulu, sampling terrain belakangan.
+		if TerrainB.DESERT_RECT.grow(20.0).has_point(Vector2(x, z)):
+			return
 		if absf(x) < 300.0 and absf(z) < 300.0:
 			return
 		if x > 270.0 and x < 690.0 and z > 130.0 and z < 550.0:
@@ -413,11 +442,17 @@ class Scatter extends Node:
 	func _step_rock() -> void:
 		if _count >= ROCK_COUNT or _attempts >= 4000:
 			_flush(_assets["rock"], 650.0)
+			for t: Transform3D in _small_rocks:
+				_add(t)
+			_flush(_assets["rock"], 650.0, false)
+			_small_rocks.clear()
 			_next_phase()
 			return
 		_attempts += 1
 		var x: float = _rng.randf_range(-1000.0, 1000.0)
 		var z: float = _rng.randf_range(-1000.0, -310.0)
+		if TerrainB.DESERT_RECT.grow(20.0).has_point(Vector2(x, z)):
+			return
 		if Vector2(x, z).distance_to(FOREST_SPAWN) < 20.0:
 			return
 		var h: float = _terrain.sample_height(x, z, _seed)
@@ -425,7 +460,11 @@ class Scatter extends Node:
 			return
 		var size: Vector3 = Vector3(_rng.randf_range(1.0, 4.0), _rng.randf_range(0.8, 3.0), _rng.randf_range(1.0, 4.0))
 		var basis: Basis = Basis(Vector3.UP, _rng.randf() * TAU) * Basis.from_scale(size)
-		_add(Transform3D(basis, Vector3(x, h, z)))
+		var xform: Transform3D = Transform3D(basis, Vector3(x, h, z))
+		if maxf(size.x, maxf(size.y, size.z)) < 2.5:
+			_small_rocks.append(xform)
+		else:
+			_add(xform)
 		_count += 1
 		var radius: float = minf(size.x, minf(size.y, size.z))
 		if radius > 1.5:
@@ -499,10 +538,10 @@ class Scatter extends Node:
 			_root.add_child(mi)
 		for t: Transform3D in reeds:
 			_add(t)
-		_flush(_assets["reed"], 280.0)
+		_flush(_assets["reed"], 280.0, false)
 		for t: Transform3D in pebbles:
 			_add(t)
-		_flush(_assets["pebble"], 280.0)
+		_flush(_assets["pebble"], 280.0, false)
 
 	func _add(t: Transform3D) -> Vector2i:
 		var key: Vector2i = Vector2i(floori(t.origin.x / CHUNK), floori(t.origin.z / CHUNK))
@@ -512,7 +551,7 @@ class Scatter extends Node:
 		return key
 
 	# Ubah isi _cells menjadi MultiMesh per petak, lalu kosongkan.
-	func _flush(mesh: Mesh, view_range: float) -> void:
+	func _flush(mesh: Mesh, view_range: float, shadows: bool = true) -> void:
 		for key: Vector2i in _cells:
 			var list: Array = _cells[key]
 			var center: Vector3 = Vector3((key.x + 0.5) * CHUNK, 0.0, (key.y + 0.5) * CHUNK)
@@ -528,6 +567,8 @@ class Scatter extends Node:
 			node.multimesh = mm
 			node.position = center
 			node.visibility_range_end = view_range + CHUNK * 0.75
-			node.visibility_range_end_margin = 30.0
+			node.visibility_range_end_margin = CHUNK_MARGIN
+			if not shadows:
+				node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			_root.add_child(node)
 		_cells.clear()
