@@ -5,6 +5,11 @@ signal action_requested(action: String)
 
 const Minimap = preload("res://scripts/flight/minimap_widget.gd")
 
+const COLOR_OK := Color(0.08, 0.55, 0.2, 0.92)
+const COLOR_BAD := Color(0.75, 0.1, 0.1, 0.92)
+const COLOR_WARN := Color(0.95, 0.75, 0.1, 0.92)
+const HELP_TEXT := "WASD gerak | Q/E yaw | Shift/Space naik | Ctrl turun | Z arm\n1/2/3 mode | F/klik serang | C kamera | R respawn | H RTH | T reset | Tab/Esc rakit"
+
 
 class Horizon extends Control:
     var roll := 0.0
@@ -35,6 +40,34 @@ class Grain extends Control:
                 Color(shade, shade, shade, 0.35 * strength), randf_range(1.0, 2.0))
 
 
+class ThrottleBar extends Control:
+    var value := 0.0
+
+    func _init() -> void:
+        custom_minimum_size = Vector2(220, 22)
+        mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+    func set_value(v: float) -> void:
+        v = clampf(v, 0.0, 1.0)
+        if is_equal_approx(v, value):
+            return
+        value = v
+        queue_redraw()
+
+    func _draw() -> void:
+        draw_rect(Rect2(Vector2.ZERO, size), Color(0.0, 0.0, 0.0, 0.65))
+        var fill := Color(0.2, 0.8, 0.35, 0.95) if value < 0.75 else Color(0.95, 0.55, 0.1, 0.95)
+        draw_rect(Rect2(Vector2.ZERO, Vector2(size.x * value, size.y)), fill)
+        # Garis batas 12% (throttle aman untuk ARM).
+        draw_line(Vector2(size.x * 0.12, 0.0), Vector2(size.x * 0.12, size.y), Color.YELLOW, 2.0)
+        draw_rect(Rect2(Vector2.ZERO, size), Color(0.8, 1.0, 0.85, 0.9), false, 1.0)
+        var text := "THR %d%%" % roundi(value * 100.0)
+        var font: Font = ThemeDB.fallback_font
+        var at := Vector2(0.0, size.y - 6.0)
+        draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 14, 4, Color.BLACK)
+        draw_string(font, at, text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 14, Color.WHITE)
+
+
 var _horizon: Horizon
 var _grain: Grain
 var _left: Label
@@ -43,6 +76,15 @@ var _pairing: Label
 var _feed: Label
 var _minimap: Control
 var _feed_time := 0.0
+
+var _arm_label: Label
+var _arm_style: StyleBoxFlat
+var _reason: Label
+var _throttle_bar: ThrottleBar
+var _source_label: Label
+var _source_style: StyleBoxFlat
+var _mute_button: Button
+var _armed_state := -1
 
 
 func _ready() -> void:
@@ -58,8 +100,25 @@ func _ready() -> void:
         root.add_child(layer_node)
         layer_node.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-    _left = _label(root, 14)
-    _left.position = Vector2(12, 10)
+    var top := VBoxContainer.new()
+    top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    top.position = Vector2(12, 10)
+    top.add_theme_constant_override("separation", 4)
+    root.add_child(top)
+
+    _arm_style = _style(COLOR_BAD)
+    _arm_label = _badge(top, 24, _arm_style)
+    _arm_label.text = "DISARMED"
+    _reason = _label(top, 15)
+    _reason.add_theme_color_override("font_color", Color(1.0, 0.9, 0.2))
+    _reason.visible = false
+    _throttle_bar = ThrottleBar.new()
+    _throttle_bar.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+    top.add_child(_throttle_bar)
+    _source_style = _style(COLOR_WARN)
+    _source_label = _badge(top, 13, _source_style)
+    _source_label.text = "KEYBOARD ONLY"
+    _left = _label(top, 14)
 
     _right = _label(root, 14)
     _right.anchor_left = 1.0
@@ -80,7 +139,7 @@ func _ready() -> void:
     box.anchor_top = 1.0
     box.anchor_bottom = 1.0
     box.offset_left = 12.0
-    box.offset_top = -330.0
+    box.offset_top = -300.0
     box.offset_bottom = -10.0
     box.alignment = BoxContainer.ALIGNMENT_END
     root.add_child(box)
@@ -90,7 +149,7 @@ func _ready() -> void:
     _minimap.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
     box.add_child(_minimap)
     var help := _label(box, 11)
-    help.text = "WASD gerak | Q/E yaw | Shift/Space naik | Ctrl turun | Z arm\n1/2/3 mode | F/klik serang | C kamera | R respawn | H RTH | T reset | Tab rakit"
+    help.text = HELP_TEXT
 
     var row := HBoxContainer.new()
     row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -102,6 +161,8 @@ func _ready() -> void:
         button.focus_mode = Control.FOCUS_NONE
         button.pressed.connect(action_requested.emit.bind(item[1]))
         row.add_child(button)
+        if item[1] == "mute":
+            _mute_button = button
 
 
 func _label(parent: Node, font_size: int) -> Label:
@@ -115,8 +176,29 @@ func _label(parent: Node, font_size: int) -> Label:
     return label
 
 
+func _style(color: Color) -> StyleBoxFlat:
+    var style := StyleBoxFlat.new()
+    style.bg_color = color
+    style.set_corner_radius_all(5)
+    style.content_margin_left = 10.0
+    style.content_margin_right = 10.0
+    style.content_margin_top = 2.0
+    style.content_margin_bottom = 2.0
+    return style
+
+
+func _badge(parent: Node, font_size: int, style: StyleBoxFlat) -> Label:
+    var panel := PanelContainer.new()
+    panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+    panel.add_theme_stylebox_override("panel", style)
+    parent.add_child(panel)
+    return _label(panel, font_size)
+
+
 func set_zones(zones: Dictionary) -> void:
     _minimap.zones = zones
+    _minimap.queue_redraw()
 
 
 func notify_event(message: String) -> void:
@@ -127,6 +209,10 @@ func notify_event(message: String) -> void:
 func _process(delta: float) -> void:
     _feed_time = maxf(_feed_time - delta, 0.0)
     _feed.modulate.a = minf(_feed_time, 1.0)
+    var muted := AudioServer.is_bus_mute(0)
+    var mute_text := "Unmute" if muted else "Mute"
+    if _mute_button.text != mute_text:
+        _mute_button.text = mute_text
 
 
 func _num(value: Variant, format: String) -> String:
@@ -135,13 +221,104 @@ func _num(value: Variant, format: String) -> String:
     return "--"
 
 
+# Ambil referensi dari FlightWorldMain tanpa bergantung pada file akun lain.
+func _parent_ref(prop: String) -> Variant:
+    var world: Node = get_parent()
+    if world == null or not (prop in world):
+        return null
+    var value: Variant = world.get(prop)
+    if typeof(value) == TYPE_OBJECT and not is_instance_valid(value):
+        return null
+    return value
+
+
+# Status ARM asli dari FC/drone; null kalau tidak bisa diketahui.
+func _actual_armed() -> Variant:
+    for target in [_parent_ref("_fc"), _parent_ref("_drone")]:
+        if target == null:
+            continue
+        if target.has_method("is_armed"):
+            var result: Variant = target.call("is_armed")
+            if result is bool:
+                return result
+        if "armed" in target:
+            var flag: Variant = target.get("armed")
+            if flag is bool:
+                return flag
+    return null
+
+
+func _block_reason(d: Dictionary) -> String:
+    var reason: Variant = d.get("arm_block_reason")
+    if not (reason is String) or reason == "":
+        var fc: Variant = _parent_ref("_fc")
+        if fc != null and fc.has_method("get_arm_block_reason"):
+            reason = fc.call("get_arm_block_reason")
+    if reason is String:
+        return reason
+    return ""
+
+
+func _throttle_value(d: Dictionary, android: bool) -> float:
+    var value: Variant = d.get("throttle")
+    if value == null:
+        if android:
+            var net: Variant = _parent_ref("_net_input")
+            if net is Dictionary:
+                value = net.get("throttle")
+        else:
+            var keyboard: Variant = _parent_ref("_keyboard")
+            if keyboard != null and "throttle" in keyboard:
+                value = keyboard.get("throttle")
+    if value is float or value is int:
+        return float(value)
+    return 0.0
+
+
+func _is_android_connected(d: Dictionary) -> bool:
+    if d.get("connected", false):
+        return true
+    var state := get_node_or_null("/root/GameState")
+    if state != null and "android_connected" in state:
+        return bool(state.get("android_connected"))
+    return false
+
+
+func _update_status(d: Dictionary) -> void:
+    var reason := _block_reason(d)
+    var actual: Variant = _actual_armed()
+    var armed := false
+    if actual is bool:
+        armed = actual
+    else:
+        armed = bool(d.get("armed", false)) and reason == ""
+
+    _arm_label.text = "ARMED" if armed else "DISARMED"
+    _arm_style.bg_color = COLOR_OK if armed else COLOR_BAD
+    _reason.visible = not armed and reason != ""
+    _reason.text = "! %s" % reason
+
+    var source_text := str(d.get("source_text", "KEYBOARD"))
+    var android_input := source_text.begins_with("ANDROID")
+    _throttle_bar.set_value(_throttle_value(d, android_input))
+
+    var linked := _is_android_connected(d)
+    _source_label.text = "ANDROID TERHUBUNG" if linked else "KEYBOARD ONLY"
+    _source_style.bg_color = COLOR_OK if linked else COLOR_WARN
+
+    var next_state := 1 if armed else 0
+    if next_state != _armed_state:
+        _armed_state = next_state
+        get_tree().call_group("procedural_audio", "set_armed", armed)
+
+
 func update_hud(d: Dictionary) -> void:
-    var armed: bool = d.get("armed", false)
-    _left.text = "BATT %s  %s  %s\nESC %s\nINTEGRITY %s\nPAYLOAD %s\n%s | %s | %s%s\n%s" % [
+    _update_status(d)
+    _left.text = "BATT %s  %s  %s\nESC %s\nINTEGRITY %s\nPAYLOAD %s\n%s | %s%s\nINPUT %s" % [
         _num(d.get("voltage"), "%.1fV"), _num(d.get("percent"), "%d%%"),
         _num(d.get("current"), "%.1fA"), _num(d.get("esc_temp"), "%d C"),
         _num(d.get("integrity"), "%d%%"), _num(d.get("ammo"), "%d"),
-        "ARMED" if armed else "DISARMED", d.get("mode", "ANGLE"), d.get("camera", ""),
+        d.get("mode", "ANGLE"), d.get("camera", ""),
         " | RTH" if d.get("rth", false) else "", d.get("source_text", "KEYBOARD")]
     var stats: Dictionary = d.get("stats", {})
     _right.text = "ALT %.1f m\nSPD %.0f km/h\nHOME %.0f m\n\nTank %d\nKendaraan %d\nGedung %d\nNPC %d" % [
@@ -156,7 +333,9 @@ func update_hud(d: Dictionary) -> void:
     var range_m: float = maxf(d.get("range_m", 500.0), 1.0)
     var ratio: float = d.get("home_distance", 0.0) / range_m
     var noisy: bool = d.get("analog", false) and d.get("camera", "") == "FPV" and ratio > 0.7
-    _grain.strength = clampf((ratio - 0.7) / 0.3, 0.15, 1.0) if noisy else 0.0
-    _grain.queue_redraw()
+    var strength := clampf((ratio - 0.7) / 0.3, 0.15, 1.0) if noisy else 0.0
+    if strength > 0.0 or _grain.strength > 0.0:
+        _grain.strength = strength
+        _grain.queue_redraw()
     _minimap.set_state(d.get("position", Vector3.ZERO), d.get("forward", Vector3.FORWARD),
         d.get("home", Vector3.ZERO))

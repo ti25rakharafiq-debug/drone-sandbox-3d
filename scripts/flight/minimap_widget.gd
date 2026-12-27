@@ -2,12 +2,32 @@ class_name MinimapWidget
 extends Control
 
 const WORLD_HALF := 800.0
+const LABEL_SIZE := 9
 const ZONE_COLORS := {
+    "city": Color(0.55, 0.55, 0.58, 0.8),
+    "lake": Color(0.2, 0.45, 0.9, 0.8),
+    "military": Color(0.95, 0.6, 0.55, 0.8),
+    "forest": Color(0.2, 0.6, 0.25, 0.8),
+    "desert": Color(0.9, 0.7, 0.35, 0.8),
     "kota": Color(0.55, 0.55, 0.58, 0.8),
     "danau": Color(0.2, 0.45, 0.9, 0.8),
     "militer": Color(0.95, 0.6, 0.55, 0.8),
     "hutan": Color(0.2, 0.6, 0.25, 0.8),
     "gurun": Color(0.9, 0.7, 0.35, 0.8),
+}
+const ZONE_ALIASES := {
+    "kota": "city",
+    "hutan": "forest",
+    "militer": "military",
+    "danau": "lake",
+    "gurun": "desert",
+}
+const ZONE_LABELS := {
+    "city": "KOTA",
+    "forest": "HUTAN",
+    "military": "MILITER",
+    "lake": "DANAU",
+    "desert": "GURUN",
 }
 
 var zones := {}
@@ -20,6 +40,11 @@ func _init() -> void:
     custom_minimum_size = Vector2(170, 170)
     mouse_filter = Control.MOUSE_FILTER_IGNORE
     clip_contents = true
+
+
+static func canonical_zone(zone_name: String) -> String:
+    var key := zone_name.to_lower()
+    return str(ZONE_ALIASES.get(key, key))
 
 
 static func classify(node: Node) -> String:
@@ -75,11 +100,39 @@ func _map(world: Vector3) -> Vector2:
     return uv.clamp(Vector2(0.02, 0.02), Vector2(0.98, 0.98)) * size
 
 
+func _draw_zones() -> void:
+    var half := size * (90.0 / (WORLD_HALF * 2.0))
+    var font: Font = ThemeDB.fallback_font
+    var drawn := {}
+    var used: Array[Rect2] = []
+    for key in zones:
+        var point: Variant = zones[key]
+        if not (point is Vector3):
+            continue
+        var id := canonical_zone(str(key))
+        if drawn.has(id):
+            continue
+        drawn[id] = true
+        var center := _map(point)
+        draw_rect(Rect2(center - half, half * 2.0), ZONE_COLORS.get(id, Color.GRAY))
+        var text: String = ZONE_LABELS.get(id, id.to_upper())
+        var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE).x
+        var at := Vector2(
+            clampf(center.x - width * 0.5, 2.0, maxf(size.x - width - 2.0, 2.0)),
+            clampf(center.y + 3.0, LABEL_SIZE + 1.0, size.y - 18.0))
+        var area := Rect2(at - Vector2(0.0, LABEL_SIZE), Vector2(width, LABEL_SIZE + 2.0))
+        for other in used:
+            if area.intersects(other):
+                at.y = other.position.y + other.size.y + LABEL_SIZE
+                area.position.y = at.y - LABEL_SIZE
+        used.append(area)
+        draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, 3, Color.BLACK)
+        draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, Color.WHITE)
+
+
 func _draw() -> void:
     draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.05, 0.03, 0.65))
-    for key in zones:
-        var half := size * (90.0 / (WORLD_HALF * 2.0))
-        draw_rect(Rect2(_map(zones[key]) - half, half * 2.0), ZONE_COLORS.get(key, Color.GRAY))
+    _draw_zones()
     for node in get_tree().get_nodes_in_group("damageable"):
         if node is Node3D and classify(node) == "tank" and is_alive(node):
             draw_circle(_map(node.global_position), 3.0, Color.RED)
