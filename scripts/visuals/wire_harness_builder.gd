@@ -41,7 +41,7 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 
 	# Sinyal ESC -> FC
 	var arduino: bool = PartGeometryLib.part_id(config, "fc").begins_with("arduino_")
-	var signal_colors: Array = ["#e03131", "#f08c00", "#ffd43b", "#37b24d", "#1c7ed6", "#9c36b5"] if arduino else ["#dddddd", "#222222", "#dddddd", "#222222"]
+	var signal_colors: Array = ["#e03131", "#f08c00", "#ffd43b", "#37b24d", "#1c7ed6", "#9c36b5"] if arduino else ["#7d838c", "#222222", "#7d838c", "#222222"]
 	if not auto:
 		signal_colors = ["#ff2fa0", "#00d5ff", "#ff2fa0", "#00d5ff"]
 	for i in signal_colors.size():
@@ -52,7 +52,10 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 
 	# Kamera (depan) dan coax antena VTX (belakang)
 	if PartGeometryLib.part_id(config, "camera", "cam_analog_1200tvl") not in ["cam_none", "none", ""]:
-		_wire(st, [fc_pos + Vector3(0.008, 0, -0.017), fc_pos + Vector3(0.016, 0.006, -0.036), Vector3(0.008, 0.016, -0.058)], 0.0009, "#e9ecef" if auto else "#00d5ff")
+		var gimbal: bool = PartGeometryLib.part_id(config, "camera", "cam_analog_1200tvl").contains("gimbal")
+		var cam_mid: Vector3 = Vector3(0.012, 0.004, -0.048) if gimbal else fc_pos + Vector3(0.016, 0.006, -0.036)
+		var cam_end: Vector3 = Vector3(0.0, -0.004, -0.045) if gimbal else Vector3(0.008, 0.016, -0.058)
+		_wire(st, [fc_pos + Vector3(0.008, 0, -0.017), cam_mid, cam_end], 0.0009, "#3a3f46" if auto else "#00d5ff")
 	if PartGeometryLib.part_id(config, "vtx", "vtx_analog_600mw") not in ["vtx_none", "none", ""]:
 		_wire(st, [fc_pos + Vector3(-0.009, 0, 0.017), Vector3(-0.018, 0.026, 0.045), Vector3(0, 0.032, 0.062)], 0.0012, "#343a40" if auto else "#ff7a00")
 
@@ -67,7 +70,7 @@ func build_wires(parent: Node3D, config: Dictionary, motor_positions: Array, bat
 	var wires := MeshInstance3D.new()
 	wires.name = "WireMesh"
 	wires.mesh = st.commit()
-	wires.material_override = PartGeometryLib.get_vertex_color_material()
+	wires.material_override = PartGeometryLib.get_vertex_color_material(0.0, 0.85)
 	group.add_child(PartGeometryLib.no_shadow(wires))
 
 	var plug: MeshInstance3D = PartGeometryLib.make_box(Vector3(0.016, 0.008, 0.01), PartGeometryLib.get_material("#f2c230", 0.0, 0.5), xt60)
@@ -84,6 +87,14 @@ func _wire(st: SurfaceTool, points: Array, radius: float, color_hex: String) -> 
 		for s in STEPS:
 			path.append(p1.cubic_interpolate(p2, p0, p3, s / float(STEPS)))
 	path.append(points[points.size() - 1])
+	# Buang titik kembar/tidak valid agar tidak ada vertex liar
+	var clean: Array[Vector3] = []
+	for point in path:
+		if point.is_finite() and (clean.is_empty() or clean[clean.size() - 1].distance_to(point) > 0.00005):
+			clean.append(point)
+	path = clean
+	if path.size() < 2:
+		return
 
 	var rings: Array = []
 	var normal := Vector3.ZERO

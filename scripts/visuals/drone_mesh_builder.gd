@@ -25,6 +25,10 @@ var _hl_mat: StandardMaterial3D = null
 var _heat_mat: StandardMaterial3D = null
 var _tween: Tween = null
 var _wire_args: Array = []
+var _destroyed: bool = false
+var _flash_active: bool = false
+var _flash_phase: float = 0.0
+var _flash_mat: StandardMaterial3D = null
 
 func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
 	_clear()
@@ -93,12 +97,14 @@ func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
 
 	_wire_args = [positions, battery_pos, fc_pos, esc_pos, payload_pos]
 	_build_wire_group()
+	_build_flash(positions)
 
 	for group_name in _groups:
 		_base_pos[group_name] = _groups[group_name].position
 	if _exploded:
 		_apply_explode(false)
 	_refresh_overlays()
+	set_destroyed_visual(_destroyed)
 
 func _clear() -> void:
 	if _tween != null:
@@ -215,7 +221,7 @@ func _build_motors_props(positions: Array, dirs: Array, coax: bool, diameter: fl
 	var copper: StandardMaterial3D = _mat("#c46a32", 0.8, 0.35)
 	var steel: StandardMaterial3D = _mat("#cfd4da", 1.0, 0.2)
 	var blade_mat: StandardMaterial3D = _mat(_color(prop, "#22b8cf"), 0.1, 0.3)
-	var disc_mat: StandardMaterial3D = _mat(_color(prop, "#22b8cf"), 0.0, 0.8, 0.0, 0.82)
+	var disc_color: Color = PartGeometryLib.hex_to_color(_color(prop, "#22b8cf"))
 	var r: float = clampf(diameter * 0.11, 0.007, 0.022)
 	for i in positions.size():
 		var m: Vector3 = positions[i]
@@ -229,8 +235,7 @@ func _build_motors_props(positions: Array, dirs: Array, coax: bool, diameter: fl
 		var node: Node3D = PartGeometryLib.make_propeller_mesh(diameter, blades, pitch, blade_mat, int(dirs[i]))
 		node.name = "Prop%d" % i
 		node.position = base + Vector3(0, up * 0.027, 0)
-		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(diameter * 0.5, 0.001, disc_mat, Vector3.ZERO, -1.0, 24)
-		PartGeometryLib.no_shadow(disc)
+		var disc: MeshInstance3D = PartGeometryLib.make_blur_disc(diameter * 0.5, disc_color)
 		disc.visible = false
 		node.add_child(disc)
 		_put("PropsGroup", node)
@@ -318,17 +323,17 @@ func _build_vtx(folding: bool) -> void:
 	if id in ["vtx_none", "none", ""]:
 		return
 	var black: StandardMaterial3D = _mat("#17181b", 0.2, 0.5)
-	var accent: StandardMaterial3D = _mat(_color(_spec("vtx", id), "#e8590c"), 0.3, 0.4)
+	var accent: StandardMaterial3D = _mat(_color(_spec("vtx", id), "#e8590c"), 0.0, 0.85)
 	if folding:
 		for x in [-0.02, 0.02]:
 			_put_small("VtxGroup", PartGeometryLib.make_tube_between(Vector3(x, 0.028, 0.055), Vector3(x * 2.0, 0.065, 0.085), 0.0028, black))
 		return
 	var tip := Vector3(0, 0.082, 0.092)
 	var base := Vector3(0, 0.032, 0.062)
-	_put_small("VtxGroup", PartGeometryLib.make_tube_between(base, tip, 0.0018, black))
-	for i in 3:
-		var disc: MeshInstance3D = PartGeometryLib.make_cylinder(0.011 - i * 0.002, 0.0018, accent, tip + Vector3(0, i * 0.005, 0))
-		_put_small("VtxGroup", disc)
+	_put_small("VtxGroup", PartGeometryLib.make_tube_between(base, tip, 0.0022, black))
+	var cap: MeshInstance3D = PartGeometryLib.make_sphere(0.009, accent, tip)
+	cap.basis = Basis(Quaternion(Vector3.UP, (tip - base).normalized())) * Basis.from_scale(Vector3(1.0, 0.65, 1.0))
+	_put_small("VtxGroup", cap)
 
 func _build_payload(pos: Vector3) -> void:
 	var id: String = _id("payload", "none")
@@ -438,6 +443,9 @@ func _process(delta: float) -> void:
 		_hl_mat.albedo_color.a = 0.15 + 0.35 * pulse
 	if _heat_mat != null:
 		_heat_mat.albedo_color.a = 0.2 + 0.35 * pulse
+	if _flash_active and _flash_mat != null:
+		var lit: bool = fmod(_time + _flash_phase, 0.2) < 0.11
+		_flash_mat.albedo_color = Color(1.0, 0.45, 0.05) if lit else Color(0.45, 0.02, 0.0)
 
 func set_part_highlight(slot_name: String) -> void:
 	_highlight_slot = slot_name.to_lower()
@@ -480,9 +488,9 @@ func _build_receiver() -> void:
 	var spec: Dictionary = _spec("receiver", id)
 	var pos := Vector3(0, 0.012, 0.038)
 	_put("ReceiverGroup", PartGeometryLib.make_box(Vector3(0.018, 0.005, 0.012), _mat(_color(spec, "#1f6f4a"), 0.2, 0.5), pos))
-	var black: StandardMaterial3D = _mat("#17181b", 0.2, 0.5)
+	var black: StandardMaterial3D = _mat("#17181b", 0.0, 0.95)
 	for x in [-1.0, 1.0]:
-		_put_small("ReceiverGroup", PartGeometryLib.make_tube_between(pos + Vector3(x * 0.007, 0, 0.004), pos + Vector3(x * 0.038, 0.012, 0.035), 0.0009, black))
+		_put_small("ReceiverGroup", PartGeometryLib.make_tube_between(pos + Vector3(x * 0.007, 0, 0.004), pos + Vector3(x * 0.038, 0.012, 0.035), 0.0014, black))
 
 func _build_wire_group() -> void:
 	_groups["WiresGroup"] = WireHarnessBuilder.new().build_wires(self, _config, _wire_args[0], _wire_args[1], _wire_args[2], _wire_args[3], _wire_args[4])
@@ -542,3 +550,143 @@ func _apply_explode(animate: bool) -> void:
 			_tween.tween_property(_groups[group_name], "position", target, 0.35).set_trans(Tween.TRANS_CUBIC)
 		else:
 			_groups[group_name].position = target
+
+# ---------- payload siap / fuse ----------
+func _build_flash(positions: Array) -> void:
+	_add_group("FlashGroup", self)
+	if _flash_mat == null:
+		_flash_mat = StandardMaterial3D.new()
+		_flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_flash_mat.albedo_color = Color(1.0, 0.45, 0.05)
+	_put_small("FlashGroup", PartGeometryLib.make_sphere(0.008, _flash_mat, Vector3(0, -0.012, 0.018)))
+	for p in positions:
+		var m: Vector3 = p
+		if m.y >= 0.0:
+			_put_small("FlashGroup", PartGeometryLib.make_sphere(0.0055, _flash_mat, Vector3(m.x * 0.62, -0.008, m.z * 0.62)))
+	_groups["FlashGroup"].visible = _flash_active
+
+func set_payload_armed_flash(active: bool, pulse_t: float = 0.0) -> void:
+	_flash_active = active and not _destroyed
+	_flash_phase = maxf(pulse_t, 0.0)
+	if _groups.has("FlashGroup"):
+		_groups["FlashGroup"].visible = _flash_active
+
+# ---------- hancur & respawn ----------
+## Menyembunyikan grup, bukan node ini, agar pengaturan visible dari kamera tidak tertimpa.
+func set_destroyed_visual(destroyed: bool) -> void:
+	_destroyed = destroyed
+	if destroyed:
+		_flash_active = false
+	for group_name in ["FrameGroup", "MotorsGroup", "PropsGroup", "ElectronicsGroup", "BatteryGroup", "CameraGroup", "VtxGroup", "PayloadGroup", "LedsGroup", "ReceiverGroup", "WiresGroup", "FlashGroup"]:
+		if not _groups.has(group_name):
+			continue
+		var shown: bool = not destroyed
+		if group_name == "WiresGroup":
+			shown = shown and not _exploded
+		elif group_name == "FlashGroup":
+			shown = shown and _flash_active
+		_groups[group_name].visible = shown
+
+func spawn_wreck_parts(world_parent: Node3D, origin: Vector3, blast_vel: Vector3 = Vector3.UP * 8.0) -> void:
+	if world_parent == null or not is_instance_valid(world_parent) or not world_parent.is_inside_tree():
+		return
+	var floor_y: float = minf(origin.y, 0.0)
+	var query := PhysicsRayQueryParameters3D.create(origin + Vector3.UP * 0.5, origin + Vector3.DOWN * 500.0, 1 | 4 | 8 | 16)
+	var hit: Dictionary = world_parent.get_world_3d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		floor_y = (hit["position"] as Vector3).y
+	var cluster := WreckCluster.new()
+	cluster.name = "DroneWreck"
+	cluster.top_level = true
+	world_parent.add_child(cluster)
+	cluster.global_position = origin
+	var size: float = global_transform.basis.get_scale().x if is_inside_tree() else 1.0
+	var prop_color: String = _color(_spec("propeller", _id("propeller", "prop_5x43x3_freestyle")), "#22b8cf")
+	cluster.launch(floor_y - origin.y, blast_vel, size, prop_color)
+
+## Pecahan tanpa RigidBody: gravitasi, pantulan lantai, lalu bebas sendiri setelah LIFETIME.
+class WreckCluster extends Node3D:
+	const LIFETIME: float = 5.0
+	const FADE: float = 0.6
+	static var _meshes: Dictionary = {}
+
+	var _pieces: Array = []
+	var _age: float = 0.0
+	var _floor: float = 0.0
+	var _size: float = 1.0
+
+	static func _box(key: String, size: Vector3) -> BoxMesh:
+		if not _meshes.has(key):
+			var mesh := BoxMesh.new()
+			mesh.size = size
+			_meshes[key] = mesh
+		return _meshes[key]
+
+	static func _blade() -> Mesh:
+		if not _meshes.has("blade"):
+			var temp: Node3D = PartGeometryLib.make_propeller_mesh(0.127, 2, 30.0, PartGeometryLib.get_material("#22b8cf", 0.1, 0.5))
+			_meshes["blade"] = (temp.get_node("Blades") as MeshInstance3D).mesh
+			temp.free()
+		return _meshes["blade"]
+
+	func launch(floor_local: float, blast_vel: Vector3, size: float, prop_color: String) -> void:
+		_floor = floor_local
+		_size = size
+		var carbon: Material = PartGeometryLib.get_carbon_material()
+		var metal: Material = PartGeometryLib.get_material("#8a9099", 0.6, 0.5)
+		var blade_mat: Material = PartGeometryLib.get_material(prop_color, 0.1, 0.5)
+		var pack: Material = PartGeometryLib.get_material("#2b2d42", 0.15, 0.6)
+		for i in 9:
+			var mesh: Mesh
+			var mat: Material = carbon
+			if i < 4:
+				mesh = _box("arm", Vector3(0.016, 0.007, 0.095))
+			elif i < 6:
+				mesh = _blade()
+				mat = blade_mat
+			elif i == 6:
+				mesh = _box("plate", Vector3(0.05, 0.005, 0.085))
+			elif i == 7:
+				mesh = _box("pack", Vector3(0.035, 0.03, 0.07))
+				mat = pack
+			else:
+				mesh = _box("motor", Vector3(0.024, 0.018, 0.024))
+				mat = metal
+			var node := MeshInstance3D.new()
+			node.mesh = mesh
+			node.material_override = mat
+			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			node.scale = Vector3.ONE * size
+			node.rotation = Vector3(randf(), randf(), randf()) * TAU
+			# Baling-baling tampak bengkok
+			if i == 4 or i == 5:
+				node.scale = Vector3(size, size * 2.2, size * 0.7)
+			add_child(node)
+			var side := Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 9.0 + randf() * 0.5)
+			var vel: Vector3 = blast_vel * randf_range(0.35, 0.8) + side * randf_range(1.5, 4.5)
+			var spin := Vector3(randf_range(-1.0, 1.0), randf_range(-1.0, 1.0), randf_range(-1.0, 1.0)) * 14.0
+			_pieces.append({"node": node, "vel": vel, "spin": spin, "base": node.scale})
+
+	func _process(delta: float) -> void:
+		_age += delta
+		if _age >= LIFETIME:
+			queue_free()
+			return
+		var dt: float = minf(delta, 0.05)
+		var shrink: float = clampf((LIFETIME - _age) / FADE, 0.01, 1.0)
+		var rest: float = _floor + 0.012 * _size
+		for piece in _pieces:
+			var node: MeshInstance3D = piece["node"]
+			var vel: Vector3 = piece["vel"]
+			var spin: Vector3 = piece["spin"]
+			vel.y -= 9.81 * dt
+			var pos: Vector3 = node.position + vel * dt
+			if pos.y < rest:
+				pos.y = rest
+				vel = Vector3(vel.x * 0.65, absf(vel.y) * 0.35 if absf(vel.y) > 0.8 else 0.0, vel.z * 0.65)
+				spin *= 0.55
+			var rot: Vector3 = node.rotation + spin * dt
+			var base: Vector3 = piece["base"]
+			node.transform = Transform3D(Basis.from_euler(rot) * Basis.from_scale(base * shrink), pos)
+			piece["vel"] = vel
+			piece["spin"] = spin

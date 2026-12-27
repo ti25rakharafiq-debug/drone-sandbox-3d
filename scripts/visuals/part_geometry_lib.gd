@@ -97,6 +97,24 @@ static func no_shadow(mi: MeshInstance3D) -> MeshInstance3D:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return mi
 
+## Cakram blur datar tanpa sisi tebal: tidak menjadi garis terang saat dilihat menyamping.
+static func make_blur_disc(radius: float, color: Color) -> MeshInstance3D:
+	var key: String = "blur|%s" % color.to_html(false)
+	if not _mat_cache.has(key):
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = Color(color.r, color.g, color.b, 0.13)
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mat_cache[key] = mat
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 24:
+		var d0 := Vector3.RIGHT.rotated(Vector3.UP, TAU * i / 24.0) * radius
+		var d1 := Vector3.RIGHT.rotated(Vector3.UP, TAU * (i + 1) / 24.0) * radius
+		_add_tri(st, Vector3.ZERO, d0, d1, Vector3.UP)
+	return no_shadow(_instance(st.commit(), _mat_cache[key], Vector3.ZERO))
+
 static func _instance(mesh: Mesh, mat: Material, pos: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
