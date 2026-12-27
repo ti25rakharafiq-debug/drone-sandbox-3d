@@ -28,6 +28,7 @@ const DEFAULT_TUNING: Dictionary = {
 }
 
 var _config: Dictionary = {}
+var _ext_layout: Array = []
 var _tuning: Dictionary = {}
 var _mixer := MixerScript.new()
 var _board := BoardScript.new()
@@ -54,6 +55,15 @@ var _has_prev_alt: bool = false
 var _landing_time: float = 0.0
 var _debug: Dictionary = {}
 
+## Layout asli dari DronePhysicsBody (urutan dan arah motor harus sama dengan fisika).
+func set_motor_layout(layout: Array) -> void:
+    _ext_layout = layout.duplicate(true)
+    if not _config.is_empty():
+        configure(_config)
+
+func force_disarm(reason: String) -> void:
+    _disarm(reason)
+
 func configure(drone_config: Dictionary, fc_part: Dictionary = {}) -> void:
     _config = drone_config.duplicate(true)
     var part: Dictionary = fc_part
@@ -62,6 +72,14 @@ func configure(drone_config: Dictionary, fc_part: Dictionary = {}) -> void:
         var candidate: Variant = parts.get("fc", parts.get("flight_controller", {}))
         if candidate is Dictionary:
             part = candidate
+    if part.is_empty():
+        var fc_id: Variant = _config.get("fc", parts.get("fc") if parts is Dictionary else null)
+        if fc_id is String and ResourceLoader.exists("res://scripts/data/parts_catalog.gd"):
+            var catalog: Variant = load("res://scripts/data/parts_catalog.gd").new()
+            var found: Variant = catalog.call("get_part", "fc", fc_id)
+            part = found if found is Dictionary else {"id": fc_id}
+            if catalog is Node:
+                catalog.free()
     _has_gps = _feature(part, "has_gps")
     _has_baro = _feature(part, "has_baro")
     _has_flow = _feature(part, "has_optical_flow")
@@ -70,7 +88,7 @@ func configure(drone_config: Dictionary, fc_part: Dictionary = {}) -> void:
     _merge(_tuning, _config.get("tuning", {}))
 
     var count: int = int(_config.get("motor_count", 4))
-    var layout: Array = _config.get("motor_layout", [])
+    var layout: Array = _ext_layout if not _ext_layout.is_empty() else _config.get("motor_layout", [])
     if layout.is_empty():
         for i: int in count:
             var a: float = TAU * (float(i) + 0.5) / float(count)
@@ -78,7 +96,7 @@ func configure(drone_config: Dictionary, fc_part: Dictionary = {}) -> void:
     _config["motor_layout"] = layout
     _config["motor_count"] = layout.size()
 
-    var wiring: Dictionary = _config.get("wiring", {})
+    var wiring: Dictionary = _config.get("wiring", {"auto_wired": true})
     _board.motor_count = layout.size()
     _board.configure(part, wiring)
     _report = _board.validate_wiring()
@@ -162,7 +180,7 @@ func _update_arming(cmd: Dictionary, throttle: float, signal_ok: bool) -> void:
         if not _armed:
             _block_reason = "Sinyal RC hilang"
         return
-    var switch_on: bool = bool(cmd.get("arm", false))
+    var switch_on: bool = bool(cmd.get("arm", cmd.get("armed", false)))
     var rising: bool = switch_on and not _prev_arm_switch
     _prev_arm_switch = switch_on
     if not switch_on:
@@ -175,7 +193,7 @@ func _update_arming(cmd: Dictionary, throttle: float, signal_ok: bool) -> void:
         var errors: Array = _report.get("errors", [])
         _block_reason = "Wiring: " + (str(errors[0]) if not errors.is_empty() else "belum dikonfigurasi")
     elif throttle >= 0.12:
-        _block_reason = "Turunkan throttle di bawah 12%, lalu arm ulang"
+        _block_reason = "Turunkan throttle ke bawah 12% dulu"
     else:
         reset_controllers()
         _armed = true
@@ -218,6 +236,8 @@ func compute_motor_outputs(sensors: Dictionary, cmd: Dictionary, dt: float) -> A
     var throttle: float = clampf(float(cmd.get("throttle", 0.0)), 0.0, 1.0)
     var pos: Vector3 = sensors.get("pos", Vector3.ZERO)
     var was_armed: bool = _armed
+    if cmd.get("home_position") is Vector3:
+        set_home_position(cmd["home_position"])
     _update_arming(cmd, throttle, signal_ok)
     if _armed and not was_armed and not _home_set and sensors.has("pos"):
         set_home_position(pos)
@@ -241,7 +261,10 @@ func compute_motor_outputs(sensors: Dictionary, cmd: Dictionary, dt: float) -> A
     _prev_alt = alt
     _has_prev_alt = true
 
-    var requested: String = str(cmd.get("mode", "ANGLE")).to_upper()
+    var raw_mode: Variant = cmd.get("flight_mode", cmd.get("mode", "ANGLE"))
+    var requested: String = str(raw_mode).to_upper()
+    if raw_mode is int or raw_mode is float:
+        requested = ["ANGLE", "HORIZON", "ACRO"][clampi(int(raw_mode), 0, 2)]
     _mode = requested if requested in ["ACRO", "ANGLE", "HORIZON"] else "ANGLE"
 
     if not _armed:
@@ -261,7 +284,8 @@ func compute_motor_outputs(sensors: Dictionary, cmd: Dictionary, dt: float) -> A
         _mode = "LAND"
 
     var tilt_cos: float = cos(roll) * cos(pitch)
-    var altitude_ok: bool = _has_baro or (_has_flow and alt < 8.0)
+    var agl: float = float(sensors.get("agl_m", alt))
+    var altitude_ok: bool = _has_baro or (_has_flow and agl < 8.0)
     var limit: float = deg_to_rad(clampf(float(_tuning["angle_limit_deg"]), 35.0, 45.0))
     var sp_roll: float = 0.0
     var sp_pitch: float = 0.0
@@ -296,7 +320,7 @@ func compute_motor_outputs(sensors: Dictionary, cmd: Dictionary, dt: float) -> A
             thr = float(_tuning["hover_throttle"]) * 0.9
         if landing:
             _landing_time += dt
-            var height: float = pos.y - _home.y if _mode == "RTH" else alt
+            var height: float = pos.y - _home.y if _mode == "RTH" else agl
             if (height < 0.2 and absf(vz) < 0.3) or _landing_time > 60.0:
                 _disarm("Mendarat otomatis (%s)" % _mode)
                 return idle
@@ -317,7 +341,7 @@ func compute_motor_outputs(sensors: Dictionary, cmd: Dictionary, dt: float) -> A
                 sp_roll = lerpf(sp_roll, _rate(s_roll, "roll"), blend)
                 sp_pitch = lerpf(sp_pitch, _rate(s_pitch, "pitch"), blend)
 
-        var hold: bool = _mode != "ACRO" and altitude_ok and alt > 0.3 and throttle >= 0.45 and throttle <= 0.55
+        var hold: bool = _mode != "ACRO" and altitude_ok and agl > 0.3 and throttle >= 0.45 and throttle <= 0.55
         if hold:
             if not _alt_hold:
                 _alt_target = alt

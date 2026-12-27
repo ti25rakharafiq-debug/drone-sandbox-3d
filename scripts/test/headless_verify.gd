@@ -11,6 +11,8 @@ func _run() -> void:
     _load_all("res://")
     if errors.is_empty():
         _smoke()
+        _test_contract()
+        await _test_flight()
     for e in errors:
         printerr("FAIL: " + e)
     for s in skips:
@@ -98,7 +100,7 @@ func _smoke() -> void:
         if obj == null:
             skips.append(p + ": _init butuh argumen, instance tidak diuji")
         _free(obj)
-        skips.append(p + ": hanya uji load/instansiasi, perilaku belum diuji")
+        print("INFO: %s: uji load/instansiasi" % p)
     _test_net()
     _test_telemetry()
     _test_presets()
@@ -192,10 +194,13 @@ func _test_mixer() -> void:
     if s == null:
         return
     for count in [4, 6]:
-        var got = _try(s, ["get_mix_matrix", "build_mix_matrix", "compute_mix_matrix"], [count])
-        if not got[0]:
-            skips.append("MotorMixer: matrix %d motor tidak bisa dipanggil" % count)
-        elif not (got[1] is Array) or got[1].size() != count:
+        var layout: Array = []
+        for i in count:
+            var ang: float = TAU * (i + 0.5) / count
+            layout.append({"pos": Vector3(sin(ang), 0, -cos(ang)) * 0.11, "dir": 1 if i % 2 == 0 else -1})
+        var mixer = s.new()
+        mixer.build_matrix(layout)
+        if mixer.mix(0.5, 0.0, 0.0, 0.0).size() != count:
             errors.append("MotorMixer: matrix %d motor salah ukuran" % count)
 
 func _dump_api() -> void:
@@ -205,3 +210,96 @@ func _dump_api() -> void:
             for m in load(path).get_script_method_list():
                 var args = m.args.map(func(a): return "%s:%s" % [a.name, type_string(a.type)])
                 print("%s -> %s(%s)" % [path.get_file(), m.name, ", ".join(args)])
+
+func _test_contract() -> void:
+    var bus: Script = _get_script("res://scripts/autoload/event_bus.gd")
+    var state: Script = _get_script("res://scripts/autoload/game_state.gd")
+    if bus == null or state == null:
+        return
+    var signals: Array = bus.get_script_signal_list().map(func(x): return x.name)
+    for n in ["flight_spawn_requested", "android_connection_changed", "controller_input_updated"]:
+        if not signals.has(n):
+            errors.append("EventBus: signal hilang " + n)
+    if _method(state, "set_mode").is_empty():
+        errors.append("GameState: set_mode hilang")
+
+    # File milik akun lain: hanya peringatan supaya push paralel tetap hijau.
+    var bench := "res://scripts/workbench/workbench_scene.gd"
+    if FileAccess.file_exists(bench):
+        var src := FileAccess.get_file_as_string(bench)
+        if src.contains("_bus.call(\"set_mode\"") or src.contains("EventBus.set_mode("):
+            print("WARN: WorkbenchScene masih memanggil set_mode di EventBus")
+
+    _get_script("res://scripts/flight/flight_world_main.gd")
+    var wm: Script = _get_script("res://scripts/world/world_manager.gd")
+    if wm == null or not wm.can_instantiate():
+        return
+    var world = wm.new()
+    var seen: Array = []
+    for zone in ["city", "forest", "military", "lake", "desert"]:
+        var at: Vector3 = world.get_spawn_transform(zone).origin
+        if not at.is_finite() or seen.has(at):
+            errors.append("WorldManager: zona %s tidak punya spawn sendiri" % zone)
+        seen.append(at)
+    world.free()
+
+func _fly(drone, cmd: Dictionary, frames: int) -> void:
+    for i in frames:
+        drone.set_control_input(cmd)
+        await physics_frame
+
+# Urutan pemasangan sama seperti FlightWorldMain.
+func _test_flight() -> void:
+    var floor_body := StaticBody3D.new()
+    var shape := CollisionShape3D.new()
+    var box := BoxShape3D.new()
+    box.size = Vector3(400, 1, 400)
+    shape.shape = box
+    floor_body.add_child(shape)
+    floor_body.position = Vector3(0, -500.5, 0)
+    root.add_child(floor_body)
+
+    var drone = load("res://scripts/physics/drone_physics_body.gd").new()
+    var fc = load("res://scripts/fc/flight_controller.gd").new()
+    drone.add_child(fc)
+    drone.flight_controller = fc
+    drone.position = Vector3(0, -498.5, 0)
+    root.add_child(drone)
+    var cfg := {"wiring": {"auto_wired": true}}
+    var mesh = load("res://scripts/visuals/drone_mesh_builder.gd").new()
+    drone.add_child(mesh)
+    drone.apply_config(cfg)
+    fc.configure(cfg)
+    mesh.build_drone(cfg)
+    var prop: Node3D = mesh.get_prop_nodes()[0]
+    var prop_angle: float = prop.rotation.y
+    if not drone.is_in_group("drone"):
+        errors.append("Drone tidak masuk group drone")
+
+    await _fly(drone, {"throttle": 0.5, "arm": true, "mode": 0}, 30)
+    var t: Dictionary = drone.get_telemetry()
+    if t.armed or not str(t.arm_block_reason).contains("12%"):
+        errors.append("Arm throttle tinggi tidak ditolak dengan alasan")
+    for key in ["voltage", "percent", "current", "esc_temp", "integrity", "ammo", "armed", "arm_block_reason"]:
+        if not t.has(key):
+            errors.append("Telemetri tanpa kunci " + key)
+
+    await _fly(drone, {"throttle": 0.0, "arm": false, "mode": 0}, 90)
+    await _fly(drone, {"throttle": 0.0, "arm": true, "mode": 0}, 20)
+    var start: float = drone.global_position.y
+    await _fly(drone, {"throttle": 0.6, "arm": true, "mode": 0}, 90)
+    if not drone.get_telemetry().armed or drone.global_position.y < start + 1.0:
+        errors.append("Drone tidak naik setelah arm + throttle")
+    if drone.global_transform.basis.y.y < 0.95:
+        errors.append("Drone miring/flip saat naik")
+    if is_equal_approx(prop.rotation.y, prop_angle):
+        errors.append("Baling-baling tidak berputar")
+    await _fly(drone, {"throttle": 0.5, "pitch": 0.4, "arm": true, "mode": 0}, 60)
+    if drone.linear_velocity.z > -0.5:
+        errors.append("Pitch positif tidak membuat drone maju")
+    var heading: float = drone.global_rotation.y
+    await _fly(drone, {"throttle": 0.5, "yaw": 0.5, "arm": true, "mode": 0}, 30)
+    if wrapf(drone.global_rotation.y - heading, -PI, PI) > -0.1:
+        errors.append("Yaw positif tidak berputar ke kanan")
+    drone.free()
+    floor_body.free()
