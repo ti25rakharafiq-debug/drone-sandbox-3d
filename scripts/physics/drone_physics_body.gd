@@ -42,17 +42,13 @@ var _block_reason: String = "Belum arm"
 var _prev_arm_switch: bool = false
 var _home: Vector3 = Vector3.ZERO
 var _home_set: bool = false
-var _visual_nodes: Array[Node] = []
 
 func _init() -> void:
     add_to_group("drone")
     collision_layer = 2
     collision_mask = 1 | 4 | 8 | 16 | 32
-    child_entered_tree.connect(_register_visual)
-    child_exiting_tree.connect(_unregister_visual)
     contact_monitor = true
     max_contacts_reported = 8
-    # CCD tetap aktif: box drone tipis (7 cm) dan bisa menembus dinding saat cepat.
     continuous_cd = true
     can_sleep = false
     linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
@@ -73,19 +69,6 @@ func _ready() -> void:
         box.size = Vector3(r * 2.0, 0.07, r * 2.0)
         shape.shape = box
         add_child(shape)
-    _cache_visuals()
-
-# ---------- cache visual ----------
-func _register_visual(node: Node) -> void:
-    if node.has_method("get_prop_nodes") and node.has_method("update_visuals") and not _visual_nodes.has(node):
-        _visual_nodes.append(node)
-
-func _unregister_visual(node: Node) -> void:
-    _visual_nodes.erase(node)
-
-func _cache_visuals() -> void:
-    for child in get_children():
-        _register_visual(child)
 
 # ---------- konfigurasi ----------
 ## Dipakai FlightWorldMain; mempertahankan flight_controller yang sudah dipasang.
@@ -215,7 +198,6 @@ func configure(drone_config: Dictionary, flight_controller_node: Node = null) ->
     _reset_systems()
     _recompute_mass()
     _configured = true
-    _cache_visuals()
     if _has_fc() and flight_controller.has_method("set_motor_layout"):
         var layout: Array = []
         for i in range(_motor_pos.size()):
@@ -326,12 +308,6 @@ func _ray_distance(from: Vector3, length: float, mask: int) -> float:
         return -1.0
     return from.distance_to(hit["position"])
 
-## Ray ground effect per motor hanya perlu bila ada permukaan dekat di bawah drone.
-## _agl hanya melihat layer 1|4, jadi kendaraan/tank (8|16) dicek dengan satu ray pendek.
-func _near_ground(origin: Vector3, ground_len: float) -> bool:
-    var reach: float = ground_len + 0.5
-    return _agl < reach or _ray_distance(origin, reach, 8 | 16) >= 0.0
-
 func step_physics_manual(delta: float) -> void:
     if not is_inside_tree() or not _configured or freeze:
         return
@@ -374,12 +350,11 @@ func step_physics_manual(delta: float) -> void:
     var prop_health: Array = []
     var ground: Array = []
     var ground_len: float = propulsion.prop_diameter * 1.5
-    var near_ground: bool = _near_ground(xf.origin, ground_len)
     for i in range(_motor_pos.size()):
         motor_health.append(damage_model.get_motor_health(i) * damage_model.get_component("esc"))
         prop_health.append(damage_model.get_prop_health(i))
         var lp: Vector3 = _motor_pos[i]
-        ground.append(_ray_distance(xf.origin + basis_w * lp, ground_len, 1 | 4 | 8 | 16) if near_ground else -1.0)
+        ground.append(_ray_distance(xf.origin + basis_w * lp, ground_len, 1 | 4 | 8 | 16))
 
     var wind_now: Vector3 = propulsion.wind_at(_wind, _agl, dt)
     var outputs: Array = _motor_commands(dt, basis_w)
@@ -432,8 +407,8 @@ func step_physics_manual(delta: float) -> void:
 
 ## Baling-baling dan LED DroneMeshBuilder digerakkan dengan RPM asli.
 func _animate_visual(dt: float) -> void:
-    for child in _visual_nodes:
-        if is_instance_valid(child):
+    for child in get_children():
+        if child.has_method("get_prop_nodes") and child.has_method("update_visuals"):
             child.call("update_visuals", _rpms, dt, _armed,
                 damage_model.get_overall_integrity(), battery.esc_temp_c)
 
