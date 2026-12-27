@@ -3,7 +3,16 @@ extends Control
 
 const WORLD_HALF := 1800.0
 const BIOME_PATH := "res://scripts/world/biome_layout.gd"
-const BIOME_CELLS := 72
+const BIOME_CELLS := 128
+# Cadangan bila konstanta landmark belum ada di BiomeLayout.
+const LANDMARKS := [
+    ["PIRAMIDA", "PYRAMID_CENTER", Vector2(1150, -1120), Color(1.0, 0.85, 0.35), 3],
+    ["CANDI", "CANDI_CENTER", Vector2(-960, -960), Color(0.9, 0.6, 0.45), 4],
+    ["OASIS", "OASIS_CENTER", Vector2(700, -700), Color(0.35, 0.95, 0.8), 0],
+    ["DANAU", "LAKE_CENTER", Vector2(-816, 544), Color(0.6, 0.85, 1.0), 0],
+    ["MILITER", "MILITARY_CENTER", Vector2(816, 578), Color(1.0, 0.45, 0.4), 4],
+    ["KOTA", "CITY_CENTER", Vector2(0, 0), Color(0.95, 0.95, 0.95), 0],
+]
 const BLAST_SEC := 2.5
 const BIOME_COLORS := {
     "city": Color(0.52, 0.52, 0.56),
@@ -57,6 +66,8 @@ const REDRAW_INTERVAL := 1.0 / 14.0
 # Peta biome dibakar sekali lalu dipakai ulang sebagai satu tekstur.
 static var _biome_texture: ImageTexture = null
 static var _biome_tried := false
+static var _roads: Array = []
+static var _marks: Array = []
 
 var _blasts: Array[Dictionary] = []
 
@@ -65,6 +76,7 @@ func _init() -> void:
     custom_minimum_size = Vector2(170, 170)
     mouse_filter = Control.MOUSE_FILTER_IGNORE
     clip_contents = true
+    texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 
 
 func _ready() -> void:
@@ -80,11 +92,17 @@ static func _bake_biomes() -> void:
     var layout: Variant = load(BIOME_PATH)
     if not (layout is GDScript):
         return
-    var found := false
+    var methods := {}
     for info in layout.get_script_method_list():
-        if info["name"] == "get_weights":
-            found = true
-    if not found:
+        methods[info["name"]] = true
+    if methods.has("get_highways"):
+        _roads = layout.call("get_highways")
+    var constants: Dictionary = layout.get_script_constant_map()
+    _marks.clear()
+    for item in LANDMARKS:
+        var spot: Variant = constants.get(item[1], item[2])
+        _marks.append([item[0], spot if spot is Vector2 else item[2], item[3], item[4]])
+    if not methods.has("get_weights"):
         return
     var image := Image.create(BIOME_CELLS, BIOME_CELLS, false, Image.FORMAT_RGBA8)
     var cell := WORLD_HALF * 2.0 / BIOME_CELLS
@@ -104,7 +122,7 @@ static func _bake_biomes() -> void:
                 if total > 0.001:
                     mix /= total
                     color = Color(mix.x, mix.y, mix.z)
-            color.a = 0.85
+            color.a = 0.92
             image.set_pixel(px, py, color)
     _biome_texture = ImageTexture.create_from_image(image)
 
@@ -198,43 +216,70 @@ func _map(world: Vector3) -> Vector2:
     return uv.clamp(Vector2(0.02, 0.02), Vector2(0.98, 0.98)) * size
 
 
-func _draw_zones() -> void:
-    var half := size * (90.0 / (WORLD_HALF * 2.0))
+func _map_xz(point: Vector2) -> Vector2:
+    return _map(Vector3(point.x, 0.0, point.y))
+
+
+func _draw_roads() -> void:
+    for line in _roads:
+        var points := PackedVector2Array()
+        for p in line:
+            points.append(_map_xz(p))
+        if points.size() < 2:
+            continue
+        draw_polyline(points, Color(0.08, 0.08, 0.08, 0.85), 2.6, true)
+        draw_polyline(points, Color(0.88, 0.86, 0.78, 0.95), 1.2, true)
+
+
+func _draw_marker(at: Vector2, color: Color, sides: int) -> void:
+    var dark := Color(0, 0, 0, 0.85)
+    if sides < 3:
+        draw_circle(at, 3.2, dark)
+        draw_circle(at, 2.2, color)
+        return
+    for pass_data in [[4.6, dark], [3.2, color]]:
+        var points := PackedVector2Array()
+        for i in sides:
+            var angle := TAU * float(i) / float(sides) - PI * 0.5
+            points.append(at + Vector2(cos(angle), sin(angle)) * pass_data[0])
+        draw_colored_polygon(points, pass_data[1])
+
+
+func _draw_landmarks() -> void:
     var font: Font = ThemeDB.fallback_font
-    var drawn := {}
     var used: Array[Rect2] = []
-    for key in zones:
-        var point: Variant = zones[key]
-        if not (point is Vector3):
-            continue
-        var id := canonical_zone(str(key))
-        if drawn.has(id):
-            continue
-        drawn[id] = true
-        var center := _map(point)
-        if _biome_texture == null:
-            # Cadangan tanpa BiomeLayout: bercak bulat per zona.
-            draw_circle(center, maxf(half.x * 2.5, 9.0), ZONE_COLORS.get(id, Color.GRAY))
-        var text: String = ZONE_LABELS.get(id, id.to_upper())
+    for mark in _marks:
+        var at := _map_xz(mark[1])
+        _draw_marker(at, mark[2], mark[3])
+        var text: String = mark[0]
         var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE).x
-        var at := Vector2(
-            clampf(center.x - width * 0.5, 2.0, maxf(size.x - width - 2.0, 2.0)),
-            clampf(center.y + 3.0, LABEL_SIZE + 1.0, size.y - 18.0))
-        var area := Rect2(at - Vector2(0.0, LABEL_SIZE), Vector2(width, LABEL_SIZE + 2.0))
+        var pos := Vector2(clampf(at.x - width * 0.5, 2.0, maxf(size.x - width - 2.0, 2.0)),
+            clampf(at.y + LABEL_SIZE + 4.0, LABEL_SIZE + 1.0, size.y - 18.0))
+        var area := Rect2(pos - Vector2(0.0, LABEL_SIZE), Vector2(width, LABEL_SIZE + 2.0))
         for other in used:
             if area.intersects(other):
-                at.y = other.position.y + other.size.y + LABEL_SIZE
-                area.position.y = at.y - LABEL_SIZE
+                pos.y = clampf(at.y - 5.0, LABEL_SIZE + 1.0, size.y - 18.0)
+                area.position.y = pos.y - LABEL_SIZE
         used.append(area)
-        draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, 3, Color.BLACK)
-        draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, Color.WHITE)
+        draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, 3, Color.BLACK)
+        draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, Color.WHITE)
+
+
+func _draw_zones() -> void:
+    for key in zones:
+        var point: Variant = zones[key]
+        if point is Vector3:
+            draw_circle(_map(point), 9.0, ZONE_COLORS.get(canonical_zone(str(key)), Color.GRAY))
 
 
 func _draw() -> void:
     draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.05, 0.03, 0.65))
     if _biome_texture != null:
         draw_texture_rect(_biome_texture, Rect2(Vector2.ZERO, size), false)
-    _draw_zones()
+    else:
+        _draw_zones()
+    _draw_roads()
+    _draw_landmarks()
     for blast in _blasts:
         var t: float = blast["age"] / BLAST_SEC
         var at := _map(blast["pos"])

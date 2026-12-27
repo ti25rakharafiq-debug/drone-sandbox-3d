@@ -17,13 +17,18 @@ class Horizon extends Control:
 
     func _draw() -> void:
         var c := size * 0.5
-        var col := Color(0.6, 1.0, 0.7, 0.8)
-        for offset in [Vector2(14, 0), Vector2(-14, 0), Vector2(0, 14), Vector2(0, -14)]:
-            draw_line(c + offset * 0.4, c + offset, col, 1.5)
+        var col := Color(0.75, 1.0, 0.85, 0.55)
+        for offset in [Vector2(10, 0), Vector2(-10, 0), Vector2(0, 10), Vector2(0, -10)]:
+            draw_line(c + offset * 0.4, c + offset, col, 1.5, true)
         var shift := Vector2(0.0, clampf(pitch, -1.0, 1.0) * size.y * 0.3).rotated(roll)
         var along := Vector2.RIGHT.rotated(roll)
-        draw_line(c + shift + along * 40.0, c + shift + along * 140.0, col, 1.0)
-        draw_line(c + shift - along * 40.0, c + shift - along * 140.0, col, 1.0)
+        var down := along.orthogonal() * -1.0
+        var faint := Color(col.r, col.g, col.b, 0.32)
+        for side in [-1.0, 1.0]:
+            var inner: Vector2 = c + shift + along * (34.0 * side)
+            var outer: Vector2 = c + shift + along * (62.0 * side)
+            draw_line(inner, outer, faint, 1.0, true)
+            draw_line(outer, outer + down * 4.0, faint, 1.0, true)
 
 
 class Grain extends Control:

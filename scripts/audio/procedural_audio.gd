@@ -39,6 +39,8 @@ var _p2: float = 0.0
 var _p3: float = 0.0
 var _noise_lp: float = 0.0
 var _hum_lp: float = 0.0
+var _hum_lp2: float = 0.0
+var _p4: float = 0.0
 var _last_boom_ms: int = -10000
 
 
@@ -206,12 +208,17 @@ func _hum_sample(dt: float) -> float:
     _p2 = fmod(_p2 + f * 1.013 * dt, 1.0)
     _p3 = fmod(_p3 + f * 2.99 * dt, 1.0)
     _noise_lp += (randf_range(-1.0, 1.0) - _noise_lp) * 0.35
+    # 0 di bawah ~65% throttle, 1 di 100%: meredam desis dan menambah badan.
+    var high := smoothstep(0.65, 1.0, _rpm)
+    _p4 = fmod(_p4 + f * 0.5 * dt, 1.0)
     var saw := (_p1 * 2.0 - 1.0) * 0.45 + (_p2 * 2.0 - 1.0) * 0.35
-    var harm := (_p3 * 2.0 - 1.0) * (0.08 + _rpm * 0.1)
-    var raw := saw + harm + _noise_lp * (0.15 + _rpm * 0.18)
-    # Low-pass menguat saat throttle tinggi agar whine tidak menusuk.
-    _hum_lp += (raw - _hum_lp) * lerpf(0.9, 0.5, _rpm * _rpm)
-    return _hum_lp * _hum_amp
+    var harm := (_p3 * 2.0 - 1.0) * (0.08 + _rpm * 0.1) * (1.0 - 0.6 * high)
+    var warm := sin(_p4 * TAU) * 0.22 * high
+    var raw := saw + harm + _noise_lp * (0.15 + _rpm * 0.18) * (1.0 - 0.35 * high)
+    # Low-pass dua tahap: tahap kedua hanya terasa di throttle tinggi.
+    _hum_lp += (raw - _hum_lp) * lerpf(0.9, 0.45, _rpm * _rpm)
+    _hum_lp2 += (_hum_lp - _hum_lp2) * lerpf(1.0, 0.5, high)
+    return (_hum_lp2 * (1.0 + 0.12 * high) + warm) * _hum_amp
 
 
 func _voice_sample(v: Voice, dt: float) -> float:

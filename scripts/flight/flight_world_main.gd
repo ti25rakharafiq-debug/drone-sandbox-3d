@@ -5,6 +5,8 @@ const KeyboardScript = preload("res://scripts/flight/keyboard_fallback.gd")
 const CameraScript = preload("res://scripts/flight/camera_rig.gd")
 const HudScript = preload("res://scripts/flight/flight_hud.gd")
 const Minimap = preload("res://scripts/flight/minimap_widget.gd")
+const TerrainScript = preload("res://scripts/world/terrain_chunk_builder.gd")
+const Layout = preload("res://scripts/world/biome_layout.gd")
 
 const PATHS := {
     "world": "res://scripts/world/world_manager.gd",
@@ -44,8 +46,17 @@ const FAST_IMPACT_SPEED := 9.0
 const SPAWN_GRACE_MS := 800
 const EXPLOSION_FX_PATH := "res://scripts/combat/explosion_fx.gd"
 const WRECK_REASON := "Drone meledak - tekan Respawn"
-const BEACON_MIN_HEIGHT := 25.0
+const BEACON_MIN_HEIGHT := 12.0
 const BEACON_MAX_WIDTH := 3.0
+const SPAWN_CLEARANCE := 2.2
+const SETTLE_FRAMES := 4
+const SPAWN_SEARCH_RADII: Array[float] = [0.0, 6.0, 12.0, 20.0, 32.0]
+const FALL_THROUGH_DEPTH := 0.6
+const TANK_TARGET := 6
+const TANK_PATH := "res://scripts/entities/tank_actor.gd"
+# Titik jaga di dalam MILITARY_RECT. Dua pertama mengapit gerbang barat, di luar badan jalan.
+const TANK_POSTS: Array[Vector2] = [Vector2(540, 556), Vector2(540, 600), Vector2(660, 360),
+    Vector2(980, 380), Vector2(980, 780), Vector2(660, 790), Vector2(900, 660), Vector2(740, 480)]
 
 var zones := {
     "city": Vector3(0, 2, 0),
@@ -112,6 +123,11 @@ var _blast_velocity := Vector3.ZERO
 var _wreck_root: Node3D = null
 var _spawn_ms := 0
 var _restore_cam_mode := ""
+var _terrain: Variant = null
+var _own_terrain: Variant = null
+var _seed_used := DEFAULT_SEED
+var _settle_frames := 0
+var _guards_pending := false
 
 
 func _ready() -> void:
@@ -364,19 +380,25 @@ func _build_world() -> void:
     _world = _add_system("world", [])
     _impact = null
     if _world != null:
-        _world.build_world(active_zone, _world_seed())
+        _seed_used = _world_seed()
+        _world.build_world(active_zone, _seed_used)
+        _terrain = _resolve_terrain()
         _impact = _world.get_impact_system()
         for zone_name in zones.keys():
             var spawn: Transform3D = _world.get_spawn_transform(zone_name)
-            zones[zone_name] = spawn.origin
+            var origin := spawn.origin
+            origin.y = _ground_y(origin.x, origin.z, origin.y - SPAWN_CLEARANCE) + SPAWN_CLEARANCE
+            zones[zone_name] = origin
             _zone_yaw[zone_name] = spawn.basis.get_euler().y
     _home = zones[active_zone]
     _home_yaw = _zone_yaw.get(active_zone, 0.0)
 
     if _world == null:
+        _terrain = null
         _add_fallback_ground()
     else:
-        _soften_beacons()
+        _remove_beacons()
+        _guards_pending = true
     if find_children("*", "DirectionalLight3D", true, false).is_empty():
         var sun := DirectionalLight3D.new()
         sun.rotation_degrees = Vector3(-55, 30, 0)
@@ -384,33 +406,225 @@ func _build_world() -> void:
         _systems.append(sun)
 
 
-# Tiang putih tinggi dan kurus diubah jadi penanda tipis transparan. Dijalankan sekali per dunia.
-func _soften_beacons() -> void:
-    var soft := StandardMaterial3D.new()
-    soft.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-    soft.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-    soft.albedo_color = Color(0.55, 0.85, 1.0, 0.28)
-    var changed := 0
+# Tiang putih vertikal di area kota disembunyikan. Dijalankan sekali per dunia.
+func _remove_beacons() -> void:
+    var hidden := 0
     for node in _world.find_children("*", "MeshInstance3D", true, false):
         var visual := node as MeshInstance3D
         if visual.mesh == null or visual.mesh.get_surface_count() == 0:
             continue
+        var at := visual.global_position
+        if Vector2(at.x, at.z).distance_to(Layout.CITY_CENTER) > Layout.SUBURB_RADIUS:
+            continue
         var extent := visual.mesh.get_aabb().size * visual.global_transform.basis.get_scale().abs()
         if extent.y < BEACON_MIN_HEIGHT or maxf(extent.x, extent.z) > BEACON_MAX_WIDTH:
             continue
-        var material := visual.get_active_material(0) as BaseMaterial3D
-        if material == null:
+        if not str(visual.name).to_lower().contains("beacon"):
+            var material := visual.get_active_material(0) as BaseMaterial3D
+            if material == null:
+                continue
+            # Hanya yang menyala/unshaded/transparan, supaya antena atap biasa tetap ada.
+            var glowing := material.emission_enabled \
+                or material.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED \
+                or material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+            var color := material.emission if material.emission_enabled else material.albedo_color
+            if not glowing or color.v < 0.8 or color.s > 0.5:
+                continue
+        visual.visible = false
+        hidden += 1
+    if hidden > 0:
+        print("[Flight] Tiang beacon disembunyikan: %d" % hidden)
+
+
+# ---------- Terrain dan spawn aman ----------
+
+# Pakai builder milik WorldManager bila ada; kalau tidak, buat sendiri sekali.
+func _resolve_terrain() -> Variant:
+    for info in _world.get_property_list():
+        var value: Variant = _world.get(info["name"])
+        if value is Object and is_instance_valid(value) and value.get_script() == TerrainScript:
+            return value
+    if _own_terrain == null:
+        _own_terrain = TerrainScript.new()
+    return _own_terrain
+
+
+func _ground_y(x: float, z: float, fallback: float = 0.0) -> float:
+    if _terrain == null:
+        return fallback
+    var height: float = _terrain.sample_height(x, z, _seed_used)
+    return height
+
+
+# Cari titik dekat "at" yang tidak berada di dalam pohon/rumah (yang punya collision).
+func _safe_spawn(at: Vector3) -> Vector3:
+    var space := get_world_3d().direct_space_state
+    var skip: Array[RID] = []
+    if _drone is CollisionObject3D:
+        skip.append((_drone as CollisionObject3D).get_rid())
+    var probe := SphereShape3D.new()
+    probe.radius = 1.2
+    var fallback := at
+    for radius in SPAWN_SEARCH_RADII:
+        var steps := 1 if radius == 0.0 else 8
+        for i in steps:
+            var angle := TAU * float(i) / float(steps)
+            var x: float = at.x + cos(angle) * radius
+            var z: float = at.z + sin(angle) * radius
+            var ground := _ground_y(x, z, at.y - SPAWN_CLEARANCE)
+            var ray := PhysicsRayQueryParameters3D.create(
+                Vector3(x, ground + 60.0, z), Vector3(x, ground - 5.0, z))
+            ray.exclude = skip
+            var hit := space.intersect_ray(ray)
+            var surface := ground
+            if not hit.is_empty():
+                var hit_pos: Vector3 = hit["position"]
+                surface = maxf(ground, hit_pos.y)
+            if radius == 0.0:
+                fallback = Vector3(x, surface + SPAWN_CLEARANCE, z)
+            if surface - ground > 0.6:
+                continue
+            var point := Vector3(x, surface + SPAWN_CLEARANCE, z)
+            var query := PhysicsShapeQueryParameters3D.new()
+            query.shape = probe
+            query.transform = Transform3D(Basis.IDENTITY, point)
+            query.exclude = skip
+            if space.intersect_shape(query, 1).is_empty():
+                return point
+    return fallback
+
+
+func _place_drone(at: Vector3) -> void:
+    _drone.global_position = at
+    var body := _drone as RigidBody3D
+    if body != null:
+        body.linear_velocity = Vector3.ZERO
+        body.angular_velocity = Vector3.ZERO
+    _last_pos = at
+    _speed = 0.0
+
+
+# Dipanggil setelah collision terrain terdaftar di physics server.
+func _finish_spawn() -> void:
+    if _guards_pending:
+        _guards_pending = false
+        _reinforce_military()
+    _home = _safe_spawn(_home)
+    _place_drone(_home)
+    for target in [_drone, _fc]:
+        _call_any(target, ["set_home_position", "set_home"], [_home])
+    var body := _drone as RigidBody3D
+    if body != null:
+        body.freeze = false
+    _spawn_ms = Time.get_ticks_msec()
+
+
+# Jaring pengaman: trimesh terrain satu sisi, jadi drone yang lolos diangkat lagi.
+func _guard_fall_through() -> void:
+    if _wrecked or _terrain == null:
+        return
+    var pos := _drone.global_position
+    var ground := _ground_y(pos.x, pos.z)
+    if pos.y < ground - FALL_THROUGH_DEPTH:
+        _place_drone(Vector3(pos.x, ground + SPAWN_CLEARANCE, pos.z))
+
+
+# ---------- Penjaga markas militer ----------
+
+func _reinforce_military() -> void:
+    var count := 0
+    var script: Variant = null
+    for node in get_tree().get_nodes_in_group("damageable"):
+        if Minimap.classify(node) != "tank" or not Minimap.is_alive(node) or not (node is Node3D):
             continue
-        var color := material.albedo_color
-        if material.emission_enabled:
-            color = material.emission
-        if color.v < 0.8 or color.s > 0.15:
-            continue
-        visual.material_override = soft
-        visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-        changed += 1
-    if changed > 0:
-        print("[Flight] Beacon putih dihaluskan: %d" % changed)
+        var at: Vector3 = (node as Node3D).global_position
+        if Layout.MILITARY_RECT.has_point(Vector2(at.x, at.z)):
+            count += 1
+        if script == null:
+            script = node.get_script()
+    if script == null and ResourceLoader.exists(TANK_PATH):
+        script = load(TANK_PATH)
+    if not (script is GDScript) or not script.can_instantiate():
+        push_warning("[Flight] Script TankActor tidak ditemukan, penjaga tidak ditambah.")
+        return
+    var post := 0
+    while count < TANK_TARGET and post < TANK_POSTS.size():
+        if not _spawn_guard_tank(script, TANK_POSTS[post], post):
+            break
+        count += 1
+        post += 1
+    print("[Flight] Tank di markas militer: %d" % count)
+
+
+func _spawn_guard_tank(script: GDScript, spot: Vector2, index: int) -> bool:
+    var tank: Variant = script.new()
+    if not (tank is Node3D):
+        if tank is Node:
+            tank.free()
+        return false
+    var at := Vector3(spot.x, _ground_y(spot.x, spot.y, 4.0), spot.y)
+    var patrol := PackedVector3Array()
+    for offset in [Vector2.ZERO, Vector2(36, 0), Vector2(36, 36), Vector2(0, 36)]:
+        var p: Vector2 = spot + offset
+        p = p.clamp(Layout.MILITARY_RECT.position, Layout.MILITARY_RECT.end)
+        patrol.append(Vector3(p.x, _ground_y(p.x, p.y, 4.0), p.y))
+    tank.position = at
+    # Argumen setup disusun mengikuti signature asli TankActor (tipe, lalu nama).
+    var setup_name := ""
+    var setup_args: Array = []
+    for info in tank.get_method_list():
+        if info["name"] in ["setup", "initialize", "configure"]:
+            setup_name = info["name"]
+            var params: Array = info["args"]
+            var needed: int = params.size() - info["default_args"].size()
+            for i in needed:
+                setup_args.append(_tank_argument(params[i], at, patrol, index))
+            break
+    add_child(tank)
+    if not setup_name.is_empty():
+        tank.callv(setup_name, setup_args)
+    if tank.find_children("*", "MeshInstance3D", true, false).is_empty():
+        push_warning("[Flight] TankActor tambahan tidak membentuk mesh; cek signature setup().")
+        tank.queue_free()
+        return false
+    if not tank.is_in_group("damageable"):
+        tank.add_to_group("damageable")
+    _systems.append(tank)
+    return true
+
+
+func _tank_argument(param: Dictionary, at: Vector3, patrol: PackedVector3Array, index: int) -> Variant:
+    var hint: String = str(param["name"]).to_lower()
+    match int(param["type"]):
+        TYPE_VECTOR3:
+            return at
+        TYPE_VECTOR2:
+            return Vector2(at.x, at.z)
+        TYPE_PACKED_VECTOR3_ARRAY:
+            return patrol
+        TYPE_ARRAY:
+            return Array(patrol)
+        TYPE_INT:
+            return _seed_used if hint.contains("seed") else index
+        TYPE_FLOAT:
+            return at.y if hint.contains("height") or hint == "y" else 0.0
+        TYPE_BOOL:
+            return true
+        TYPE_STRING:
+            return "military"
+        TYPE_CALLABLE:
+            return Callable(self, "_ground_y")
+    if hint.contains("terrain") or hint.contains("builder"):
+        return _terrain
+    if hint.contains("seed"):
+        return _seed_used
+    if hint.contains("patrol") or hint.contains("path") or hint.contains("point"):
+        return patrol
+    if hint.contains("pos") or hint.contains("spawn") or hint.contains("origin"):
+        return at
+    if hint.contains("world") or hint.contains("parent"):
+        return _world
+    return null
 
 
 func _add_system(key: String, setup_args: Array) -> Node:
@@ -478,6 +692,13 @@ func _spawn_drone(at: Vector3) -> void:
     _drone.position = at
     _drone.rotation.y = _home_yaw
     add_child(_drone)
+    # Dibekukan sampai collision siap; CCD mencegah tembus tanah saat menukik cepat.
+    _settle_frames = SETTLE_FRAMES
+    var rigid := _drone as RigidBody3D
+    if rigid != null:
+        rigid.continuous_cd = true
+        rigid.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+        rigid.freeze = true
 
     for target in [_drone, _fc]:
         _call_any(target, ["apply_config", "setup", "configure", "set_config", "load_config"], [_config])
@@ -939,6 +1160,12 @@ func _update_arm_block(delta: float, requested: bool, actual: Variant, throttle:
 func _physics_process(delta: float) -> void:
     if _drone == null or not is_instance_valid(_drone):
         return
+    if _settle_frames > 0:
+        _settle_frames -= 1
+        if _settle_frames == 0:
+            _finish_spawn()
+        return
+    _guard_fall_through()
     _payload_cooldown = maxf(_payload_cooldown - delta, 0.0)
     var connected := _is_connected()
     var control := _gather_input(delta, connected)
