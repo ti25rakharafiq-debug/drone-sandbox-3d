@@ -1,0 +1,97 @@
+extends CanvasLayer
+## Overlay performa, toggle F3. Saat tersembunyi _process dimatikan.
+
+const UPDATE_SEC := 0.25
+
+var _label: Label
+var _elapsed_us := 0
+var _last_us := 0
+var _frames := 0
+
+
+func _ready() -> void:
+    layer = 128
+    process_mode = Node.PROCESS_MODE_ALWAYS
+
+    var panel := PanelContainer.new()
+    panel.position = Vector2(8.0, 120.0)
+    panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    var style := StyleBoxFlat.new()
+    style.bg_color = Color(0.0, 0.0, 0.0, 0.7)
+    style.set_content_margin_all(8.0)
+    panel.add_theme_stylebox_override("panel", style)
+    add_child(panel)
+
+    _label = Label.new()
+    _label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    _label.add_theme_font_size_override("font_size", 14)
+    panel.add_child(_label)
+
+    visible = false
+    set_process(false)
+
+
+func _input(event: InputEvent) -> void:
+    var key := event as InputEventKey
+    if key != null and key.pressed and not key.echo and key.keycode == KEY_F3:
+        set_overlay_visible(not visible)
+        get_viewport().set_input_as_handled()
+
+
+func set_overlay_visible(on: bool) -> void:
+    visible = on
+    _elapsed_us = 0
+    _frames = 0
+    _last_us = Time.get_ticks_usec()
+    set_process(on)
+    if on:
+        _label.text = "Mengukur..."
+
+
+func _process(_delta: float) -> void:
+    var now := Time.get_ticks_usec()
+    _elapsed_us += now - _last_us
+    _last_us = now
+    _frames += 1
+    if _elapsed_us < int(UPDATE_SEC * 1000000.0):
+        return
+    var frame_ms := float(_elapsed_us) / 1000.0 / float(_frames)
+    _elapsed_us = 0
+    _frames = 0
+
+    var lines := PackedStringArray()
+    lines.append("FPS: %d   frame: %.2f ms" % [Engine.get_frames_per_second(), frame_ms])
+    lines.append("Draw calls: %d" % int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
+    lines.append("Primitives: %d" % int(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME)))
+    lines.append("Objects: %d" % int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)))
+    lines.append("Physics: %.2f ms" % (Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0))
+    lines.append("Process: %.2f ms" % (Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0))
+    lines.append("GPU: %s" % RenderingServer.get_video_adapter_name())
+    _append_net(lines)
+    _label.text = "\n".join(lines)
+
+
+func _append_net(lines: PackedStringArray) -> void:
+    var server := get_tree().get_first_node_in_group("pc_net_server")
+    if server == null or not server.has_method("get_net_metrics"):
+        lines.append("Net: tidak tersedia")
+        return
+    var raw: Variant = server.call("get_net_metrics")
+    if not (raw is Dictionary):
+        lines.append("Net: tidak tersedia")
+        return
+    var m: Dictionary = raw
+    lines.append("UDP Rx/Tx: %s / %s Hz" % [_metric(m, ["rx_hz", "udp_rx_hz"]), _metric(m, ["tx_hz", "udp_tx_hz"])])
+    lines.append("Jitter: %s ms" % _metric(m, ["jitter_ms"]))
+    lines.append("Packet age: %s ms" % _metric(m, ["packet_age_ms", "age_ms"]))
+    lines.append("Drop: %s" % _metric(m, ["drop_count", "drops", "dropped"]))
+
+
+func _metric(m: Dictionary, keys: Array) -> String:
+    for k in keys:
+        if m.has(k):
+            var v: Variant = m[k]
+            if v is float:
+                return "%.1f" % v
+            return str(v)
+    return "-"

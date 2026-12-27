@@ -9,13 +9,14 @@ config/name="Drone Sandbox 3D"
 config/description="Sandbox drone 3D 100% gratis: rakit, terbangkan, dan kendalikan dari Android."
 config/version="0.1.0"
 run/main_scene="res://scenes/main.tscn"
-config/features=PackedStringArray("4.3", "GL Compatibility")
+config/features=PackedStringArray("4.3", "Mobile")
 config/icon="res://icon.svg"
 
 [autoload]
 
 EventBus="*res://scripts/autoload/event_bus.gd"
 GameState="*res://scripts/autoload/game_state.gd"
+PerfOverlay="*res://scripts/flight/perf_overlay.gd"
 
 [display]
 
@@ -35,8 +36,15 @@ window/handheld/orientation=4
 3d_physics/layer_6="NPC/Wildlife/Fish"
 3d_physics/layer_7="Debris/Projectiles"
 
+[physics]
+
+common/max_physics_steps_per_frame=4
+
 [rendering]
 
-renderer/rendering_method="gl_compatibility"
+; Desktop memakai renderer Mobile (Vulkan). Godot 4.3 belum punya fallback otomatis ke OpenGL,
+; jadi bila gagal start di iGPU lama, jalankan:
+;   DroneSandbox.exe --rendering-method gl_compatibility --rendering-driver opengl3
+renderer/rendering_method="mobile"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
