@@ -8,6 +8,12 @@ const MODULE_PATHS: Dictionary = {
 	"flight": "res://scripts/flight/flight_world_main.gd",
 }
 
+const PC_NET_SERVER_PATH: String = "res://scripts/net/pc_net_server.gd"
+const TRUST_UI_PATH: String = "res://scripts/net/trust_prompt_ui.gd"
+const PROMPT_TIMEOUT_SEC: float = 60.0
+
+var _trust_ui: Node = null
+var _prompt_serial: int = 0
 var _is_android_mode: bool = false
 var _current_module: Node = null
 var _loaded_mode: String = ""
@@ -22,15 +28,83 @@ func _ready() -> void:
 		start_mode = GameState.MODE_WORKBENCH
 	GameState.active_mode = start_mode
 	if not _is_android_mode:
-		add_child(load("res://scripts/net/trust_prompt_ui.gd").new())
+		_start_pc_server()
+		_start_trust_ui()
 	_load_mode.call_deferred(start_mode)
 
 
+## force_android_ui sengaja tidak dicek: itu hanya uji UI di PC dan harus bisa kembali.
 func _detect_android_mode() -> bool:
-	if OS.has_feature("mobile") or GameState.force_android_ui:
+	if OS.has_feature("mobile"):
 		return true
 	var args: PackedStringArray = OS.get_cmdline_args() + OS.get_cmdline_user_args()
 	return args.has("--android-mode")
+
+
+## Server dibuat di Boot (bukan di modul) agar tetap satu dan hidup saat ganti mode.
+func _start_pc_server() -> void:
+	if not ResourceLoader.exists(PC_NET_SERVER_PATH):
+		return
+	var script: GDScript = load(PC_NET_SERVER_PATH) as GDScript
+	if script == null or not script.can_instantiate():
+		push_warning("Boot: PCNetServer gagal dimuat.")
+		return
+	if not is_instance_valid(script.get("primary")):
+		var server: Node = script.new()
+		server.name = "PCNetServerGlobal"
+		add_child(server)
+	var auto: Variant = script.get("auto_accept")
+	if auto is bool:
+		GameState.auto_accept_pairing = auto
+
+
+## TrustPromptUI hanya terlihat saat ada permintaan pairing, agar tidak menindih HUD.
+func _start_trust_ui() -> void:
+	if not ResourceLoader.exists(TRUST_UI_PATH):
+		return
+	var script: GDScript = load(TRUST_UI_PATH) as GDScript
+	if script == null or not script.can_instantiate():
+		push_warning("Boot: TrustPromptUI gagal dimuat.")
+		return
+	_trust_ui = script.new()
+	_trust_ui.name = "TrustPromptUI"
+	add_child(_trust_ui)
+	_set_prompt_visible(false)
+	EventBus.pairing_requested.connect(func(_info: Dictionary) -> void: _show_prompt())
+	EventBus.pairing_request_received.connect(
+		func(_id: String, _name: String, _ip: String, _port: int) -> void: _show_prompt())
+	EventBus.pairing_status_changed.connect(
+		func(_on: bool, _name: String, _ip: String) -> void: _set_prompt_visible(false))
+
+
+func _show_prompt() -> void:
+	_set_prompt_visible(true)
+	_hook_prompt_buttons.call_deferred(_trust_ui)
+	var serial: int = _prompt_serial
+	get_tree().create_timer(PROMPT_TIMEOUT_SEC).timeout.connect(func() -> void:
+		if serial == _prompt_serial:
+			_set_prompt_visible(false))
+
+
+## Tombol Terima/Tolak menutup prompt, walau server tidak mengirim status apa pun.
+func _hook_prompt_buttons(node: Node) -> void:
+	if not is_instance_valid(node):
+		return
+	if node is Button and not node is CheckBox and not node is CheckButton:
+		if not node.pressed.is_connected(_on_prompt_button):
+			node.pressed.connect(_on_prompt_button, CONNECT_DEFERRED)
+	for child: Node in node.get_children():
+		_hook_prompt_buttons(child)
+
+
+func _on_prompt_button() -> void:
+	_set_prompt_visible(false)
+
+
+func _set_prompt_visible(shown: bool) -> void:
+	_prompt_serial += 1
+	if is_instance_valid(_trust_ui) and "visible" in _trust_ui:
+		_trust_ui.set("visible", shown)
 
 
 func _on_mode_changed(new_mode: String) -> void:
@@ -49,6 +123,8 @@ func _load_mode(mode: String) -> void:
 		return
 	_clear_current()
 	_loaded_mode = mode
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	var path: String = MODULE_PATHS[mode]
 	if not ResourceLoader.exists(path):
 		_show_fallback(mode, "Modul belum di-push ke repo.")

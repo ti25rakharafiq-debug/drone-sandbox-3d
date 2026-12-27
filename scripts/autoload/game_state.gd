@@ -15,6 +15,15 @@ const MAGIC: String = "DRNSBX1"
 const PROTOCOL_VER: int = 1
 
 const TRUSTED_DEVICES_PATH: String = "user://trusted_devices.json"
+const ZONE_ALIASES: Dictionary = {
+	"kota": "city",
+	"hutan": "forest",
+	"militer": "military",
+	"danau": "lake",
+	"gurun": "desert",
+}
+const PC_NET_SERVER_PATH: String = "res://scripts/net/pc_net_server.gd"
+const DRONE_SPECS_PATH: String = "res://scripts/shared/drone_specs.gd"
 
 var active_mode: String = MODE_WORKBENCH
 var active_drone_config: Dictionary = {}
@@ -28,7 +37,7 @@ var active_zone: String:
 	get:
 		return selected_spawn_zone
 	set(value):
-		selected_spawn_zone = value if SPAWN_ZONES.has(value) else "city"
+		selected_spawn_zone = normalize_zone(value, selected_spawn_zone)
 var score: int = 0
 var kills: int = 0
 var force_android_ui: bool = false
@@ -58,6 +67,10 @@ var sandbox_stats: Dictionary = {
 	"crashes": 0,
 }
 var world_seed: int = 0
+var android_connected: bool = false
+var android_device_name: String = ""
+var android_ip: String = ""
+var auto_accept_pairing: bool = true
 
 
 func _ready() -> void:
@@ -72,6 +85,8 @@ func _ready() -> void:
 	EventBus.flight_spawn_requested.connect(_on_flight_spawn_requested)
 	EventBus.controller_input_updated.connect(_on_controller_input_updated)
 	EventBus.telemetry_updated.connect(_on_telemetry_updated)
+	EventBus.android_connection_changed.connect(_on_android_connection_changed)
+	EventBus.pairing_status_changed.connect(_on_pairing_status_changed)
 
 
 func set_mode(new_mode: String) -> void:
@@ -80,6 +95,8 @@ func set_mode(new_mode: String) -> void:
 	if not VALID_MODES.has(new_mode):
 		push_warning("GameState.set_mode: mode tidak dikenal '%s'" % new_mode)
 		return
+	if new_mode != MODE_ANDROID:
+		force_android_ui = false
 	if new_mode == active_mode:
 		return
 	active_mode = new_mode
@@ -93,6 +110,62 @@ func set_drone_config(config: Dictionary) -> void:
 
 func get_drone_config() -> Dictionary:
 	return active_drone_config.duplicate(true)
+
+
+## Menerima ID resmi maupun alias lama; nilai tak dikenal mempertahankan fallback.
+func normalize_zone(zone: String, fallback: String = "city") -> String:
+	var key: String = zone.strip_edges().to_lower()
+	key = str(ZONE_ALIASES.get(key, key))
+	return key if SPAWN_ZONES.has(key) else fallback
+
+
+func get_default_drone_config() -> Dictionary:
+	if not ResourceLoader.exists(DRONE_SPECS_PATH):
+		return {}
+	var specs: GDScript = load(DRONE_SPECS_PATH) as GDScript
+	if specs == null:
+		return {}
+	var methods: Dictionary = {}
+	for info: Dictionary in specs.get_script_method_list():
+		methods[info["name"]] = info
+	for method: String in ["get_default_config", "default_config", "get_default_drone_config", "make_default_config"]:
+		if not methods.has(method):
+			continue
+		var info: Dictionary = methods[method]
+		var required: int = info["args"].size() - info["default_args"].size()
+		if required == 0 and int(info["flags"]) & METHOD_FLAG_STATIC:
+			var result: Variant = specs.call(method)
+			if result is Dictionary:
+				return result.duplicate(true)
+	if methods.has("sanitize_config"):
+		var clean: Variant = specs.call("sanitize_config", {})
+		if clean is Dictionary:
+			return clean.duplicate(true)
+	return {}
+
+
+func set_auto_accept_pairing(enabled: bool) -> void:
+	auto_accept_pairing = enabled
+	if not ResourceLoader.exists(PC_NET_SERVER_PATH):
+		return
+	var server: GDScript = load(PC_NET_SERVER_PATH) as GDScript
+	if server != null and server.can_instantiate():
+		server.set("auto_accept", enabled)
+
+
+func _on_android_connection_changed(connected: bool, label: String, _pair_code: String) -> void:
+	android_connected = connected
+	if not connected:
+		android_device_name = ""
+		android_ip = ""
+	elif not label.is_empty():
+		android_device_name = label
+
+
+func _on_pairing_status_changed(connected: bool, device_name: String, ip: String) -> void:
+	android_connected = connected
+	android_device_name = device_name if connected else ""
+	android_ip = ip if connected else ""
 
 
 ## entity_type: "tank", "vehicle"/"car"/"motorcycle", "building",
@@ -206,7 +279,8 @@ func _on_drone_config_changed(config: Dictionary) -> void:
 
 func _on_flight_spawn_requested(config: Dictionary, spawn_zone: String) -> void:
 	active_drone_config = _sanitize(config)
-	active_zone = spawn_zone
+	if not spawn_zone.is_empty():
+		active_zone = spawn_zone
 
 
 func _on_controller_input_updated(input: Dictionary) -> void:
