@@ -13,6 +13,7 @@ const TRUST_PATH = "res://scripts/net/trust_prompt_ui.gd"
 const SLOTS = ["frame", "motor", "propeller", "esc", "fc", "battery", "camera", "vtx", "receiver", "payload"]
 const BASE_Y = 0.25
 const AUTO_ACCEPT_KEYS = ["auto_accept_pairing", "auto_accept", "auto_accept_trusted"]
+const ZONE_ALIASES = {"kota": "city", "hutan": "forest", "militer": "military", "danau": "lake", "gurun": "desert"}
 
 var cfg: Dictionary = {}
 var spawn_zone: String = "city"
@@ -37,6 +38,8 @@ var _spinning: bool = false
 var _syncing: bool = false
 var _connected: bool = false
 var _phone: String = ""
+var _phone_ip: String = ""
+var _trust: Node
 
 func _ready() -> void:
     _bus = get_node_or_null("/root/EventBus")
@@ -98,45 +101,33 @@ func _connect_hud() -> void:
 func _connect_bus() -> void:
     if _bus == null:
         return
-    if _bus.has_signal("drone_config_changed"):
-        _bus.connect("drone_config_changed", _on_config_changed)
-    for info in _bus.get_signal_list():
-        var sig := str(info.name)
-        if info.args.size() > 3:
-            continue
-        if sig in ["android_connected", "client_connected", "device_connected", "pair_accepted"]:
-            _bus.connect(sig, _on_connected)
-        elif sig in ["android_disconnected", "client_disconnected", "device_disconnected"]:
-            _bus.connect(sig, _on_disconnected)
-        elif sig in ["android_status_changed", "connection_status_changed", "net_status_changed"]:
-            _bus.connect(sig, _on_status_changed)
+    var links := {
+        "drone_config_changed": _on_config_changed,
+        "android_connection_changed": _on_android_connection_changed,
+        "pairing_status_changed": _on_pairing_status_changed,
+    }
+    for sig: String in links:
+        if _bus.has_signal(sig):
+            _bus.connect(sig, links[sig])
 
-func _first_text(values: Array) -> String:
-    for v in values:
-        if v is Dictionary:
-            var found := str(v.get("device_name", v.get("name", "")))
-            if found != "":
-                return found
-        elif v is String and v != "":
-            return v
-    return ""
+func _on_android_connection_changed(connected: bool, label: String, _pair_code: String) -> void:
+    _set_link(connected, label, "")
 
-func _on_connected(a: Variant = null, b: Variant = null, c: Variant = null) -> void:
-    _connected = true
-    _phone = _first_text([a, b, c])
-    _refresh_network()
+func _on_pairing_status_changed(connected: bool, device_name: String, ip: String) -> void:
+    _set_link(connected, device_name, ip)
 
-func _on_disconnected(_a: Variant = null, _b: Variant = null, _c: Variant = null) -> void:
-    _connected = false
-    _phone = ""
-    _refresh_network()
-
-func _on_status_changed(a: Variant = null, b: Variant = null, c: Variant = null) -> void:
-    if a is bool:
-        _connected = a
-    elif a is Dictionary:
-        _connected = bool(a.get("connected", false))
-    _phone = _first_text([a, b, c])
+func _set_link(connected: bool, device_name: String, ip: String) -> void:
+    _connected = connected
+    if not connected:
+        _phone = ""
+        _phone_ip = ""
+    else:
+        if device_name != "":
+            _phone = device_name
+        if ip != "":
+            _phone_ip = ip
+    if is_instance_valid(_trust):
+        _trust.set("visible", false)
     _refresh_network()
 
 func _state_value(keys: Array, fallback: Variant) -> Variant:
@@ -146,11 +137,43 @@ func _state_value(keys: Array, fallback: Variant) -> Variant:
                 return _state.get(k)
     return fallback
 
+## Status koneksi dari server PC (grup "pc_net_server"), aman bila method belum ada.
+func _server_link() -> Dictionary:
+    var link := {"connected": false, "name": "", "ip": ""}
+    var server: Node = get_tree().get_first_node_in_group("pc_net_server")
+    if server == null:
+        return link
+    if server.has_method("get_status"):
+        var status: Variant = server.call("get_status")
+        if status is Dictionary:
+            link.connected = bool(status.get("connected", status.get("client_connected", status.get("linked", false))))
+            link.name = str(status.get("client_name", status.get("device_name", status.get("name", ""))))
+            link.ip = str(status.get("client_ip", status.get("device_ip", status.get("ip", ""))))
+    if server.has_method("is_client_connected") and bool(server.call("is_client_connected")):
+        link.connected = true
+    if link.name == "" and server.has_method("get_client_name"):
+        link.name = str(server.call("get_client_name"))
+    return link
+
+func _first_filled(values: Array) -> String:
+    for v in values:
+        if str(v) != "":
+            return str(v)
+    return ""
+
 func _refresh_network() -> void:
-    var connected := bool(_state_value(["android_connected", "phone_connected"], _connected))
-    var phone := str(_state_value(["android_device_name", "android_name"], _phone))
+    if _hud == null or not is_inside_tree():
+        return
+    var server := _server_link()
+    var state_on := bool(_state_value(["android_connected", "phone_connected"], false))
+    var connected: bool = _connected or state_on or bool(server.connected)
+    var phone := _first_filled([_state_value(["android_device_name", "android_name"], ""), server.name, _phone])
+    var phone_ip := _first_filled([_state_value(["android_ip"], ""), server.ip, _phone_ip])
+    var label := phone if phone != "" else "Android"
+    if phone_ip != "":
+        label += " (%s)" % phone_ip
     var code := str(_state_value(["session_pair_code", "pair_id"], ""))
-    _hud.set_android_status(connected, phone, code)
+    _hud.set_android_status(connected, label, code)
     var preferred: Array = []
     var others: Array = []
     for ip in IP.get_local_addresses():
@@ -164,18 +187,23 @@ func _refresh_network() -> void:
     _hud.set_ip_list(preferred + others)
 
 func _init_auto_accept() -> void:
-    var available := false
-    var enabled := false
+    var enabled: bool = PCNetServer.auto_accept
     for k in AUTO_ACCEPT_KEYS:
         if _state != null and k in _state:
-            available = true
             enabled = bool(_state.get(k))
             break
-    _hud.set_auto_accept(enabled, available)
+    PCNetServer.auto_accept = enabled
+    _hud.set_auto_accept(enabled, true)
 
 func _on_auto_accept(on: bool) -> void:
+    PCNetServer.auto_accept = on
+    if _state == null:
+        return
+    if _state.has_method("set_auto_accept_pairing"):
+        _state.call("set_auto_accept_pairing", on)
+        return
     for k in AUTO_ACCEPT_KEYS:
-        if _state != null and k in _state:
+        if k in _state:
             _state.set(k, on)
 
 func _spawn_trust_prompt() -> void:
@@ -191,6 +219,11 @@ func _spawn_trust_prompt() -> void:
     if not inst is Node:
         return
     inst.name = "TrustPromptUI"
+    _trust = inst
+    # Tersembunyi sampai ada permintaan pairing.
+    inst.set("visible", false)
+    if inst is Control:
+        inst.mouse_filter = Control.MOUSE_FILTER_IGNORE
     if inst is CanvasLayer:
         inst.layer = 100
         add_child(inst)
@@ -199,6 +232,17 @@ func _spawn_trust_prompt() -> void:
         top.layer = 100
         add_child(top)
         top.add_child(inst)
+    if _bus == null:
+        return
+    # Disambungkan setelah add_child supaya berjalan sesudah handler milik TrustPromptUI.
+    if _bus.has_signal("pairing_requested"):
+        _bus.connect("pairing_requested", func(_info: Dictionary): _show_trust_prompt())
+    if _bus.has_signal("pairing_request_received"):
+        _bus.connect("pairing_request_received", func(_id: String, _n: String, _ip: String, _port: int): _show_trust_prompt())
+
+func _show_trust_prompt() -> void:
+    if is_instance_valid(_trust):
+        _trust.set("visible", true)
 
 # ---------- Config ----------
 func _read_state_config() -> Dictionary:
@@ -248,7 +292,7 @@ func _normalize(source: Variant) -> Dictionary:
     out["tuning"] = TUNING.normalize(out.get("tuning", {}))
     var layout: Variant = out.get("motor_layout", [])
     if not layout is Array or layout.size() != out["motor_count"]:
-        out["motor_layout"] = _make_layout(out["motor_count"], float(frame.get("arm_length_m", 0.11)), out["wiring"])
+        out["motor_layout"] = _make_layout(out["motor_count"], float(frame.get("arm_len_m", frame.get("arm_length_m", 0.11))), out["wiring"])
     else:
         for i in layout.size():
             layout[i]["pin"] = str(out["wiring"].get("m%d_pin" % (i + 1), ""))
@@ -329,15 +373,23 @@ func _on_launch(zone: String) -> void:
         _hud.set_report(report)
         _hud.show_message("Belum bisa terbang: " + "; ".join(PackedStringArray(report.get("errors", []))))
         return
-    spawn_zone = zone
+    spawn_zone = str(ZONE_ALIASES.get(zone, zone))
+    if _state != null and "active_zone" in _state:
+        _state.set("active_zone", spawn_zone)
     _push_state()
-    if _bus == null:
-        _hud.show_message("EventBus tidak tersedia")
-        return
-    if _bus.has_signal("flight_spawn_requested"):
+    # Pesan ditampilkan sebelum pindah mode: setelah itu scene ini bisa sudah dilepas.
+    _hud.show_message("Meluncur ke zona: " + spawn_zone + "...")
+    if _bus != null and _bus.has_signal("flight_spawn_requested"):
         _bus.emit_signal("flight_spawn_requested", cfg.duplicate(true), spawn_zone)
-    if _bus.has_method("set_mode"):
-        _bus.call("set_mode", "flight")
+    _change_mode("flight")
+
+func _change_mode(mode: String) -> void:
+    if _state != null and _state.has_method("set_mode"):
+        _state.call("set_mode", mode)
+    elif _bus != null and _bus.has_signal("mode_change_requested"):
+        _bus.emit_signal("mode_change_requested", mode)
+    else:
+        _hud.show_message("Tidak bisa pindah mode: GameState/EventBus tidak tersedia")
 
 func _refresh_blueprints() -> void:
     _hud.set_blueprint_list(_storage.list_blueprints())
@@ -378,8 +430,7 @@ func _on_android_preview() -> void:
     _push_state()
     if _state != null and "force_android_ui" in _state:
         _state.set("force_android_ui", true)
-    if _bus != null and _bus.has_method("set_mode"):
-        _bus.call("set_mode", "android")
+    _change_mode("android_controller")
 
 # ---------- Studio 3D ----------
 func _material(color: Color, unshaded: bool = false) -> StandardMaterial3D:
@@ -546,7 +597,7 @@ func _register(node: Node3D, offset: Vector3) -> void:
 func _build_fallback() -> void:
     var frame := _part_data("frame", str(cfg.parts.get("frame", "")))
     var prop := _part_data("propeller", str(cfg.parts.get("propeller", "")))
-    var arm := float(frame.get("arm_length_m", 0.11))
+    var arm := float(frame.get("arm_len_m", frame.get("arm_length_m", 0.11)))
     var radius := float(prop.get("diameter_m", 0.127)) * 0.5
     var offset: Vector3 = VALIDATOR.to_vec3(cfg.battery_offset)
     var blocks := [
