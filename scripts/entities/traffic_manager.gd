@@ -3,15 +3,31 @@ extends Node3D
 
 const Vehicle = preload("res://scripts/entities/vehicle_actor.gd")
 const FALLBACK := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const RING_MIN := 60.0
+const RING_MAX := 360.0
+const RING_DESPAWN := 400.0
+const STREAM_INTERVAL := 0.5
+const MOVES_PER_STREAM := 6
+const SAMPLE_STEP := 25.0
 
-@export var car_count := 22
-@export var motorcycle_count := 18
-@export var military_truck_count := 2
-## Bagian dari car_count yang dipindah ke jalan penghubung (total tetap).
-@export var highway_car_count := 8
+@export var car_count := 30
+@export var motorcycle_count := 24
+@export var bus_count := 5
+@export var military_truck_count := 3
+@export var military_jeep_count := 3
+## Bagian dari car_count yang diprioritaskan di jalan penghubung.
+@export var highway_car_count := 14
 
 var _vehicles: Array = []
+var _civilians: Array = []
+var _prefers_highway: Dictionary = {}
+var _loops: Array = []
+var _samples: Array = []
+var _xs: Array = []
+var _zs: Array = []
 var _drone_cache := Vehicle.DroneCache.new()
+var _stream_t := 0.0
+var _primed := false
 
 func _init() -> void:
 	add_to_group("traffic_manager")
@@ -20,6 +36,9 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	for v in _vehicles:
 		v.queue_free()
 	_vehicles.clear()
+	_civilians.clear()
+	_prefers_highway.clear()
+	_primed = false
 	var h := height_fn
 	if not h.is_valid():
 		h = world_data.get("height_fn", Callable())
@@ -40,36 +59,224 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		zs = FALLBACK.duplicate()
 	xs.sort()
 	zs.sort()
-	for i in car_count + motorcycle_count:
-		var v := Vehicle.new()
-		add_child(v)
-		v.neighbors = _vehicles
-		v.drone_provider = get_drone
-		var type := "motorcycle"
-		if i < car_count:
-			type = "truck" if i % 9 == 4 else ("van" if i % 6 == 2 else "car")
-		v.configure(type, xs, zs, h)
-		_vehicles.append(v)
+	_xs = xs
+	_zs = zs
 	var routes := _highway_routes()
-	if not routes.is_empty():
-		for i in mini(highway_car_count, car_count):
-			_vehicles[i].set_route(routes[i % routes.size()])
-	# truk militer berkeliling di tepi dalam base militer
-	var base: Rect2 = Rect2(300, 160, 360, 360)
+	_build_samples(routes)
+	for i in car_count + motorcycle_count + bus_count:
+		var type := "bus"
+		var on_highway := true
+		if i < car_count:
+			type = "truck" if i % 9 == 4 else ("van" if i % 6 == 2 else ("suv" if i % 4 == 1 else "car"))
+			on_highway = i < highway_car_count
+		elif i < car_count + motorcycle_count:
+			type = "motorcycle"
+			on_highway = i % 4 == 0
+		var v := _spawn(type, h)
+		v.respawn_hook = _on_vehicle_respawned
+		_civilians.append(v)
+		_prefers_highway[v] = on_highway
+		if on_highway and not _loops.is_empty():
+			v.assign_loop(_loops[i % _loops.size()])
+			v.respawn()
+	_setup_military(world_data, routes, h)
+
+func _spawn(type: String, h: Callable) -> Vehicle:
+	var v := Vehicle.new()
+	add_child(v)
+	v.neighbors = _vehicles
+	v.drone_provider = get_drone
+	v.configure(type, _xs, _zs, h)
+	_vehicles.append(v)
+	return v
+
+# --------------------------------------------------------------- militer ---
+func _setup_military(world_data: Dictionary, routes: Array, h: Callable) -> void:
+	var base: Rect2 = Rect2(510, 272, 612, 612)
 	var layout_base: Variant = Vehicle.layout_const("MILITARY_RECT", base)
 	if layout_base is Rect2:
 		base = layout_base.abs()
 	if world_data.get("military_bounds") is Rect2:
 		base = world_data["military_bounds"].abs()
-	var ring := base.grow(-14.0)
-	for i in military_truck_count:
-		var truck := Vehicle.new()
-		add_child(truck)
-		truck.neighbors = _vehicles
-		truck.drone_provider = get_drone
-		truck.configure("mil_truck", [ring.position.x, ring.end.x], [ring.position.y, ring.end.y], h)
-		_vehicles.append(truck)
+	var center := base.get_center()
+	var gate := Vector2(base.position.x, center.y)
+	var layout_gate: Variant = Vehicle.layout_const("MILITARY_GATE", gate)
+	if layout_gate is Vector2:
+		gate = layout_gate
 
+	# patroli keliling: truk di ring luar, jip di ring dalam berlawanan arah
+	var outer := _rect_loop(base.grow(-12.0))
+	var inner := _rect_loop(base.grow(-19.0))
+	inner.reverse()
+	for i in military_truck_count:
+		var truck := _spawn("mil_truck", h)
+		truck.set_cruise(7.5)
+		truck.assign_loop(outer)
+		_place_along(truck, outer, _loop_length(outer) * float(i) / float(military_truck_count))
+	for i in military_jeep_count:
+		var jeep := _spawn("mil_jeep", h)
+		jeep.set_cruise(9.5)
+		jeep.assign_loop(inner)
+		_place_along(jeep, inner, _loop_length(inner) * float(i) / float(military_jeep_count))
+
+	# konvoi di ujung jalan raya militer, keluar-masuk lewat gerbang
+	var convoy_road: Array = []
+	for route: Array in routes:
+		var last: Vector3 = route[route.size() - 1]
+		if base.grow(10.0).has_point(Vector2(last.x, last.z)):
+			convoy_road = route.slice(maxi(0, route.size() - 3))
+			break
+	if convoy_road.is_empty():
+		convoy_road = [Vector3(gate.x, 0, gate.y), Vector3(center.x, 0, center.y)]
+	var convoy := Vehicle.make_lane_loop(convoy_road)
+	if convoy.size() >= 2:
+		var order: Array[String] = ["mil_jeep", "mil_truck", "mil_truck", "mil_jeep"]
+		for i in order.size():
+			var unit := _spawn(order[i], h)
+			unit.set_cruise(7.0)
+			unit.assign_loop(convoy)
+			_place_along(unit, convoy, 60.0 - 14.0 * float(i))
+
+	# kendaraan parkir berjajar di kiri-kanan jalan dalam gerbang
+	var inward := (center - gate).normalized()
+	if inward.length_squared() < 0.5:
+		inward = Vector2.RIGHT
+	var side := Vector2(-inward.y, inward.x)
+	for k in 3:
+		for s: float in [-1.0, 1.0]:
+			var at := gate + inward * (48.0 + 11.0 * float(k)) + side * s * 16.0
+			var face := -side * s
+			var parked := _spawn("mil_truck" if s < 0.0 else "mil_jeep", h)
+			parked.set_parked(Vector3(at.x, 0, at.y), atan2(-face.x, -face.y))
+
+func _rect_loop(r: Rect2) -> Array[Vector3]:
+	var out: Array[Vector3] = [
+		Vector3(r.position.x, 0, r.position.y), Vector3(r.end.x, 0, r.position.y),
+		Vector3(r.end.x, 0, r.end.y), Vector3(r.position.x, 0, r.end.y),
+	]
+	return out
+
+func _loop_length(loop: Array) -> float:
+	var total := 0.0
+	for i in loop.size():
+		var a: Vector3 = loop[i]
+		var b: Vector3 = loop[(i + 1) % loop.size()]
+		total += a.distance_to(b)
+	return total
+
+func _place_along(v: Vehicle, loop: Array, distance: float) -> void:
+	var total := _loop_length(loop)
+	if total <= 0.0:
+		return
+	var left := fposmod(distance, total)
+	for i in loop.size():
+		var a: Vector3 = loop[i]
+		var b: Vector3 = loop[(i + 1) % loop.size()]
+		var length := a.distance_to(b)
+		if left <= length and length > 0.0:
+			v.place_on_route(i + 1, left / length)
+			return
+		left -= length
+
+# ------------------------------------------------------------- streaming ---
+func _build_samples(routes: Array) -> void:
+	_loops.clear()
+	_samples.clear()
+	for route: Array in routes:
+		var loop := Vehicle.make_lane_loop(route)
+		if loop.size() < 2:
+			continue
+		var loop_id := _loops.size()
+		_loops.append(loop)
+		for i in loop.size():
+			var a: Vector3 = loop[posmod(i - 1, loop.size())]
+			var b: Vector3 = loop[i]
+			var count := maxi(1, ceili(a.distance_to(b) / SAMPLE_STEP))
+			for k in count:
+				var t := (float(k) + 0.5) / float(count)
+				_samples.append({"loop": loop_id, "i": i, "t": t, "p": a.lerp(b, t)})
+
+func _focus() -> Vector3:
+	var drone := get_drone()
+	if drone != null:
+		return drone.global_position
+	var cam := get_viewport().get_camera_3d()
+	return cam.global_position if cam != null else Vector3.ZERO
+
+func _flat_distance(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+## Titik aman untuk dipindahi: masih dalam ring, tak terlihat muncul, dan kosong.
+func _spot_ok(v: Vehicle, at: Vector3, focus: Vector3, allow_visible: bool) -> bool:
+	var dist := _flat_distance(at, focus)
+	if dist > RING_MAX or dist < (25.0 if allow_visible else RING_MIN):
+		return false
+	if not allow_visible:
+		var cam := get_viewport().get_camera_3d()
+		var seen_at := Vector3(at.x, focus.y if cam == null else 2.0, at.z)
+		if cam != null and cam.global_position.distance_to(seen_at) < Vehicle.VEHICLE_VIEW_RANGE + 10.0 and Vehicle.in_view(self, seen_at):
+			return false
+	for o in _vehicles:
+		if o != v and _flat_distance(o.position, at) < 10.0:
+			return false
+	return true
+
+func _try_highway(v: Vehicle, focus: Vector3, allow_visible: bool) -> bool:
+	if _samples.is_empty():
+		return false
+	for _n in 24:
+		var sample: Dictionary = _samples[randi() % _samples.size()]
+		if _spot_ok(v, sample["p"], focus, allow_visible):
+			v.assign_loop(_loops[sample["loop"]])
+			v.place_on_route(sample["i"], sample["t"])
+			return true
+	return false
+
+func _try_grid(v: Vehicle, focus: Vector3, allow_visible: bool) -> bool:
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for _n in 24:
+		var start := Vector2i(randi() % _xs.size(), randi() % _zs.size())
+		var d: Vector2i = dirs[randi() % dirs.size()]
+		var next := start + d
+		if next.x < 0 or next.y < 0 or next.x >= _xs.size() or next.y >= _zs.size():
+			continue
+		var t := randf_range(0.1, 0.85)
+		var a := Vector3(_xs[start.x], 0, _zs[start.y])
+		var b := Vector3(_xs[next.x], 0, _zs[next.y])
+		if _spot_ok(v, a.lerp(b, t), focus, allow_visible):
+			v.place_on_grid(start, d, t)
+			return true
+	return false
+
+func _relocate(v: Vehicle, focus: Vector3, allow_visible: bool) -> bool:
+	if _prefers_highway.get(v, false):
+		return _try_highway(v, focus, allow_visible) or _try_grid(v, focus, allow_visible)
+	return _try_grid(v, focus, allow_visible) or _try_highway(v, focus, allow_visible)
+
+func _on_vehicle_respawned(v: Vehicle) -> void:
+	_relocate(v, _focus(), false)
+
+func _physics_process(delta: float) -> void:
+	_stream_t -= delta
+	if _stream_t > 0.0 or _civilians.is_empty():
+		return
+	_stream_t = STREAM_INTERVAL
+	var focus := _focus()
+	if not _primed:
+		_primed = true
+		for v: Vehicle in _civilians:
+			_relocate(v, focus, true)
+		return
+	var moved := 0
+	for v: Vehicle in _civilians:
+		if v.is_destroyed or _flat_distance(v.position, focus) <= RING_DESPAWN:
+			continue
+		_relocate(v, focus, false)
+		moved += 1
+		if moved >= MOVES_PER_STREAM:
+			break
+
+# ------------------------------------------------------------------ data ---
 ## Jalan penghubung dari BiomeLayout.get_highways(); format titik dibuat lentur.
 func _highway_routes() -> Array:
 	var out: Array = []
@@ -114,3 +321,4 @@ func get_active_vehicles() -> Array:
 func reset_all() -> void:
 	for v in _vehicles:
 		v.respawn()
+	_primed = false

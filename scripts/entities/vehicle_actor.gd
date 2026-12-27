@@ -14,16 +14,38 @@ const RIDER_VIEW_RANGE := 180.0
 const SENSE_INTERVAL := 0.15
 const FAR_DISTANCE := 240.0
 const FAR_INTERVAL := 0.25
+const BEHIND_TICK := 0.4
+const FAR_TICK := 0.066
 const STATS := {
 	"motorcycle": {"hp": 35.0, "points": 100, "half_len": 1.1, "roof": 1.35},
 	"car": {"hp": 70.0, "points": 150, "half_len": 2.1, "roof": 1.35},
+	"suv": {"hp": 80.0, "points": 160, "half_len": 2.1, "roof": 1.75},
 	"van": {"hp": 90.0, "points": 170, "half_len": 2.4, "roof": 1.75},
+	"bus": {"hp": 150.0, "points": 240, "half_len": 4.2, "roof": 2.6},
 	"truck": {"hp": 130.0, "points": 220, "half_len": 3.3, "roof": 2.3},
 	"mil_truck": {"hp": 160.0, "points": 300, "half_len": 3.3, "roof": 2.3},
+	"mil_jeep": {"hp": 100.0, "points": 250, "half_len": 2.1, "roof": 1.6},
 }
+
+const GLASS := Color(0.16, 0.30, 0.42)
+const DARK := Color(0.07, 0.07, 0.08)
+const CHROME := Color(0.74, 0.76, 0.80)
+const HEAD := Color(1.0, 0.96, 0.78)
+const TAIL := Color(0.95, 0.04, 0.03)
+const PLATE := Color(0.93, 0.93, 0.90)
+const OLIVE := Color(0.26, 0.31, 0.15)
+const CANVAS := Color(0.42, 0.40, 0.25)
+const PAINTS: Array[Color] = [
+	Color(0.80, 0.07, 0.08), Color(0.07, 0.24, 0.70), Color(0.92, 0.93, 0.94),
+	Color(0.10, 0.11, 0.13), Color(0.60, 0.63, 0.67), Color(0.95, 0.66, 0.05),
+	Color(0.06, 0.48, 0.34), Color(0.90, 0.34, 0.05),
+]
 
 static var _mats: Dictionary = {}
 static var _batch_mats: Dictionary = {}
+static var _mesh_cache: Dictionary = {}
+static var _rig: Variant = null
+static var _rig_next_msec := 0
 
 # ---------------------------------------------------------------- helper ---
 static func mat(color: Color, glow: bool = false) -> StandardMaterial3D:
@@ -136,6 +158,37 @@ static func fx(method: String, args: Array) -> bool:
 	script.callv(method, args)
 	return true
 
+# ------------------------------------------------- forward-view bubble ---
+static func _find_rig(from: Node) -> Node:
+	var n: Node = from.get_viewport().get_camera_3d()
+	while n != null:
+		if n.has_method("is_in_forward_cone"):
+			return n
+		n = n.get_parent()
+	var grouped := from.get_tree().get_first_node_in_group("camera_rig")
+	if grouped != null and grouped.has_method("is_in_forward_cone"):
+		return grouped
+	return null
+
+## true bila posisi ada di depan kamera. Tidak pernah dipakai untuk menyembunyikan mesh.
+static func in_view(from: Node, world_pos: Vector3, max_dist: float = 420.0) -> bool:
+	var cam := from.get_viewport().get_camera_3d()
+	if cam != null and cam.global_position.distance_squared_to(world_pos) < 625.0:
+		return true
+	var now := Time.get_ticks_msec()
+	if not is_instance_valid(_rig) and now >= _rig_next_msec:
+		_rig_next_msec = now + 500
+		_rig = _find_rig(from)
+	if is_instance_valid(_rig):
+		return bool(_rig.call("is_in_forward_cone", world_pos, max_dist, -0.2))
+	if cam == null:
+		return true
+	var rel := world_pos - cam.global_position
+	var dist := rel.length()
+	if dist > max_dist:
+		return false
+	return (-cam.global_basis.z).dot(rel / dist) > -0.2
+
 # --------------------------------------------------------- mesh batching ---
 class MeshBatch:
 	var verts := PackedVector3Array()
@@ -155,7 +208,72 @@ class MeshBatch:
 		for idx in src_i:
 			indices.append(base + idx)
 
+	## Sisi empat dengan normal dipaksa keluar dari pusat bentuk.
+	func add_quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, center: Vector3, color: Color) -> void:
+		var n := (b - a).cross(c - a)
+		if n.length_squared() < 0.000001:
+			n = (c - a).cross(d - a)
+		if n.length_squared() < 0.000001:
+			return
+		n = n.normalized()
+		var outward := n
+		if outward.dot((a + b + c + d) * 0.25 - center) < 0.0:
+			outward = -outward
+		var base := verts.size()
+		# Godot: muka depan searah jarum jam (cross berlawanan dengan normal luar)
+		var order: Array = [a, b, c, d] if n.dot(outward) < 0.0 else [a, d, c, b]
+		for p: Vector3 in order:
+			verts.append(p)
+			normals.append(outward)
+			colors.append(color)
+		for k: int in [0, 1, 2, 0, 2, 3]:
+			indices.append(base + k)
+
+	## Balok meruncing/miring. Bawah: z bz0..bz1, lebar bw, tinggi by.
+	## Atas: z tz0..tz1, lebar tw, tinggi ty0 (depan) dan ty1 (belakang).
+	func hull(bz0: float, bz1: float, by: float, bw: float, tz0: float, tz1: float, ty0: float, ty1: float, tw: float, color: Color) -> void:
+		var b0 := Vector3(-bw * 0.5, by, bz0)
+		var b1 := Vector3(bw * 0.5, by, bz0)
+		var b2 := Vector3(bw * 0.5, by, bz1)
+		var b3 := Vector3(-bw * 0.5, by, bz1)
+		var t0 := Vector3(-tw * 0.5, ty0, tz0)
+		var t1 := Vector3(tw * 0.5, ty0, tz0)
+		var t2 := Vector3(tw * 0.5, ty1, tz1)
+		var t3 := Vector3(-tw * 0.5, ty1, tz1)
+		var c := (b0 + b1 + b2 + b3 + t0 + t1 + t2 + t3) / 8.0
+		add_quad(b0, b1, b2, b3, c, color)
+		add_quad(t0, t1, t2, t3, c, color)
+		add_quad(b0, b1, t1, t0, c, color)
+		add_quad(b1, b2, t2, t1, c, color)
+		add_quad(b2, b3, t3, t2, c, color)
+		add_quad(b3, b0, t0, t3, c, color)
+
+	func box(size: Vector3, pos: Vector3, color: Color, pitch: float = 0.0) -> void:
+		var m := BoxMesh.new()
+		m.size = size
+		add(m.get_mesh_arrays(), Transform3D(Basis(Vector3.RIGHT, pitch), pos), color)
+
+	## Silinder dengan sumbu melintang (X), untuk ban dan velg.
+	func disc(radius: float, width: float, pos: Vector3, color: Color, segments: int = 12) -> void:
+		var m := CylinderMesh.new()
+		m.top_radius = radius
+		m.bottom_radius = radius
+		m.height = width
+		m.radial_segments = segments
+		m.rings = 0
+		add(m.get_mesh_arrays(), Transform3D(Basis(Vector3.BACK, PI * 0.5), pos), color)
+
+	func sphere(radius: float, pos: Vector3, color: Color) -> void:
+		var m := SphereMesh.new()
+		m.radius = radius
+		m.height = radius * 2.0
+		m.radial_segments = 8
+		m.rings = 4
+		add(m.get_mesh_arrays(), Transform3D(Basis(), pos), color)
+
 	func commit(mesh: ArrayMesh, material: Material) -> void:
+		if verts.is_empty():
+			return
 		var arrays: Array = []
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX] = verts
@@ -176,6 +294,13 @@ static func batch_material(kind: String) -> StandardMaterial3D:
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		elif kind == "glow":
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		elif kind == "veh_body":
+			m.roughness = 0.4
+			m.metallic = 0.15
+		elif kind == "veh_glass":
+			# kaca opak mengilap: tanpa biaya sorting transparansi
+			m.roughness = 0.08
+			m.metallic = 0.65
 		_batch_mats[kind] = m
 	return _batch_mats[kind]
 
@@ -226,7 +351,8 @@ static func _add_batched(parent: Node3D, mesh: ArrayMesh, view_range: float) -> 
 static func default_height(x: float, z: float) -> float:
 	if absf(x) <= 248.0 and absf(z) <= 248.0:
 		return 2.0
-	if x >= 300.0 and x <= 660.0 and z >= 160.0 and z <= 520.0:
+	var base: Variant = layout_const("MILITARY_RECT", Rect2(510, 272, 612, 612))
+	if base is Rect2 and base.has_point(Vector2(x, z)):
 		return 4.0
 	return 0.0
 
@@ -376,6 +502,8 @@ var roads_x: Array = []
 var roads_z: Array = []
 ## Diisi TrafficManager agar semua kendaraan berbagi satu cache drone.
 var drone_provider := Callable()
+## Dipanggil setelah respawn dari bangkai (streaming ulang oleh manager).
+var respawn_hook := Callable()
 
 var _own_drone_cache: DroneCache
 var _node := Vector2i.ZERO
@@ -384,25 +512,32 @@ var _next_dir := Vector2i(1, 0)
 var _target := Vector3.ZERO
 var _speed := 0.0
 var _cruise := 11.0
+var _road_mult := 1.0
 var _half_len := 2.1
+var _wheel_r := 0.42
 var _sense_t := 0.0
 var _ground_t := 0.0
+var _view_t := 0.0
+var _acc := 0.0
+var _seen := true
+var _far := false
 var _gap := INF
 var _stuck := 0.0
 var _ignore := 0.0
 var _spin := Vector3.ZERO
 var _timer := 0.0
 var _wheels: Array[Node3D] = []
-var _axles: Dictionary = {}
 var _visual: Node3D
 var _rider: Node3D
 var _rider_vel := Vector3.ZERO
 var _smoke: CPUParticles3D
 var _fire: CPUParticles3D
-## Rute jalan penghubung (polyline). Kosong = berkeliling di grid jalan.
+## Loop lajur tertutup (jalan raya/patroli). Kosong = berkeliling di grid jalan.
 var _path: Array[Vector3] = []
 var _path_i := 0
-var _path_step := 1
+var _parked := false
+var _park_pos := Vector3.ZERO
+var _park_yaw := 0.0
 var _resting := false
 var _scorched := false
 
@@ -418,7 +553,7 @@ func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
 	match vehicle_type:
 		"motorcycle":
 			_cruise = randf_range(10.0, 16.0)
-		"car":
+		"car", "suv":
 			_cruise = randf_range(8.0, 13.0)
 		"van":
 			_cruise = randf_range(8.0, 11.0)
@@ -429,111 +564,234 @@ func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
 	add_to_group("damageable")
 	add_to_group("vehicles")
 	_visual = pivot(self, Vector3.ZERO)
+	_build_visual()
 	match vehicle_type:
 		"motorcycle":
-			_build_motorcycle()
 			shape(self, Vector3(0.8, 1.8, 2.2), Vector3(0, 0.95, 0))
 		"van":
-			_build_van()
 			shape(self, Vector3(2.2, 2.2, 4.8), Vector3(0, 1.2, 0))
+		"bus":
+			shape(self, Vector3(2.6, 3.0, 8.4), Vector3(0, 1.65, 0))
 		"truck", "mil_truck":
-			_build_truck(vehicle_type == "mil_truck")
 			shape(self, Vector3(2.5, 2.8, 6.6), Vector3(0, 1.55, 0))
+		"suv", "mil_jeep":
+			shape(self, Vector3(2.1, 1.8, 4.2), Vector3(0, 1.0, 0))
 		_:
-			_build_car()
 			shape(self, Vector3(2.0, 1.5, 4.2), Vector3(0, 0.85, 0))
-	batch_static(_visual, VEHICLE_VIEW_RANGE, LIGHT_VIEW_RANGE)
-	for axle in _wheels:
-		batch_static(axle, WHEEL_VIEW_RANGE, WHEEL_VIEW_RANGE)
-	if _rider:
-		batch_static(_rider, RIDER_VIEW_RANGE, RIDER_VIEW_RANGE)
 	respawn()
 
-## Roda kiri-kanan satu poros berbagi pivot sehingga jadi satu mesh.
-func _wheel(pos: Vector3, radius: float, width: float) -> void:
-	var key := Vector2(pos.y, pos.z)
-	if not _axles.has(key):
-		var axle := pivot(_visual, Vector3(0, pos.y, pos.z))
-		_axles[key] = axle
-		_wheels.append(axle)
-	var w: Node3D = _axles[key]
-	var offset := Vector3(pos.x, 0, 0)
-	var tire := CylinderMesh.new()
-	tire.top_radius = radius
-	tire.bottom_radius = radius
-	tire.height = width
-	tire.radial_segments = 10
-	tire.rings = 0
-	part(w, tire, offset, Color(0.08, 0.08, 0.08)).rotation.z = PI / 2.0
-	# palang pelek supaya putaran roda terlihat
-	box(w, Vector3(width + 0.02, radius * 1.5, 0.08), offset, Color(0.7, 0.7, 0.75))
+func set_cruise(value: float) -> void:
+	_cruise = value
 
-func _build_car() -> void:
-	var paint := Color.from_hsv(randf(), 0.8, 0.95)
-	var suv := randf() < 0.4
-	var cab_h := 0.8 if suv else 0.6
-	var cab_len := 2.5 if suv else 1.9
-	var cab_z := 0.55 if suv else 0.25
-	box(_visual, Vector3(1.9, 0.65, 4.1), Vector3(0, 0.7, 0), paint)
-	box(_visual, Vector3(1.7, cab_h, cab_len), Vector3(0, 1.02 + cab_h * 0.5, cab_z), Color(0.35, 0.65, 0.85, 0.65))
-	box(_visual, Vector3(1.75, 0.1, cab_len * 0.85), Vector3(0, 1.07 + cab_h, cab_z), paint)
-	for sx in [-0.65, 0.65]:
-		box(_visual, Vector3(0.4, 0.18, 0.06), Vector3(sx, 0.75, -2.07), Color(1.0, 0.95, 0.7), true)
-		box(_visual, Vector3(0.4, 0.18, 0.06), Vector3(sx, 0.75, 2.07), Color(0.9, 0.05, 0.05), true)
-	for sx in [-0.95, 0.95]:
-		for sz in [-1.35, 1.35]:
-			_wheel(Vector3(sx, 0.42, sz), 0.42, 0.3)
+# ---------------------------------------------------------------- visual ---
+## Mesh di-cache per jenis+warna sehingga puluhan kendaraan berbagi geometri.
+func _build_visual() -> void:
+	var idx := randi() % PAINTS.size()
+	if vehicle_type == "mil_truck" or vehicle_type == "mil_jeep":
+		idx = 0
+	var key := "%s_%d" % [vehicle_type, idx]
+	if not _mesh_cache.has(key):
+		var body := MeshBatch.new()
+		var glass := MeshBatch.new()
+		var lamp := MeshBatch.new()
+		var paint: Color = PAINTS[idx]
+		match vehicle_type:
+			"motorcycle":
+				_design_motorcycle(body, lamp, paint)
+			"van":
+				_design_van(body, glass, lamp, paint)
+			"bus":
+				_design_bus(body, glass, lamp, paint)
+			"truck":
+				_design_truck(body, glass, lamp, paint, false)
+			"mil_truck":
+				_design_truck(body, glass, lamp, OLIVE, true)
+			"mil_jeep":
+				_design_jeep(body, glass, lamp)
+			_:
+				_design_car(body, glass, lamp, paint, vehicle_type == "suv")
+		var body_mesh := ArrayMesh.new()
+		body.commit(body_mesh, batch_material("veh_body"))
+		glass.commit(body_mesh, batch_material("veh_glass"))
+		var glow_mesh := ArrayMesh.new()
+		lamp.commit(glow_mesh, batch_material("glow"))
+		_mesh_cache[key] = [body_mesh, glow_mesh]
+	var meshes: Array = _mesh_cache[key]
+	_add_batched(_visual, meshes[0], VEHICLE_VIEW_RANGE)
+	_add_batched(_visual, meshes[1], LIGHT_VIEW_RANGE)
+	match vehicle_type:
+		"motorcycle":
+			_axle(0.0, 0.36, -0.78, 0.14)
+			_axle(0.0, 0.36, 0.78, 0.18)
+			_build_rider(idx)
+		"bus":
+			for z: float in [-2.8, 2.7]:
+				_axle(1.15, 0.52, z, 0.34)
+		"truck", "mil_truck":
+			for z: float in [-2.4, 0.9, 2.3]:
+				_axle(1.1, 0.5, z, 0.36)
+		"van":
+			for z: float in [-1.55, 1.55]:
+				_axle(0.98, 0.44, z, 0.3)
+		"mil_jeep":
+			for z: float in [-1.35, 1.35]:
+				_axle(0.98, 0.48, z, 0.34)
+		_:
+			for z: float in [-1.35, 1.35]:
+				_axle(0.92, 0.42, z, 0.28)
 
-func _build_motorcycle() -> void:
-	var paint := Color.from_hsv(randf(), 0.85, 0.9)
-	var dark := Color(0.12, 0.12, 0.14)
-	_wheel(Vector3(0, 0.38, -0.8), 0.38, 0.14)
-	_wheel(Vector3(0, 0.38, 0.8), 0.38, 0.16)
-	box(_visual, Vector3(0.34, 0.35, 1.2), Vector3(0, 0.62, 0), paint)
-	box(_visual, Vector3(0.3, 0.12, 0.7), Vector3(0, 0.85, 0.3), dark) # jok
-	box(_visual, Vector3(0.1, 0.75, 0.1), Vector3(0, 0.75, -0.7), dark).rotation.x = 0.35 # garpu
-	box(_visual, Vector3(0.8, 0.07, 0.07), Vector3(0, 1.12, -0.55), dark) # stang
-	box(_visual, Vector3(0.12, 0.12, 0.8), Vector3(0.24, 0.4, 0.65), Color(0.7, 0.7, 0.72)) # knalpot
-	box(_visual, Vector3(0.22, 0.16, 0.08), Vector3(0, 0.9, -0.8), Color(1.0, 0.95, 0.7), true)
-	box(_visual, Vector3(0.18, 0.1, 0.06), Vector3(0, 0.75, 1.0), Color(0.9, 0.05, 0.05), true)
+## Satu poros (roda kiri-kanan) = satu mesh berputar. track 0 = roda tunggal motor.
+func _axle(track: float, radius: float, z: float, width: float) -> void:
+	_wheel_r = radius
+	var key := "wheel_%.2f_%.2f_%.2f" % [track, radius, width]
+	if not _mesh_cache.has(key):
+		var batch := MeshBatch.new()
+		var sides: Array = [0.0] if track == 0.0 else [-track, track]
+		for x: float in sides:
+			batch.disc(radius, width, Vector3(x, 0, 0), DARK)
+			batch.disc(radius * 0.62, width + 0.02, Vector3(x, 0, 0), CHROME, 10)
+			batch.box(Vector3(width + 0.04, radius * 1.1, 0.07), Vector3(x, 0, 0), DARK)
+			batch.box(Vector3(width + 0.04, radius * 1.1, 0.07), Vector3(x, 0, 0), DARK, PI * 0.5)
+			batch.disc(radius * 0.16, width + 0.06, Vector3(x, 0, 0), CHROME, 8)
+		var mesh := ArrayMesh.new()
+		batch.commit(mesh, batch_material("veh_body"))
+		_mesh_cache[key] = mesh
+	var node := pivot(_visual, Vector3(0, radius, z))
+	_add_batched(node, _mesh_cache[key], WHEEL_VIEW_RANGE)
+	_wheels.append(node)
+
+## Lampu depan, lampu rem, bumper, gril, dan plat.
+func _face(body: MeshBatch, lamp: MeshBatch, half_w: float, half_len: float, y: float) -> void:
+	for sx: float in [-1.0, 1.0]:
+		lamp.box(Vector3(0.38, 0.16, 0.06), Vector3(sx * half_w * 0.68, y, -half_len - 0.02), HEAD)
+		lamp.box(Vector3(0.34, 0.16, 0.06), Vector3(sx * half_w * 0.72, y, half_len + 0.02), TAIL)
+	for end: float in [-1.0, 1.0]:
+		body.box(Vector3(half_w * 2.04, 0.22, 0.18), Vector3(0, y - 0.27, end * (half_len - 0.02)), DARK)
+		body.box(Vector3(0.48, 0.13, 0.03), Vector3(0, y - 0.25, end * (half_len + 0.085)), PLATE)
+	body.box(Vector3(half_w * 0.8, 0.2, 0.05), Vector3(0, y - 0.01, -half_len - 0.005), DARK)
+	body.box(Vector3(half_w * 0.82, 0.03, 0.06), Vector3(0, y + 0.02, -half_len - 0.01), CHROME)
+
+func _mirrors(body: MeshBatch, x: float, y: float, z: float, color: Color) -> void:
+	for sx: float in [-1.0, 1.0]:
+		body.box(Vector3(0.16, 0.05, 0.06), Vector3(sx * (x - 0.08), y - 0.05, z), DARK)
+		body.box(Vector3(0.12, 0.17, 0.2), Vector3(sx * (x + 0.04), y, z), color)
+
+func _design_car(body: MeshBatch, glass: MeshBatch, lamp: MeshBatch, paint: Color, suv: bool) -> void:
+	body.hull(-2.0, 2.0, 0.38, 1.86, -2.05, 2.05, 0.8, 0.84, 1.92, paint)
+	body.hull(-2.0, -0.9, 0.8, 1.86, -1.9, -0.9, 0.86, 0.99, 1.72, paint)
+	body.box(Vector3(1.95, 0.14, 1.7), Vector3(0, 0.44, 0), DARK)
+	var roof_y := 1.78 if suv else 1.48
+	var rear_b := 2.02 if suv else 1.35
+	var rear_t := 1.88 if suv else 0.85
+	glass.hull(-0.95, rear_b, 0.83, 1.78, -0.4, rear_t, roof_y, roof_y, 1.5, GLASS)
+	body.hull(-0.44, rear_t + 0.03, roof_y, 1.52, -0.36, rear_t - 0.04, roof_y + 0.09, roof_y + 0.09, 1.4, paint)
+	body.hull(0.2, 0.32, 0.83, 1.8, 0.2, 0.32, roof_y + 0.01, roof_y + 0.01, 1.52, paint)
+	if suv:
+		body.hull(1.3, 1.45, 0.83, 1.8, 1.3, 1.45, roof_y + 0.01, roof_y + 0.01, 1.52, paint)
+		for sx: float in [-0.55, 0.55]:
+			body.box(Vector3(0.07, 0.07, 1.9), Vector3(sx, roof_y + 0.15, 0.7), DARK)
+	else:
+		body.hull(1.3, 2.03, 0.82, 1.84, 1.3, 1.97, 1.03, 0.97, 1.7, paint)
+	_mirrors(body, 0.98, 1.05, -0.72, paint)
+	_face(body, lamp, 0.95, 2.06, 0.7)
+
+func _design_jeep(body: MeshBatch, glass: MeshBatch, lamp: MeshBatch) -> void:
+	body.hull(-2.0, 2.0, 0.48, 1.9, -2.02, 2.02, 1.02, 1.02, 1.9, OLIVE)
+	body.hull(-1.98, -0.7, 1.02, 1.5, -1.9, -0.7, 1.14, 1.24, 1.36, OLIVE)
+	glass.hull(-0.7, 0.3, 1.02, 1.76, -0.5, 0.3, 1.66, 1.66, 1.62, GLASS)
+	body.hull(-0.55, 0.36, 1.66, 1.68, -0.52, 0.34, 1.76, 1.76, 1.56, OLIVE)
+	body.hull(0.3, 1.95, 1.02, 1.82, 0.34, 1.9, 1.62, 1.55, 1.5, CANVAS)
+	for sx: float in [-0.99, 0.99]:
+		for z: float in [-1.35, 1.35]:
+			body.box(Vector3(0.24, 0.1, 1.05), Vector3(sx, 1.03, z), DARK)
+	body.disc(0.4, 0.26, Vector3(0.45, 1.05, 2.14), DARK)
+	body.box(Vector3(0.04, 1.3, 0.04), Vector3(-0.82, 1.9, 1.75), DARK)
+	body.box(Vector3(0.7, 0.04, 0.5), Vector3(0, 1.79, -0.1), PLATE)
+	_mirrors(body, 0.98, 1.3, -0.6, OLIVE)
+	_face(body, lamp, 0.95, 2.05, 0.82)
+
+func _design_van(body: MeshBatch, glass: MeshBatch, lamp: MeshBatch, paint: Color) -> void:
+	body.hull(-2.35, 2.35, 0.42, 2.06, -2.38, 2.36, 1.18, 1.18, 2.12, paint)
+	glass.hull(-2.36, 2.3, 1.18, 2.1, -1.75, 2.28, 1.92, 1.92, 1.96, GLASS)
+	body.hull(-1.78, 2.33, 1.92, 2.0, -1.65, 2.28, 2.14, 2.14, 1.82, paint)
+	for z: float in [-0.75, 0.55]:
+		body.box(Vector3(2.07, 0.76, 0.13), Vector3(0, 1.55, z), paint)
+	body.box(Vector3(2.08, 0.76, 0.9), Vector3(0, 1.55, 1.85), paint)
+	body.box(Vector3(0.9, 0.06, 2.6), Vector3(0, 2.17, 0.4), PLATE)
+	_mirrors(body, 1.12, 1.4, -1.85, DARK)
+	_face(body, lamp, 1.05, 2.38, 0.82)
+
+func _design_bus(body: MeshBatch, glass: MeshBatch, lamp: MeshBatch, paint: Color) -> void:
+	body.hull(-4.15, 4.15, 0.45, 2.48, -4.18, 4.18, 1.4, 1.4, 2.5, paint)
+	glass.hull(-4.17, 4.16, 1.4, 2.46, -4.02, 4.1, 2.4, 2.4, 2.42, GLASS)
+	body.hull(-4.05, 4.14, 2.4, 2.48, -3.85, 4.0, 2.85, 2.85, 2.3, paint)
+	for i in 6:
+		body.box(Vector3(2.47, 1.0, 0.12), Vector3(0, 1.9, -2.7 + 1.3 * i), paint)
+	body.box(Vector3(2.52, 0.16, 8.2), Vector3(0, 1.12, 0), PLATE)
+	for z: float in [-1.6, 1.6]:
+		body.box(Vector3(1.6, 0.22, 1.5), Vector3(0, 2.96, z), CHROME)
+	lamp.box(Vector3(1.5, 0.22, 0.05), Vector3(0, 2.6, -4.0), Color(1.0, 0.65, 0.1))
+	_mirrors(body, 1.3, 2.0, -3.85, DARK)
+	_face(body, lamp, 1.24, 4.18, 0.9)
+
+func _design_truck(body: MeshBatch, glass: MeshBatch, lamp: MeshBatch, paint: Color, military: bool) -> void:
+	body.box(Vector3(1.8, 0.28, 6.3), Vector3(0, 0.75, 0.05), DARK)
+	body.hull(-3.2, -1.5, 0.82, 2.3, -3.22, -1.5, 1.85, 1.85, 2.32, paint)
+	glass.hull(-3.2, -1.55, 1.85, 2.24, -2.92, -1.57, 2.45, 2.45, 2.12, GLASS)
+	body.hull(-2.98, -1.5, 2.45, 2.2, -2.85, -1.52, 2.62, 2.62, 2.0, paint)
+	body.box(Vector3(2.26, 0.62, 0.3), Vector3(0, 2.15, -1.65), paint)
+	body.box(Vector3(0.08, 0.6, 0.08), Vector3(0, 2.15, -3.07), paint, 0.44)
+	if military:
+		body.box(Vector3(2.4, 0.6, 4.2), Vector3(0, 1.2, 0.95), paint)
+		body.hull(-1.1, 3.0, 1.5, 2.36, -1.1, 3.0, 2.45, 2.45, 2.3, CANVAS)
+		body.hull(-1.1, 3.0, 2.45, 2.3, -1.05, 2.95, 2.78, 2.78, 1.4, CANVAS)
+		for z: float in [-0.5, 0.95, 2.4]:
+			body.box(Vector3(2.4, 1.0, 0.08), Vector3(0, 1.98, z), paint)
+		body.box(Vector3(0.9, 0.03, 0.9), Vector3(0, 2.8, 0.95), PLATE)
+	else:
+		body.box(Vector3(2.45, 1.9, 4.2), Vector3(0, 1.9, 0.95), PLATE)
+		for z: float in [-0.6, 0.4, 1.4, 2.4]:
+			body.box(Vector3(2.49, 1.8, 0.07), Vector3(0, 1.9, z), CHROME)
+		body.box(Vector3(2.48, 0.3, 4.22), Vector3(0, 1.5, 0.95), paint)
+	_mirrors(body, 1.22, 2.1, -2.95, DARK)
+	_face(body, lamp, 1.15, 3.2, 1.12)
+
+func _design_motorcycle(body: MeshBatch, lamp: MeshBatch, paint: Color) -> void:
+	body.box(Vector3(0.26, 0.26, 0.7), Vector3(0, 0.46, 0.02), DARK)
+	body.hull(-0.42, 0.14, 0.6, 0.34, -0.3, 0.1, 0.94, 0.9, 0.22, paint)
+	body.box(Vector3(0.28, 0.11, 0.66), Vector3(0, 0.82, 0.43), DARK)
+	body.hull(0.55, 0.92, 0.68, 0.22, 0.7, 1.02, 0.88, 0.92, 0.14, paint)
+	body.hull(-0.72, -0.42, 0.66, 0.34, -0.66, -0.46, 1.08, 1.04, 0.2, paint)
+	for sx: float in [-0.11, 0.11]:
+		body.box(Vector3(0.06, 0.82, 0.07), Vector3(sx, 0.68, -0.68), CHROME, 0.34)
+	body.box(Vector3(0.78, 0.05, 0.05), Vector3(0, 1.12, -0.52), DARK)
+	for sx: float in [-0.36, 0.36]:
+		body.box(Vector3(0.12, 0.08, 0.04), Vector3(sx, 1.25, -0.52), CHROME)
+	body.box(Vector3(0.11, 0.11, 0.8), Vector3(0.22, 0.4, 0.62), CHROME)
+	body.box(Vector3(0.2, 0.05, 0.42), Vector3(0, 0.76, -0.8), paint)
+	body.box(Vector3(0.22, 0.14, 0.03), Vector3(0, 0.66, 1.06), PLATE)
+	lamp.box(Vector3(0.18, 0.14, 0.06), Vector3(0, 0.95, -0.74), HEAD)
+	lamp.box(Vector3(0.14, 0.08, 0.05), Vector3(0, 0.85, 1.02), TAIL)
+
+func _build_rider(idx: int) -> void:
 	_rider = pivot(_visual, Vector3(0, 0.95, 0.15))
-	var shirt := Color.from_hsv(randf(), 0.7, 0.85)
-	box(_rider, Vector3(0.45, 0.65, 0.3), Vector3(0, 0.33, 0), shirt).rotation.x = -0.3
-	ball(_rider, 0.2, Vector3(0, 0.84, -0.18), paint) # helm
-	for sx in [-0.16, 0.16]:
-		box(_rider, Vector3(0.14, 0.16, 0.55), Vector3(sx, 0.0, -0.2), dark)
-		box(_rider, Vector3(0.13, 0.5, 0.14), Vector3(sx, -0.25, -0.45), dark)
-		box(_rider, Vector3(0.1, 0.1, 0.55), Vector3(sx * 1.8, 0.4, -0.35), shirt)
-
-func _lights(half_width: float, half_len: float, y: float) -> void:
-	for sx in [-half_width, half_width]:
-		box(_visual, Vector3(0.4, 0.2, 0.08), Vector3(sx, y, -half_len), Color(1.0, 0.95, 0.7), true)
-		box(_visual, Vector3(0.4, 0.2, 0.08), Vector3(sx, y, half_len), Color(0.9, 0.05, 0.05), true)
-
-func _build_van() -> void:
-	var paint := Color.from_hsv(randf(), 0.65, 0.95)
-	box(_visual, Vector3(2.1, 1.55, 4.7), Vector3(0, 1.25, 0), paint)
-	box(_visual, Vector3(1.9, 0.6, 0.08), Vector3(0, 1.6, -2.36), Color(0.3, 0.55, 0.75))
-	box(_visual, Vector3(0.9, 0.06, 3.6), Vector3(0, 2.06, 0.2), Color(0.97, 0.97, 0.97))
-	_lights(0.7, 2.37, 0.85)
-	for sx in [-1.05, 1.05]:
-		for sz in [-1.55, 1.55]:
-			_wheel(Vector3(sx, 0.44, sz), 0.44, 0.3)
-
-func _build_truck(military: bool) -> void:
-	var paint := Color(0.27, 0.32, 0.16) if military else Color.from_hsv(randf(), 0.8, 0.85)
-	var cargo := Color(0.42, 0.4, 0.25) if military else Color(0.92, 0.92, 0.88)
-	box(_visual, Vector3(2.0, 0.3, 6.4), Vector3(0, 0.75, 0), Color(0.1, 0.1, 0.1))
-	box(_visual, Vector3(2.3, 1.7, 1.8), Vector3(0, 1.75, -2.35), paint)
-	box(_visual, Vector3(2.1, 0.65, 0.08), Vector3(0, 2.1, -3.27), Color(0.25, 0.45, 0.6))
-	box(_visual, Vector3(2.4, 1.85, 4.0), Vector3(0, 1.85, 0.7), cargo)
-	# penanda atap agar mudah dikenali dari udara
-	var mark := Color(0.9, 0.9, 0.8) if military else paint
-	box(_visual, Vector3(1.0, 0.05, 1.0), Vector3(0, 2.8, 0.7), mark)
-	_lights(0.8, 3.28, 1.1)
-	for sx in [-1.1, 1.1]:
-		for sz in [-2.4, 0.9, 2.3]:
-			_wheel(Vector3(sx, 0.5, sz), 0.5, 0.36)
+	var key := "rider_%d" % idx
+	if not _mesh_cache.has(key):
+		var batch := MeshBatch.new()
+		var shirt: Color = PAINTS[(idx + 3) % PAINTS.size()]
+		var helmet: Color = PAINTS[idx]
+		batch.box(Vector3(0.44, 0.62, 0.28), Vector3(0, 0.32, -0.02), shirt, -0.3)
+		batch.sphere(0.2, Vector3(0, 0.82, -0.18), helmet)
+		batch.box(Vector3(0.26, 0.09, 0.08), Vector3(0, 0.83, -0.35), GLASS)
+		for sx: float in [-0.16, 0.16]:
+			batch.box(Vector3(0.15, 0.16, 0.55), Vector3(sx, 0.0, -0.18), DARK)
+			batch.box(Vector3(0.13, 0.48, 0.14), Vector3(sx, -0.24, -0.44), DARK)
+			batch.box(Vector3(0.14, 0.1, 0.24), Vector3(sx, -0.5, -0.48), DARK)
+			batch.box(Vector3(0.1, 0.1, 0.58), Vector3(sx * 1.8, 0.38, -0.36), shirt, -0.3)
+		var mesh := ArrayMesh.new()
+		batch.commit(mesh, batch_material("veh_body"))
+		_mesh_cache[key] = mesh
+	_add_batched(_rider, _mesh_cache[key], RIDER_VIEW_RANGE)
 
 # ------------------------------------------------------------------ rute ---
 func _valid(n: Vector2i) -> bool:
@@ -559,6 +817,86 @@ func _corner(n: Vector2i, d_in: Vector2i, d_out: Vector2i) -> Vector3:
 		p += _lane_offset(d_out)
 	return p
 
+static func _offset_line(line: Array[Vector3]) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	var count := line.size()
+	for i in count:
+		var d_in: Vector3 = (line[i] - line[i - 1]).normalized() if i > 0 else (line[1] - line[0]).normalized()
+		var d_out: Vector3 = (line[i + 1] - line[i]).normalized() if i < count - 1 else d_in
+		var n1 := Vector3(-d_in.z, 0, d_in.x)
+		var side := n1 + Vector3(-d_out.z, 0, d_out.x)
+		side = side.normalized() if side.length_squared() > 0.01 else n1
+		out.append(line[i] + side * (LANE / maxf(side.dot(n1), 0.5)))
+	return out
+
+## Ubah polyline jalan menjadi loop dua lajur (pergi lajur kanan, pulang lajur kanan).
+static func make_lane_loop(points: Array) -> Array[Vector3]:
+	var clean: Array[Vector3] = []
+	for p: Variant in points:
+		var v: Vector3 = p
+		v.y = 0.0
+		if clean.is_empty() or clean[clean.size() - 1].distance_to(v) > 2.0:
+			clean.append(v)
+	var out: Array[Vector3] = []
+	if clean.size() < 2:
+		return out
+	out.append_array(_offset_line(clean))
+	clean.reverse()
+	out.append_array(_offset_line(clean))
+	return out
+
+## Pasang rute jalan penghubung/pinggiran; kendaraan berputar di lajur kanan.
+func set_route(points: Array) -> void:
+	set_loop(make_lane_loop(points))
+
+## Loop titik lajur siap pakai (patroli).
+func set_loop(points: Array) -> void:
+	assign_loop(points)
+	if _path.size() >= 2:
+		respawn()
+
+func assign_loop(points: Array) -> void:
+	_path.assign(points)
+
+func set_parked(at: Vector3, yaw: float) -> void:
+	_parked = true
+	_park_pos = Vector3(at.x, ground(height_fn, at.x, at.z), at.z)
+	_park_yaw = yaw
+	respawn()
+
+func is_parked() -> bool:
+	return _parked
+
+func place_on_route(index: int, t: float) -> void:
+	var count := _path.size()
+	if count < 2:
+		return
+	_path_i = posmod(index, count)
+	var from: Vector3 = _path[posmod(_path_i - 1, count)]
+	_target = _path[_path_i]
+	var at := from.lerp(_target, t)
+	_place(at, _target - from)
+	_update_road_mult()
+
+func place_on_grid(start: Vector2i, d: Vector2i, t: float) -> void:
+	_path.clear()
+	_road_mult = 1.0
+	_dir = d
+	_node = start + d
+	_next_dir = _choose_dir(_node, _dir)
+	_target = _corner(_node, _dir, _next_dir)
+	var from := Vector3(float(roads_x[start.x]), 0, float(roads_z[start.y])) + _lane_offset(_dir)
+	_place(from.lerp(_target, t), Vector3(float(d.x), 0, float(d.y)))
+
+func _place(at: Vector3, heading: Vector3) -> void:
+	position = Vector3(at.x, ground(height_fn, at.x, at.z), at.z)
+	rotation = Vector3(0, atan2(-heading.x, -heading.z), 0)
+	_speed = _cruise * 0.6
+	_gap = INF
+	_stuck = 0.0
+	_acc = 0.0
+	_view_t = 0.0
+
 func respawn() -> void:
 	is_destroyed = false
 	hp = max_hp
@@ -567,6 +905,8 @@ func respawn() -> void:
 	_stuck = 0.0
 	_ignore = 0.0
 	_gap = INF
+	_acc = 0.0
+	_view_t = 0.0
 	_sense_t = randf() * SENSE_INTERVAL
 	_ground_t = randf() * FAR_INTERVAL
 	velocity = Vector3.ZERO
@@ -574,7 +914,8 @@ func respawn() -> void:
 	collision_layer = LAYER_VEHICLE
 	_resting = false
 	_scorched = false
-	char_meshes(_visual, false)
+	if _visual:
+		char_meshes(_visual, false)
 	if _smoke:
 		_smoke.emitting = false
 		_fire.emitting = false
@@ -582,8 +923,14 @@ func respawn() -> void:
 	if _rider:
 		_rider.top_level = false
 		_rider.transform = Transform3D(Basis(), Vector3(0, 0.95, 0.15))
+	if _parked:
+		position = _park_pos
+		rotation.y = _park_yaw
+		return
 	if _path.size() >= 2:
 		_respawn_on_path()
+		return
+	if roads_x.size() < 2 or roads_z.size() < 2:
 		return
 	for _attempt in 12:
 		var start := Vector2i(randi() % roads_x.size(), randi() % roads_z.size())
@@ -591,53 +938,45 @@ func respawn() -> void:
 		for d: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 			if _valid(start + d):
 				dirs.append(d)
-		_dir = dirs[randi() % dirs.size()]
-		_node = start + _dir
-		_next_dir = _choose_dir(_node, _dir)
-		_target = _corner(_node, _dir, _next_dir)
-		var from := Vector3(float(roads_x[start.x]), 0, float(roads_z[start.y])) + _lane_offset(_dir)
-		position = from.lerp(_target, randf_range(0.1, 0.8))
-		position.y = ground(height_fn, position.x, position.z)
+		var pick: Vector2i = dirs[randi() % dirs.size()]
+		place_on_grid(start, pick, randf_range(0.1, 0.8))
+		_speed = 0.0
 		if _is_clear(8.0):
 			break
-	rotation.y = atan2(-float(_dir.x), -float(_dir.y))
-
-## Pasang rute jalan penghubung/pinggiran; kendaraan bolak-balik di lajur kanan.
-func set_route(points: Array) -> void:
-	_path.clear()
-	for p in points:
-		_path.append(p)
-	if _path.size() >= 2:
-		respawn()
-
-func _path_target() -> Vector3:
-	var here: Vector3 = _path[_path_i]
-	var dir := here - _path[_path_i - _path_step]
-	dir.y = 0.0
-	dir = dir.normalized()
-	return here + Vector3(-dir.z, 0, dir.x) * LANE
 
 func _respawn_on_path() -> void:
 	for _attempt in 12:
-		_path_step = 1 if randf() < 0.5 else -1
-		var seg := randi() % (_path.size() - 1)
-		_path_i = seg + 1 if _path_step > 0 else seg
-		var from: Vector3 = _path[_path_i - _path_step]
-		_target = _path_target()
-		var dir := _path[_path_i] - from
-		dir.y = 0.0
-		dir = dir.normalized()
-		position = (from + Vector3(-dir.z, 0, dir.x) * LANE).lerp(_target, randf_range(0.05, 0.9))
-		position.y = ground(height_fn, position.x, position.z)
-		rotation.y = atan2(-dir.x, -dir.z)
+		place_on_route(randi() % _path.size(), randf_range(0.05, 0.9))
+		_speed = 0.0
 		if _is_clear(8.0):
 			break
 
-func _advance_path() -> void:
-	if _path_i + _path_step < 0 or _path_i + _path_step >= _path.size():
-		_path_step = -_path_step
-	_path_i += _path_step
-	_target = _path_target()
+func _update_road_mult() -> void:
+	_road_mult = 1.0
+	var script := opt_script(LAYOUT_PATH)
+	if not _scripts.has("road_info"):
+		_scripts["road_info"] = script if has_static(script, "get_road_info") else null
+	if _scripts["road_info"] == null:
+		return
+	var info: Variant = script.call("get_road_info", position.x, position.z)
+	if info is Dictionary and bool(info.get("is_dirt", false)):
+		_road_mult = 0.7
+
+## Ambil titik tujuan berikutnya. false bila kendaraan harus respawn.
+func _advance_target() -> bool:
+	if _path.size() >= 2:
+		_path_i = (_path_i + 1) % _path.size()
+		_target = _path[_path_i]
+		_update_road_mult()
+		return true
+	_node += _next_dir
+	_dir = _next_dir
+	if not _valid(_node):
+		respawn()
+		return false
+	_next_dir = _choose_dir(_node, _dir)
+	_target = _corner(_node, _dir, _next_dir)
+	return true
 
 func _is_clear(dist: float) -> bool:
 	for o in neighbors:
@@ -652,7 +991,7 @@ func _blocked_ahead(fwd: Vector3) -> float:
 		if o == self or not is_instance_valid(o) or o.is_destroyed:
 			continue
 		var rel: Vector3 = o.position - position
-		if rel.length_squared() > 400.0:
+		if rel.length_squared() > 484.0:
 			continue
 		var along := rel.dot(fwd)
 		if along > 0.0 and (rel - fwd * along).length() < 1.8:
@@ -671,54 +1010,76 @@ func _is_far() -> bool:
 		drone = _own_drone_cache.fetch(self)
 	return drone != null and global_position.distance_squared_to(drone.global_position) > FAR_DISTANCE * FAR_DISTANCE
 
+## Di belakang kamera hanya tick AI/roda yang diturunkan (2.5 Hz), mesh tetap tampil.
 func _physics_process(delta: float) -> void:
 	if is_destroyed:
 		_tumble(delta)
 		return
+	if _parked:
+		return
+	_view_t -= delta
+	if _view_t <= 0.0:
+		_view_t = 0.15 + randf() * 0.05
+		_seen = in_view(self, global_position)
+		_far = _is_far()
+	_acc += delta
+	var interval := BEHIND_TICK if not _seen else (FAR_TICK if _far else 0.0)
+	if _acc < interval:
+		return
+	var step := minf(_acc, 0.5)
+	_acc = 0.0
+	_drive(step)
+
+func _drive(delta: float) -> void:
 	var to := _target - position
 	to.y = 0.0
-	var reached := to.length() < maxf(1.0, _speed * delta * 1.5)
-	if reached and _path.size() >= 2:
-		_advance_path()
-		to = _target - position
-		to.y = 0.0
-	elif reached:
-		_node += _next_dir
-		_dir = _next_dir
-		if not _valid(_node):
-			respawn()
-			return
-		_next_dir = _choose_dir(_node, _dir)
-		_target = _corner(_node, _dir, _next_dir)
-		to = _target - position
-		to.y = 0.0
-	var fwd := to.normalized()
-	var want := _cruise
-	var far := _is_far()
+	var fwd := to.normalized() if to.length_squared() > 0.01 else -basis.z
+	var cruise := _cruise * _road_mult
+	var want := cruise
 	_ignore = maxf(_ignore - delta, 0.0)
 	_sense_t -= delta
 	if _sense_t <= 0.0:
-		_sense_t = FAR_INTERVAL if far else SENSE_INTERVAL
+		_sense_t = FAR_INTERVAL if _far else SENSE_INTERVAL
 		_gap = _blocked_ahead(fwd)
 	elif _gap < INF:
 		_gap -= _speed * delta
 	if _ignore <= 0.0 and _gap < INF:
-		want = _cruise * clampf((_gap - 0.8) / 7.0, 0.0, 1.0)
+		want = cruise * clampf((_gap - 0.8) / 7.0, 0.0, 1.0)
 	# cegah deadlock di persimpangan
 	_stuck = _stuck + delta if want < 0.5 else 0.0
 	if _stuck > 3.0:
 		_ignore = 1.5
 		_stuck = 0.0
 	_speed = move_toward(_speed, want, (20.0 if want < _speed else 6.0) * delta)
-	position += fwd * _speed * delta
+	# sisa jarak diteruskan ke waypoint berikutnya agar tick lambat tidak melenceng
+	var remaining := _speed * delta
+	for _n in 4:
+		to = _target - position
+		to.y = 0.0
+		var dist := to.length()
+		if dist > maxf(remaining, 0.4):
+			fwd = to / dist
+			position += fwd * remaining
+			break
+		position.x = _target.x
+		position.z = _target.z
+		remaining = maxf(remaining - dist, 0.0)
+		if not _advance_target():
+			return
+	var near := _seen and not _far
 	_ground_t -= delta
-	if not far or _ground_t <= 0.0:
+	if near or _ground_t <= 0.0:
 		_ground_t = FAR_INTERVAL
 		position.y = ground(height_fn, position.x, position.z)
 	rotation.y = lerp_angle(rotation.y, atan2(-fwd.x, -fwd.z), minf(delta * 9.0, 1.0))
-	if not far:
+	if near:
+		var ahead := position + fwd * _half_len
+		var behind := position - fwd * _half_len
+		var slope := atan2(ground(height_fn, ahead.x, ahead.z) - ground(height_fn, behind.x, behind.z), _half_len * 2.0)
+		rotation.x = lerp_angle(rotation.x, clampf(slope, -0.35, 0.35), minf(delta * 6.0, 1.0))
+	if _seen and not _far:
 		for w in _wheels:
-			w.rotate_x(-_speed * delta / 0.4)
+			w.rotate_x(-_speed * delta / _wheel_r)
 
 # ---------------------------------------------------------------- damage ---
 func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, source_type: String) -> Dictionary:
@@ -854,6 +1215,8 @@ func _tumble(delta: float) -> void:
 		_fire.emitting = false
 	if _timer <= 0.0:
 		respawn()
+		if respawn_hook.is_valid():
+			respawn_hook.call(self)
 
 func _ensure_particles() -> void:
 	if _smoke:
