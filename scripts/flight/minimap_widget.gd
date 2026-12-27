@@ -34,6 +34,11 @@ var zones := {}
 var drone_pos := Vector3.ZERO
 var drone_forward := Vector3.FORWARD
 var home_pos := Vector3.ZERO
+var _tanks := PackedVector3Array()
+var _dirty := true
+var _redraw_wait := 0.0
+
+const REDRAW_INTERVAL := 1.0 / 14.0
 
 
 func _init() -> void:
@@ -89,10 +94,29 @@ static func is_alive(node: Node) -> bool:
 
 
 func set_state(pos: Vector3, forward: Vector3, home: Vector3) -> void:
+    # Bandingkan dengan nilai yang terakhir dipakai, agar gerak pelan tetap terakumulasi.
+    if pos.distance_squared_to(drone_pos) < 0.25 and home.is_equal_approx(home_pos) \
+            and forward.distance_squared_to(drone_forward) < 0.001:
+        return
     drone_pos = pos
     drone_forward = forward
     home_pos = home
-    queue_redraw()
+    _dirty = true
+
+
+func set_tanks(positions: PackedVector3Array) -> void:
+    if positions == _tanks:
+        return
+    _tanks = positions
+    _dirty = true
+
+
+func _process(delta: float) -> void:
+    _redraw_wait = maxf(_redraw_wait - delta, 0.0)
+    if _dirty and _redraw_wait <= 0.0:
+        _dirty = false
+        _redraw_wait = REDRAW_INTERVAL
+        queue_redraw()
 
 
 func _map(world: Vector3) -> Vector2:
@@ -133,9 +157,8 @@ func _draw_zones() -> void:
 func _draw() -> void:
     draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.05, 0.03, 0.65))
     _draw_zones()
-    for node in get_tree().get_nodes_in_group("damageable"):
-        if node is Node3D and classify(node) == "tank" and is_alive(node):
-            draw_circle(_map(node.global_position), 3.0, Color.RED)
+    for tank in _tanks:
+        draw_circle(_map(tank), 3.0, Color.RED)
     var me := _map(drone_pos)
     var home := _map(home_pos)
     draw_line(me, home, Color(1, 1, 1, 0.35), 1.0)

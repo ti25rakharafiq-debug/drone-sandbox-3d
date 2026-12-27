@@ -85,6 +85,10 @@ var _source_label: Label
 var _source_style: StyleBoxFlat
 var _mute_button: Button
 var _armed_state := -1
+var _last_draw_ms := -1000
+
+const HUD_INTERVAL_MS := 48
+const ANGLE_EPSILON := 0.003
 
 
 func _ready() -> void:
@@ -201,6 +205,20 @@ func set_zones(zones: Dictionary) -> void:
     _minimap.queue_redraw()
 
 
+func set_tanks(positions: PackedVector3Array) -> void:
+    _minimap.set_tanks(positions)
+
+
+func _set_text(label: Label, text: String) -> void:
+    if label.text != text:
+        label.text = text
+
+
+func _set_bg(style: StyleBoxFlat, color: Color) -> void:
+    if style.bg_color != color:
+        style.bg_color = color
+
+
 func notify_event(message: String) -> void:
     _feed.text = message
     _feed_time = 2.5
@@ -293,18 +311,18 @@ func _update_status(d: Dictionary) -> void:
     else:
         armed = bool(d.get("armed", false)) and reason == ""
 
-    _arm_label.text = "ARMED" if armed else "DISARMED"
-    _arm_style.bg_color = COLOR_OK if armed else COLOR_BAD
+    _set_text(_arm_label, "ARMED" if armed else "DISARMED")
+    _set_bg(_arm_style, COLOR_OK if armed else COLOR_BAD)
     _reason.visible = not armed and reason != ""
-    _reason.text = "! %s" % reason
+    _set_text(_reason, "! %s" % reason)
 
     var source_text := str(d.get("source_text", "KEYBOARD"))
     var android_input := source_text.begins_with("ANDROID")
     _throttle_bar.set_value(_throttle_value(d, android_input))
 
     var linked := _is_android_connected(d)
-    _source_label.text = "ANDROID TERHUBUNG" if linked else "KEYBOARD ONLY"
-    _source_style.bg_color = COLOR_OK if linked else COLOR_WARN
+    _set_text(_source_label, "ANDROID TERHUBUNG" if linked else "KEYBOARD ONLY")
+    _set_bg(_source_style, COLOR_OK if linked else COLOR_WARN)
 
     var next_state := 1 if armed else 0
     if next_state != _armed_state:
@@ -314,22 +332,32 @@ func _update_status(d: Dictionary) -> void:
 
 func update_hud(d: Dictionary) -> void:
     _update_status(d)
-    _left.text = "BATT %s  %s  %s\nESC %s\nINTEGRITY %s\nPAYLOAD %s\n%s | %s%s\nINPUT %s" % [
+    var now := Time.get_ticks_msec()
+    if now - _last_draw_ms < HUD_INTERVAL_MS:
+        return
+    _last_draw_ms = now
+    var left_text := "BATT %s  %s  %s\nESC %s\nINTEGRITY %s\nPAYLOAD %s\n%s | %s%s\nINPUT %s" % [
         _num(d.get("voltage"), "%.1fV"), _num(d.get("percent"), "%d%%"),
         _num(d.get("current"), "%.1fA"), _num(d.get("esc_temp"), "%d C"),
         _num(d.get("integrity"), "%d%%"), _num(d.get("ammo"), "%d"),
         d.get("mode", "ANGLE"), d.get("camera", ""),
         " | RTH" if d.get("rth", false) else "", d.get("source_text", "KEYBOARD")]
+    _set_text(_left, left_text)
     var stats: Dictionary = d.get("stats", {})
-    _right.text = "ALT %.1f m\nSPD %.0f km/h\nHOME %.0f m\n\nTank %d\nKendaraan %d\nGedung %d\nNPC %d" % [
+    var right_text := "ALT %.1f m\nSPD %.0f km/h\nHOME %.0f m\n\nTank %d\nKendaraan %d\nGedung %d\nNPC %d" % [
         d.get("altitude", 0.0), d.get("speed_kmh", 0.0), d.get("home_distance", 0.0),
         stats.get("tank", 0), stats.get("kendaraan", 0), stats.get("gedung", 0), stats.get("npc", 0)]
+    _set_text(_right, right_text)
     var pairing: String = d.get("pairing_id", "")
     _pairing.visible = not d.get("connected", false) and pairing != ""
-    _pairing.text = "Pairing ID: %s" % pairing
-    _horizon.roll = d.get("roll_rad", 0.0)
-    _horizon.pitch = d.get("pitch_rad", 0.0)
-    _horizon.queue_redraw()
+    _set_text(_pairing, "Pairing ID: %s" % pairing)
+    var roll: float = d.get("roll_rad", 0.0)
+    var pitch: float = d.get("pitch_rad", 0.0)
+    if absf(wrapf(roll - _horizon.roll, -PI, PI)) > ANGLE_EPSILON \
+            or absf(pitch - _horizon.pitch) > ANGLE_EPSILON:
+        _horizon.roll = roll
+        _horizon.pitch = pitch
+        _horizon.queue_redraw()
     var range_m: float = maxf(d.get("range_m", 500.0), 1.0)
     var ratio: float = d.get("home_distance", 0.0) / range_m
     var noisy: bool = d.get("analog", false) and d.get("camera", "") == "FPV" and ratio > 0.7

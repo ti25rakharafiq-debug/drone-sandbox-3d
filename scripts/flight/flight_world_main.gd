@@ -30,7 +30,12 @@ const ZONE_ALIASES := {"kota": "city", "hutan": "forest", "militer": "military",
 const FLIGHT_MODES: Array[String] = ["ANGLE", "HORIZON", "ACRO"]
 const DEFAULT_SEED := 20261226
 const NET_FRESH_MS := 1000
-const STATUS_INTERVAL_MS := 250
+const STATUS_INTERVAL_MS := 2000
+const SMOOTH_NET_INPUT := true
+const SMOOTH_RATE := 25.0
+const SMOOTH_KEYS: Array[String] = ["roll", "pitch", "yaw", "throttle"]
+const TELEMETRY_METHODS := ["get_telemetry", "get_telemetry_data", "get_status"]
+const MESH_LEGACY := ["update_visuals", "update_visual_state", "animate_props"]
 const ARM_THROTTLE_LIMIT := 0.12
 
 var zones := {
@@ -74,6 +79,20 @@ var _payload_cooldown := 0.0
 var _warned_control := false
 var _arm_fail_time := 0.0
 var _arm_block_reason := ""
+
+# Cache method: {"call": Callable, "argc": int}. Diisi sekali, dipakai di hot loop.
+var _cb_server := {}
+var _cb_control := {}
+var _cb_telemetry := {}
+var _cb_arm_reason: Array[Dictionary] = []
+var _cb_mesh_rpm := {}
+var _cb_mesh_legacy := {}
+var _cb_mesh_throttle := {}
+var _cb_motor_rpms := {}
+var _cb_audio := {}
+var _is_analog := false
+var _vtx_range_m := 500.0
+var _smooth := {}
 
 
 func _ready() -> void:
@@ -192,19 +211,90 @@ func _state() -> Node:
     return get_node_or_null("/root/GameState")
 
 
+# ---------- Cache method ----------
+
+func _bind(obj: Variant, names: Array, sample_args: Array = []) -> Dictionary:
+    var found := _find_method(obj, names, sample_args)
+    if found.is_empty():
+        return {}
+    var picked: Array = found["args"]
+    return {"call": Callable(obj, found["name"]), "argc": picked.size()}
+
+
+func _invoke(cached: Dictionary, args: Array = []) -> Variant:
+    if cached.is_empty():
+        return null
+    var method: Callable = cached["call"]
+    if not method.is_valid():
+        return null
+    return method.callv(args.slice(0, cached["argc"]))
+
+
+func _cache_server_methods() -> void:
+    _cb_server.clear()
+    if not is_instance_valid(_server):
+        return
+    for method_name in ["is_client_connected", "get_status", "get_last_input_age_ms",
+            "get_latest_input", "get_client_name", "get_pairing_id"]:
+        _cb_server[method_name] = _bind(_server, [method_name])
+    _cb_server["send_telemetry"] = _bind(_server, ["send_telemetry"], [{}])
+
+
+func _server_call(method_name: String, args: Array = []) -> Variant:
+    return _invoke(_cb_server.get(method_name, {}), args)
+
+
+func _motor_rpms() -> Array:
+    var value: Variant = _invoke(_cb_motor_rpms)
+    if value is Array:
+        return value
+    if value is PackedFloat32Array or value is PackedFloat64Array or value is PackedInt32Array:
+        return Array(value)
+    return []
+
+
+func _cache_drone_methods() -> void:
+    _cb_control = {}
+    for target in [_drone, _fc]:
+        _cb_control = _bind(target, CONTROL_METHODS, [{}])
+        if not _cb_control.is_empty():
+            break
+    _cb_arm_reason.clear()
+    for target in [_fc, _drone]:
+        _cb_arm_reason.append(_bind(target, ["get_arm_block_reason"]))
+    _cb_telemetry = _bind(_drone, TELEMETRY_METHODS)
+    _cb_motor_rpms = _bind(_drone, ["get_motor_rpms"])
+    _cb_mesh_rpm = {}
+    if not _cb_motor_rpms.is_empty():
+        # Kontrak: update_visuals(rpms, delta, armed, integrity, esc_temp).
+        var bound := _bind(_mesh, ["update_visuals"], [_motor_rpms(), 0.016, false, 100.0, 25.0])
+        if not bound.is_empty() and bound["argc"] == 5:
+            _cb_mesh_rpm = bound
+    _cb_mesh_legacy = _bind(_mesh, MESH_LEGACY, [0.016, 0.0])
+    _cb_mesh_throttle = _bind(_mesh, ["set_throttle", "set_motor_speed"], [0.0])
+    _cb_audio = _bind(_audio, ["update_motor_sound", "update_motor", "update_motors",
+        "set_throttle"], [0.0, 0.0])
+
+
 # ---------- Konfigurasi ----------
 
 func _load_config() -> Dictionary:
+    var result := {}
     var config: Variant = _call_any(_state(), ["get_drone_config"])
     if config is Dictionary and not config.is_empty():
-        return config.duplicate(true)
-    var presets: Variant = _make("presets")
-    var preset: Variant = _call_any(presets, ["get_default_preset"])
-    if presets is Node:
-        presets.free()
-    if preset is Dictionary:
-        return preset.get("config", preset).duplicate(true)
-    return {}
+        result = config.duplicate(true)
+    else:
+        var presets: Variant = _make("presets")
+        var preset: Variant = _call_any(presets, ["get_default_preset"])
+        if presets is Node:
+            presets.free()
+        if preset is Dictionary:
+            result = preset.get("config", preset).duplicate(true)
+    # Dihitung sekali di sini, bukan di loop 60 Hz.
+    _is_analog = str(result).to_lower().contains("analog")
+    var range_m: Variant = _search(result, ["range_m", "vtx_range_m"])
+    _vtx_range_m = float(range_m) if (range_m is float or range_m is int) else 500.0
+    return result
 
 
 func _setup_camera_spec() -> void:
@@ -307,6 +397,8 @@ func reset_world() -> void:
             node.queue_free()
     _systems.clear()
     _stats_ready = false
+    _stats_timer = 0.0
+    _hud.set_tanks(PackedVector3Array())
     _build_world()
     _hud.set_zones(zones)
     respawn()
@@ -345,6 +437,8 @@ func _spawn_drone(at: Vector3) -> void:
         if _drone.has_signal(signal_name):
             _drone.connect(signal_name, _on_drone_impact)
 
+    _cache_drone_methods()
+    _smooth.clear()
     _last_pos = at
     _speed = 0.0
     _arm_fail_time = 0.0
@@ -421,7 +515,7 @@ func _find_server() -> Node:
     if is_instance_valid(PCNetServer.primary):
         return PCNetServer.primary
     for node in get_tree().get_nodes_in_group("pc_net_server"):
-        if _truthy(_call_any(node, ["is_running"])):
+        if node.has_method("is_running") and _truthy(node.call("is_running")):
             return node
     return null
 
@@ -440,6 +534,8 @@ func _setup_network() -> void:
     if is_instance_valid(_server) and _server.has_signal("control_received") \
             and not _server.is_connected("control_received", _on_net_input):
         _server.connect("control_received", _on_net_input)
+
+    _cache_server_methods()
 
     var trust := _make_node("trust")
     if trust != null:
@@ -469,7 +565,7 @@ func _server_status() -> Dictionary:
     var now := Time.get_ticks_msec()
     if now - _status_time >= STATUS_INTERVAL_MS:
         _status_time = now
-        var raw: Variant = _call_any(_server, ["get_status"])
+        var raw: Variant = _server_call("get_status")
         _status = raw if raw is Dictionary else {}
     return _status
 
@@ -481,7 +577,11 @@ func _net_fresh() -> bool:
 func _is_connected() -> bool:
     if not is_instance_valid(_server):
         _server = _find_server()
-    var state: Variant = _call_any(_server, ["is_client_connected"])
+        _cache_server_methods()
+        if is_instance_valid(_server) and _server.has_signal("control_received") \
+                and not _server.is_connected("control_received", _on_net_input):
+            _server.connect("control_received", _on_net_input)
+    var state: Variant = _server_call("is_client_connected")
     if state == null:
         state = _server_status().get("connected")
     if state == null:
@@ -501,12 +601,13 @@ func _mode_name(value: Variant) -> String:
 func _gather_input(delta: float, connected: bool) -> Dictionary:
     var keys: Dictionary = _keyboard.poll_input(delta)
     # Polling hanya dipakai bila umur paket diketahui, supaya input lama tidak dianggap baru.
-    var age: Variant = _call_any(_server, ["get_last_input_age_ms"])
+    var age: Variant = _server_call("get_last_input_age_ms")
     if age is int and age >= 0 and age <= NET_FRESH_MS:
-        var pulled: Variant = _call_any(_server, ["get_latest_input"])
+        var pulled: Variant = _server_call("get_latest_input")
         if pulled is Dictionary:
             _on_net_input(pulled)
     if not connected or _net_input.is_empty() or not _net_fresh():
+        _smooth.clear()
         return keys
 
     var out := _net_input.duplicate()
@@ -520,17 +621,37 @@ func _gather_input(delta: float, connected: bool) -> Dictionary:
     out["throttle"] = clampf(float(out.get("throttle", 0.0)), 0.0, 1.0)
     for action in ACTIONS:
         out[action] = _truthy(out.get(action, false)) or _truthy(keys.get(action, false))
+    if SMOOTH_NET_INPUT:
+        _smooth_input(out, armed, delta)
     # Saat HP memegang kendali, keyboard tetap disarm agar tidak "melompat" bila HP putus.
     _keyboard.disarm()
     return out
 
 
+# Low-pass ringan agar burst Wi-Fi tidak menyentak. Saat disarm nilai mentah dipakai,
+# dan penurunan throttle selalu langsung (tidak diperlambat).
+func _smooth_input(out: Dictionary, armed: bool, delta: float) -> void:
+    if not armed:
+        _smooth.clear()
+        return
+    var alpha := 1.0 - exp(-SMOOTH_RATE * delta)
+    for key in SMOOTH_KEYS:
+        if not out.has(key):
+            continue
+        var target := float(out[key])
+        var value := target
+        if _smooth.has(key):
+            var previous: float = _smooth[key]
+            if key != "throttle" or target > previous:
+                value = lerpf(previous, target, alpha)
+        _smooth[key] = value
+        out[key] = value
+
+
 func _send_control(control: Dictionary) -> void:
-    for target in [_drone, _fc]:
-        var found := _find_method(target, CONTROL_METHODS, [control])
-        if not found.is_empty():
-            target.callv(found["name"], found["args"])
-            return
+    if not _cb_control.is_empty():
+        _invoke(_cb_control, [control])
+        return
     var state := _state()
     if state != null and "last_control_input" in state:
         state.set("last_control_input", control)
@@ -595,16 +716,20 @@ func _on_entity_destroyed(entity_type: String, at: Vector3, score_points: int) -
 
 func _update_stats() -> void:
     var counts := {"tank": 0, "kendaraan": 0, "gedung": 0, "npc": 0}
+    var tanks := PackedVector3Array()
     for node in get_tree().get_nodes_in_group("damageable"):
         var kind: String = Minimap.classify(node)
         if counts.has(kind) and Minimap.is_alive(node):
             counts[kind] += 1
+            if kind == "tank" and node is Node3D:
+                tanks.append(node.global_position)
     if _stats_ready:
         for kind in counts:
             if counts[kind] < _stats.get(kind, 0):
                 _hud.notify_event(kind.to_upper() + " HANCUR!")
     _stats = counts
     _stats_ready = true
+    _hud.set_tanks(tanks)
 
 
 # ---------- Status arming ----------
@@ -619,10 +744,13 @@ func _actual_armed() -> Variant:
 
 func _update_arm_block(delta: float, requested: bool, actual: Variant, throttle: float) -> void:
     var reason := ""
-    for target in [_fc, _drone]:
-        var value: Variant = _call_any(target, ["get_arm_block_reason"])
+    var targets := [_fc, _drone]
+    for i in targets.size():
+        var value: Variant = null
+        if i < _cb_arm_reason.size():
+            value = _invoke(_cb_arm_reason[i])
         if value == null:
-            value = _prop(target, ["arm_block_reason"])
+            value = _prop(targets[i], ["arm_block_reason"])
         if value is String and not value.is_empty():
             reason = value
             break
@@ -678,19 +806,13 @@ func _physics_process(delta: float) -> void:
     _speed = lerpf(_speed, pos.distance_to(_last_pos) / delta, 0.2)
     _last_pos = pos
 
-    if _find_method(_mesh, ["update_visuals", "update_visual_state", "animate_props"], [delta, motor]).is_empty():
-        _call_any(_mesh, ["set_throttle", "set_motor_speed"], [motor])
-    else:
-        _call_any(_mesh, ["update_visuals", "update_visual_state", "animate_props"], [delta, motor])
-    _call_any(_audio, ["update_motor_sound", "update_motor", "update_motors", "set_throttle"],
-        [motor, _speed])
-
     _stats_timer -= delta
     if _stats_timer <= 0.0:
-        _stats_timer = 0.5
+        _stats_timer = 0.33
         _update_stats()
 
     var data := _build_data(control, connected, armed, pos)
+    _update_drone_fx(delta, armed, motor, data)
     _hud.update_hud(data)
 
     _telemetry_timer += delta
@@ -701,11 +823,25 @@ func _physics_process(delta: float) -> void:
                 "armed", "mode", "altitude", "speed_kmh", "home_distance",
                 "throttle", "roll_rad", "pitch_rad", "arm_block_reason"]:
             packet[key] = data[key]
-        _call_any(_server, ["send_telemetry"], [packet])
+        _server_call("send_telemetry", [packet])
+
+
+func _update_drone_fx(delta: float, armed: bool, motor: float, data: Dictionary) -> void:
+    if not _cb_mesh_rpm.is_empty():
+        var integrity: Variant = data.get("integrity")
+        var esc_temp: Variant = data.get("esc_temp")
+        _invoke(_cb_mesh_rpm, [_motor_rpms(), delta, armed,
+            float(integrity) if (integrity is float or integrity is int) else 100.0,
+            float(esc_temp) if (esc_temp is float or esc_temp is int) else 25.0])
+    elif not _cb_mesh_legacy.is_empty():
+        _invoke(_cb_mesh_legacy, [delta, motor])
+    else:
+        _invoke(_cb_mesh_throttle, [motor])
+    _invoke(_cb_audio, [motor, _speed])
 
 
 func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3) -> Dictionary:
-    var raw: Variant = _call_any(_drone, ["get_telemetry", "get_telemetry_data", "get_status"])
+    var raw: Variant = _invoke(_cb_telemetry)
     var telemetry: Dictionary = raw if raw is Dictionary else {}
     var read := func(keys: Array) -> Variant:
         for key in keys:
@@ -715,16 +851,15 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
 
     var source := "KEYBOARD"
     if str(control.get("source", "keyboard")).to_lower() != "keyboard":
-        var device: Variant = _call_any(_server, ["get_client_name"])
+        var device: Variant = _server_call("get_client_name")
         if device == null:
             device = _server_status().get("dev_name", "HP")
         source = "ANDROID: " + str(device)
 
-    var pairing: Variant = _call_any(_server, ["get_pairing_id"])
+    var pairing: Variant = _server_call("get_pairing_id")
     if pairing == null:
         pairing = _prop(_state(), ["session_pair_code"], "")
 
-    var range_m: Variant = _search(_config, ["range_m", "vtx_range_m"])
     var basis_now := _drone.global_transform.basis.orthonormalized()
     var forward := -basis_now.z
 
@@ -753,6 +888,6 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
         "home": _home,
         "roll_rad": atan2(-basis_now.x.y, basis_now.y.y),
         "pitch_rad": asin(clampf(forward.y, -1.0, 1.0)),
-        "range_m": float(range_m) if (range_m is float or range_m is int) else 500.0,
-        "analog": str(_config).to_lower().contains("analog"),
+        "range_m": _vtx_range_m,
+        "analog": _is_analog,
     }
