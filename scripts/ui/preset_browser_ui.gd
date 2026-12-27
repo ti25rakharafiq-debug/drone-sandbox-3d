@@ -81,6 +81,8 @@ static func read_data(path: String, methods: Array, consts: Array) -> Variant:
     if not ResourceLoader.exists(path):
         return null
     var script: Script = load(path)
+    if script == null:
+        return null
     for wanted in methods:
         for m in script.get_script_method_list():
             if m.name == wanted and (int(m.flags) & METHOD_FLAG_STATIC) != 0 and m.args.size() == m.default_args.size():
@@ -96,6 +98,8 @@ static func list_parts(slot: String) -> Array:
     if not ResourceLoader.exists(PARTS_PATH):
         return []
     var script: Script = load(PARTS_PATH)
+    if script == null:
+        return []
     # 1) method statis satu argumen
     for wanted in ["get_parts_for", "get_parts_by_category", "get_parts_by_slot", "get_category", "list_parts", "get_parts", "get_options"]:
         for m in script.get_script_method_list():
@@ -188,7 +192,8 @@ func _card(p: Dictionary) -> Control:
     card.add_child(v)
     v.add_child(label(str(p.get("name", p.get("id", "Drone")))))
     v.add_child(label(str(p.get("price_label", "Rp%drb" % int(_price(p) / 1000.0))), Color("ffb020")))
-    var parts: Dictionary = p.get("parts", {})
+    var raw: Variant = p.get("parts", {})
+    var parts: Dictionary = raw if raw is Dictionary else {}
     var info := PackedStringArray(["Motor: %s" % str(p.get("motor_count", p.get("motors", "?")))])
     for key in ["frame", "fc", "battery", "payload"]:
         if parts.has(key):

@@ -25,6 +25,8 @@ const Tuning := preload("res://scripts/ui/tuning_panel_ui.gd")
 const Wiring := preload("res://scripts/workbench/wiring_editor_ui.gd")
 const SLOTS := ["frame", "motor", "propeller", "esc", "fc", "battery", "camera", "vtx", "receiver", "payload"]
 const ZONES := [["city", "Kota Ramai"], ["forest", "Hutan & Gunung"], ["military", "Base Militer & Tank"], ["lake", "Danau & Sungai"], ["desert", "Gurun & Bukit Pasir"]]
+const COLOR_ONLINE := Color("4ade80")
+const COLOR_OFFLINE := Color("fbbf24")
 
 var _cfg: Dictionary = {}
 var _default_cfg: Dictionary = {}
@@ -44,6 +46,8 @@ var _toast: Label
 var _files: ItemList
 var _offsets: Array[HSlider] = []
 var _offset_labels: Array[Label] = []
+var _status_key: String = ""
+var _toast_token: int = 0
 
 func _ready() -> void:
     theme = UI.make_theme()
@@ -74,6 +78,7 @@ func _build_top(root: VBoxContainer) -> void:
     var panel := PanelContainer.new()
     root.add_child(panel)
     var rows := VBoxContainer.new()
+    rows.add_theme_constant_override("separation", 6)
     panel.add_child(rows)
     var first := HBoxContainer.new()
     first.add_theme_constant_override("separation", 16)
@@ -91,10 +96,11 @@ func _build_top(root: VBoxContainer) -> void:
     gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     first.add_child(gap)
     _zone = OptionButton.new()
+    _zone.custom_minimum_size = Vector2(210, 44)
     for z in ZONES:
         _zone.add_item(z[1])
     first.add_child(_zone)
-    var go := UI.button("TERBANG SEKARANG", func(): launch_flight_requested.emit(ZONES[_zone.selected][0]))
+    var go := UI.button("TERBANG SEKARANG", _on_launch_pressed)
     go.custom_minimum_size = Vector2(230, 44)
     go.add_theme_font_size_override("font_size", 17)
     go.add_theme_stylebox_override("normal", UI.box(Color("17863b")))
@@ -102,28 +108,42 @@ func _build_top(root: VBoxContainer) -> void:
     first.add_child(go)
 
     var second := HBoxContainer.new()
-    second.add_theme_constant_override("separation", 10)
+    second.add_theme_constant_override("separation", 12)
     rows.add_child(second)
     var ip_label := Label.new()
     ip_label.text = "IP LAN PC:"
     second.add_child(ip_label)
     _ips = OptionButton.new()
-    _ips.custom_minimum_size = Vector2(160, 0)
+    _ips.custom_minimum_size = Vector2(170, 32)
     second.add_child(_ips)
     second.add_child(UI.button("Salin IP", func():
-        if _ips.item_count > 0:
+        if _ips.item_count > 0 and _ips.selected >= 0:
             DisplayServer.clipboard_set(_ips.get_item_text(_ips.selected))
             show_message("IP disalin")))
     _status = Label.new()
     _status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    _status.custom_minimum_size = Vector2(260, 0)
     _status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    _status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
     _status.clip_text = true
+    _status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+    _status.mouse_filter = Control.MOUSE_FILTER_STOP
     second.add_child(_status)
     _auto_accept = CheckButton.new()
     _auto_accept.text = "Auto-Accept ID Cocok"
+    _auto_accept.focus_mode = Control.FOCUS_NONE
+    _auto_accept.set_pressed_no_signal(true)
     _auto_accept.toggled.connect(func(on: bool): auto_accept_toggled.emit(on))
     second.add_child(_auto_accept)
     set_android_status(false, "", "")
+
+func _on_launch_pressed() -> void:
+    if _zone.selected >= 0 and _zone.selected < ZONES.size():
+        var zone_id := str(ZONES[_zone.selected][0])
+        show_message("Memuat zona: " + str(ZONES[_zone.selected][1]) + "...")
+        launch_flight_requested.emit(zone_id)
+    else:
+        show_message("Pilih zona dulu")
 
 func _build_left(body: HBoxContainer) -> void:
     var panel := PanelContainer.new()
@@ -246,7 +266,12 @@ func bind_config(cfg: Dictionary, report: Dictionary) -> void:
     _show_parts()
     _tuning.load_tuning(_cfg.get("tuning", {}))
     _wiring.set_config(_cfg)
-    var o: Array = _cfg.get("battery_offset", [0.0, 0.0, 0.0])
+    var raw: Variant = _cfg.get("battery_offset", [0.0, 0.0, 0.0])
+    var o: Array = [0.0, 0.0, 0.0]
+    if raw is Vector3:
+        o = [raw.x, raw.y, raw.z]
+    elif raw is Array and raw.size() >= 3:
+        o = raw
     for i in 3:
         _offsets[i].set_value_no_signal(float(o[i]) * 100.0)
     _update_offset_labels()
@@ -290,6 +315,8 @@ func _show_parts() -> void:
     for c in _parts.get_children():
         _parts.remove_child(c)
         c.queue_free()
+    if _slot.selected < 0 or _slot.selected >= SLOTS.size():
+        return
     var slot: String = SLOTS[_slot.selected]
     var current := str(_cfg.get("parts", {}).get(slot, ""))
     var group := ButtonGroup.new()
@@ -314,12 +341,26 @@ func _show_parts() -> void:
     if _parts.get_child_count() == 0:
         _parts.add_child(UI.label("Katalog untuk slot ini tidak terbaca. Cek parts_catalog.gd."))
 
+## Aman dipanggil berulang: UI hanya diubah bila datanya berubah.
 func set_android_status(connected: bool, phone: String, pair_code: String) -> void:
     if _status == null:
         return
+    var ip := ""
+    if connected and is_inside_tree():
+        var gs := get_node_or_null("/root/GameState")
+        if gs != null and "android_ip" in gs:
+            ip = str(gs.get("android_ip"))
+    var key := "%s|%s|%s|%s" % [connected, phone, pair_code, ip]
+    if key == _status_key:
+        return
+    _status_key = key
     _pair.text = "ID PC: " + (pair_code if pair_code != "" else "------")
-    _status.text = "● " + (("Terhubung: " + (phone if phone != "" else "Android")) if connected else "Android belum terhubung")
-    _status.add_theme_color_override("font_color", Color("4ade80") if connected else Color("ff5a5a"))
+    var device := phone if phone != "" else "Android"
+    if ip != "" and not ip in device:
+        device += " (%s)" % ip
+    _status.text = "● " + ("Terhubung: " + device if connected else "Android belum terhubung")
+    _status.tooltip_text = _status.text
+    _status.add_theme_color_override("font_color", COLOR_ONLINE if connected else COLOR_OFFLINE)
 
 func set_ip_list(ips: Array) -> void:
     var current := _ips.get_item_text(_ips.selected) if _ips.selected >= 0 else ""
@@ -337,7 +378,10 @@ func set_ip_list(ips: Array) -> void:
 func set_auto_accept(enabled: bool, available: bool) -> void:
     _auto_accept.set_pressed_no_signal(enabled)
     _auto_accept.disabled = not available
-    _auto_accept.tooltip_text = "" if available else "GameState belum punya properti auto-accept"
+    if available:
+        _auto_accept.tooltip_text = "Terima otomatis HP yang memasukkan ID PC yang cocok."
+    else:
+        _auto_accept.tooltip_text = "Auto-Accept belum tersedia di GameState."
 
 func set_blueprint_list(files: Array) -> void:
     _files.clear()
@@ -345,11 +389,15 @@ func set_blueprint_list(files: Array) -> void:
         _files.add_item(str(f))
 
 func show_message(text: String) -> void:
+    if _toast == null:
+        return
     _toast.text = text
-    var token := Time.get_ticks_msec()
-    _toast.set_meta("token", token)
+    _toast_token += 1
+    var token := _toast_token
+    if not is_inside_tree():
+        return
     get_tree().create_timer(4.0).timeout.connect(func():
-        if is_instance_valid(_toast) and _toast.get_meta("token") == token:
+        if is_instance_valid(_toast) and _toast_token == token:
             _toast.text = "")
 
 func _selected_file() -> String:

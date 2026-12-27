@@ -198,7 +198,7 @@ func _read(path: String) -> float:
     return float(node)
 
 func _on_profile(index: int) -> void:
-    if index <= 0:
+    if index <= 0 or index > _profiles.size():
         return
     var p: Dictionary = _profiles[index - 1]
     var merged: Dictionary = _tuning.duplicate(true)

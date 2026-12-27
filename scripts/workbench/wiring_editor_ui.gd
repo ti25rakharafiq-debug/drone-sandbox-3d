@@ -217,7 +217,8 @@ func _fallback_sketch() -> String:
     var count := int(_cfg.get("motor_count", 4))
     var lines := PackedStringArray(["// Pseudo-sketch (preview cadangan)", "#include <Servo.h>"])
     for key in VALIDATOR.pin_keys(_cfg):
-        lines.append("#define %s %s" % [str(key).to_upper(), str(w.get(key, "")).trim_prefix("D")])
+        var pin := str(w.get(key, "")).trim_prefix("D")
+        lines.append("#define %s %s" % [str(key).to_upper(), pin if pin != "" else "-1"])
     lines.append("Servo esc[%d];" % count)
     lines.append("void setup() {")
     for i in count:
