@@ -4,6 +4,15 @@ extends Node
 
 const RATE := 22050.0
 const MAX_VOICES := 8
+const BOOM_COOLDOWN_MS := 90
+const MAX_BOOMS := 2
+# kind: [durasi, amplitudo, frekuensi awal sub-bass]
+const BLASTS := {
+    "small": [0.9, 0.38, 95.0],
+    "medium": [1.6, 0.55, 80.0],
+    "large": [2.2, 0.7, 70.0],
+    "drone": [2.0, 0.68, 105.0],
+}
 
 class Voice:
     var kind: String
@@ -29,6 +38,8 @@ var _p1: float = 0.0
 var _p2: float = 0.0
 var _p3: float = 0.0
 var _noise_lp: float = 0.0
+var _hum_lp: float = 0.0
+var _last_boom_ms: int = -10000
 
 
 func _ready() -> void:
@@ -39,7 +50,7 @@ func _ready() -> void:
         return
     var gen := AudioStreamGenerator.new()
     gen.mix_rate = RATE
-    gen.buffer_length = 0.12
+    gen.buffer_length = 0.15
     _player = AudioStreamPlayer.new()
     _player.stream = gen
     add_child(_player)
@@ -80,7 +91,8 @@ func set_armed(armed: bool) -> void:
     var first := _armed_override == -1
     _armed_override = next_state
     _armed = armed
-    if not first:
+    # Disarm akibat ledakan tidak perlu bip yang menimpa suara ledakan.
+    if not first and (armed or Time.get_ticks_msec() - _last_boom_ms > 1500):
         play_beep("arm" if armed else "disarm")
 
 
@@ -91,8 +103,23 @@ func set_muted(muted: bool) -> void:
         _hum_amp = 0.0
 
 
-func play_explosion(intensity: float = 1.0) -> void:
-    _add_voice("boom", 1.6, clampf(intensity, 0.1, 1.5) * 0.6, 60.0)
+func play_explosion(kind: String = "medium") -> void:
+    var now := Time.get_ticks_msec()
+    if now - _last_boom_ms < BOOM_COOLDOWN_MS:
+        return
+    _last_boom_ms = now
+    var booms: Array[Voice] = []
+    for v in _voices:
+        if v.kind == "boom":
+            booms.append(v)
+    if booms.size() >= MAX_BOOMS:
+        _voices.erase(booms[0])
+    var spec: Array = BLASTS.get(kind, BLASTS["medium"])
+    _add_voice("boom", spec[0], spec[1], spec[2])
+
+
+func play_payload_fuse() -> void:
+    _add_voice("fuse", 0.14, 0.2, 1700.0)
 
 
 func play_impact(strength: float = 0.5) -> void:
@@ -122,7 +149,12 @@ func _add_voice(kind: String, dur: float, amp: float, freq: float, delay: float 
     if _muted or _playback == null:
         return
     if _voices.size() >= MAX_VOICES:
-        _voices.pop_front()
+        var drop := 0
+        for i in _voices.size():
+            if _voices[i].kind != "boom":
+                drop = i
+                break
+        _voices.remove_at(drop)
     var v := Voice.new()
     v.kind = kind
     v.dur = dur
@@ -153,7 +185,9 @@ func _process(_delta: float) -> void:
         var s := _hum_sample(dt)
         for v in _voices:
             s += _voice_sample(v, dt)
-        s = clampf(s, -0.95, 0.95)
+        # Soft clamp: linear sampai 0.6, lalu melengkung halus menuju 0.95.
+        if absf(s) > 0.6:
+            s = signf(s) * (0.6 + 0.35 * tanh((absf(s) - 0.6) / 0.35))
         buf[i] = Vector2(s, s)
     _playback.push_buffer(buf)
     for i in range(_voices.size() - 1, -1, -1):
@@ -173,8 +207,11 @@ func _hum_sample(dt: float) -> float:
     _p3 = fmod(_p3 + f * 2.99 * dt, 1.0)
     _noise_lp += (randf_range(-1.0, 1.0) - _noise_lp) * 0.35
     var saw := (_p1 * 2.0 - 1.0) * 0.45 + (_p2 * 2.0 - 1.0) * 0.35
-    var harm := (_p3 * 2.0 - 1.0) * (0.08 + _rpm * 0.2)
-    return (saw + harm + _noise_lp * (0.15 + _rpm * 0.3)) * _hum_amp
+    var harm := (_p3 * 2.0 - 1.0) * (0.08 + _rpm * 0.1)
+    var raw := saw + harm + _noise_lp * (0.15 + _rpm * 0.18)
+    # Low-pass menguat saat throttle tinggi agar whine tidak menusuk.
+    _hum_lp += (raw - _hum_lp) * lerpf(0.9, 0.5, _rpm * _rpm)
+    return _hum_lp * _hum_amp
 
 
 func _voice_sample(v: Voice, dt: float) -> float:
@@ -188,10 +225,22 @@ func _voice_sample(v: Voice, dt: float) -> float:
     var k := 1.0 - t / v.dur
     match v.kind:
         "boom":
-            var cutoff := 0.02 + 0.45 * exp(-t * 6.0)
+            # Rumble noise yang makin gelap + sub-bass turun + serpihan acak di ekor.
+            var cutoff := 0.03 + 0.4 * exp(-t * 6.0)
             v.lp += (randf_range(-1.0, 1.0) - v.lp) * cutoff
-            v.phase = fmod(v.phase + lerpf(28.0, v.freq, exp(-t * 3.0)) * dt, 1.0)
-            return (v.lp * 1.6 * exp(-t * 3.5) + sin(v.phase * TAU) * exp(-t * 2.2)) * v.amp * k
+            v.phase = fmod(v.phase + lerpf(28.0, v.freq, exp(-t * 4.0)) * dt, 1.0)
+            var rumble := v.lp * 1.6 * exp(-t * 2.8)
+            var sub_bass := sin(v.phase * TAU) * exp(-t * 2.0)
+            var debris := 0.0
+            if t > 0.18 and randf() < 0.012 * k:
+                debris = randf_range(-0.55, 0.55)
+            var attack := minf(1.0, t * 250.0)
+            return (rumble + sub_bass + debris) * v.amp * k * attack
+        "fuse":
+            var progress := t / v.dur
+            v.phase = fmod(v.phase + v.freq * (1.0 + progress * 1.2) * dt, 1.0)
+            var envelope := minf(1.0, minf(t, v.dur - t) * 200.0)
+            return sin(v.phase * TAU) * v.amp * maxf(envelope, 0.0)
         "ping":
             var w := TAU * v.freq * t
             var tone := sin(w) * 0.6 + sin(w * 1.51) * 0.3 + sin(w * 2.29) * 0.2

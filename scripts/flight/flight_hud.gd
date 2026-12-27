@@ -8,7 +8,7 @@ const Minimap = preload("res://scripts/flight/minimap_widget.gd")
 const COLOR_OK := Color(0.08, 0.55, 0.2, 0.92)
 const COLOR_BAD := Color(0.75, 0.1, 0.1, 0.92)
 const COLOR_WARN := Color(0.95, 0.75, 0.1, 0.92)
-const HELP_TEXT := "WASD gerak | Q/E yaw | Shift/Space naik | Ctrl turun | Z arm\n1/2/3 mode | F/klik serang | C kamera | R respawn | H RTH | T reset | Tab/Esc rakit"
+const HELP_TEXT := "WASD gerak | Q/E yaw | Shift/Space naik | Ctrl turun | Z arm\n1/2/3 mode | F/B/G ledakkan | C kamera | R respawn | H RTH | T reset | Tab/Esc rakit"
 
 
 class Horizon extends Control:
@@ -89,6 +89,11 @@ var _last_draw_ms := -1000
 
 const HUD_INTERVAL_MS := 48
 const ANGLE_EPSILON := 0.003
+const BANNER_SEC := 3.5
+
+var _banner: PanelContainer
+var _banner_label: Label
+var _banner_time := 0.0
 
 
 func _ready() -> void:
@@ -137,6 +142,20 @@ func _ready() -> void:
     _feed.anchor_top = 0.3
     _feed.anchor_bottom = 0.3
     _feed.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+    var banner_row := CenterContainer.new()
+    banner_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    banner_row.anchor_right = 1.0
+    banner_row.anchor_top = 0.17
+    banner_row.anchor_bottom = 0.17
+    root.add_child(banner_row)
+    var banner_style := _style(Color(0.12, 0.03, 0.02, 0.82))
+    banner_style.border_color = Color(1.0, 0.55, 0.15, 0.95)
+    banner_style.set_border_width_all(2)
+    _banner_label = _badge(banner_row, 20, banner_style)
+    _banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    _banner = _banner_label.get_parent() as PanelContainer
+    _banner.visible = false
 
     var box := VBoxContainer.new()
     box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -224,7 +243,40 @@ func notify_event(message: String) -> void:
     _feed_time = 2.5
 
 
+func flash_explosion(world_pos: Vector3) -> void:
+    _minimap.add_blast(world_pos)
+
+
+func show_blast_result(cause: String, result: Dictionary) -> void:
+    var parts := PackedStringArray()
+    for item in [["vehicles", "Mobil"], ["tanks", "Tank"], ["npcs", "NPC"],
+            ["animals", "Hewan"], ["buildings", "Gedung"]]:
+        var count := _count(result.get(item[0]))
+        if count > 0:
+            parts.append("%s %d" % [item[1], count])
+    if parts.is_empty():
+        var hits := _count(result.get("hits"))
+        parts.append("Kena %d target" % hits if hits > 0 else "Tidak ada target kena")
+    var title := "TABRAKAN MELEDAK" if cause == "collision" else "SELF-DESTRUCT"
+    _banner_label.text = "%s\n%s\nTekan Respawn" % [title, "  |  ".join(parts)]
+    _banner_time = BANNER_SEC
+    _banner.modulate.a = 1.0
+    _banner.visible = true
+
+
+func _count(value: Variant) -> int:
+    if value is int or value is float:
+        return int(value)
+    if value is Array:
+        return value.size()
+    return 0
+
+
 func _process(delta: float) -> void:
+    if _banner_time > 0.0:
+        _banner_time = maxf(_banner_time - delta, 0.0)
+        _banner.modulate.a = minf(_banner_time * 2.0, 1.0)
+        _banner.visible = _banner_time > 0.0
     _feed_time = maxf(_feed_time - delta, 0.0)
     _feed.modulate.a = minf(_feed_time, 1.0)
     var muted := AudioServer.is_bus_mute(0)

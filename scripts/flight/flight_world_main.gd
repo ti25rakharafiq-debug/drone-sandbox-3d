@@ -37,6 +37,15 @@ const SMOOTH_KEYS: Array[String] = ["roll", "pitch", "yaw", "throttle"]
 const TELEMETRY_METHODS := ["get_telemetry", "get_telemetry_data", "get_status"]
 const MESH_LEGACY := ["update_visuals", "update_visual_state", "animate_props"]
 const ARM_THROTTLE_LIMIT := 0.12
+const FUSE_SEC := 0.2
+const BLAST_RADIUS := 26.0
+const BLAST_DAMAGE := 150.0
+const FAST_IMPACT_SPEED := 9.0
+const SPAWN_GRACE_MS := 800
+const EXPLOSION_FX_PATH := "res://scripts/combat/explosion_fx.gd"
+const WRECK_REASON := "Drone meledak - tekan Respawn"
+const BEACON_MIN_HEIGHT := 25.0
+const BEACON_MAX_WIDTH := 3.0
 
 var zones := {
     "city": Vector3(0, 2, 0),
@@ -93,6 +102,16 @@ var _cb_audio := {}
 var _is_analog := false
 var _vtx_range_m := 500.0
 var _smooth := {}
+var _fx_script: Variant = null
+var _fx_has_blast := false
+var _fuse_left := -1.0
+var _wrecked := false
+var _blast_cause := "payload"
+var _blast_origin := Vector3.ZERO
+var _blast_velocity := Vector3.ZERO
+var _wreck_root: Node3D = null
+var _spawn_ms := 0
+var _restore_cam_mode := ""
 
 
 func _ready() -> void:
@@ -102,6 +121,7 @@ func _ready() -> void:
     _audio = _make_node("audio")
     if _audio != null:
         add_child(_audio)
+    _cache_fx()
     _build_world()
 
     _keyboard = KeyboardScript.new()
@@ -355,11 +375,42 @@ func _build_world() -> void:
 
     if _world == null:
         _add_fallback_ground()
+    else:
+        _soften_beacons()
     if find_children("*", "DirectionalLight3D", true, false).is_empty():
         var sun := DirectionalLight3D.new()
         sun.rotation_degrees = Vector3(-55, 30, 0)
         add_child(sun)
         _systems.append(sun)
+
+
+# Tiang putih tinggi dan kurus diubah jadi penanda tipis transparan. Dijalankan sekali per dunia.
+func _soften_beacons() -> void:
+    var soft := StandardMaterial3D.new()
+    soft.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    soft.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    soft.albedo_color = Color(0.55, 0.85, 1.0, 0.28)
+    var changed := 0
+    for node in _world.find_children("*", "MeshInstance3D", true, false):
+        var visual := node as MeshInstance3D
+        if visual.mesh == null or visual.mesh.get_surface_count() == 0:
+            continue
+        var extent := visual.mesh.get_aabb().size * visual.global_transform.basis.get_scale().abs()
+        if extent.y < BEACON_MIN_HEIGHT or maxf(extent.x, extent.z) > BEACON_MAX_WIDTH:
+            continue
+        var material := visual.get_active_material(0) as BaseMaterial3D
+        if material == null:
+            continue
+        var color := material.albedo_color
+        if material.emission_enabled:
+            color = material.emission
+        if color.v < 0.8 or color.s > 0.15:
+            continue
+        visual.material_override = soft
+        visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+        changed += 1
+    if changed > 0:
+        print("[Flight] Beacon putih dihaluskan: %d" % changed)
 
 
 func _add_system(key: String, setup_args: Array) -> Node:
@@ -436,6 +487,9 @@ func _spawn_drone(at: Vector3) -> void:
     for signal_name in ["crashed", "impacted", "collision_impact"]:
         if _drone.has_signal(signal_name):
             _drone.connect(signal_name, _on_drone_impact)
+    if _drone.has_signal("impact_entity_hit"):
+        _drone.connect("impact_entity_hit", _on_impact_entity_hit)
+    _spawn_ms = Time.get_ticks_msec()
 
     _cache_drone_methods()
     _smooth.clear()
@@ -448,6 +502,7 @@ func _spawn_drone(at: Vector3) -> void:
 
 func respawn() -> void:
     # Bangun drone baru: integrity, baterai, dan ammo kembali penuh.
+    _clear_blast_state()
     if _drone != null and is_instance_valid(_drone):
         remove_child(_drone)
         _drone.queue_free()
@@ -478,35 +533,149 @@ func _on_drone_impact(a: Variant = null, _b: Variant = null, _c: Variant = null)
     _camera.add_shake(power)
 
 
+# PAYLOAD = ledakan diri: fuse -> ledakan -> bangkai, sampai pemain Respawn.
 func _fire_payload() -> void:
-    if _payload_cooldown > 0.0:
+    if _payload_cooldown > 0.0 or _drone == null or not is_instance_valid(_drone):
+        return
+    _start_detonation("payload", _drone.global_position)
+
+
+func _on_impact_entity_hit(_collider: Node, hit_pos: Vector3, speed: float) -> void:
+    if speed < FAST_IMPACT_SPEED or Time.get_ticks_msec() - _spawn_ms < SPAWN_GRACE_MS:
+        return
+    _start_detonation("collision", hit_pos)
+
+
+func _start_detonation(cause: String, origin: Vector3) -> void:
+    if _wrecked or _fuse_left >= 0.0:
         return
     _payload_cooldown = 0.6
-    var result: Variant = null
-    if _drone.has_method("trigger_payload"):
-        result = _drone.call("trigger_payload")
-    if result is bool and not result:
-        _hud.notify_event("Payload kosong")
+    _blast_cause = cause
+    _blast_origin = origin
+    var body := _drone as RigidBody3D
+    _blast_velocity = body.linear_velocity if body != null else Vector3.ZERO
+    _fuse_left = FUSE_SEC
+    _set_armed_flash(true, 0.0)
+    if _audio != null and _audio.has_method("play_payload_fuse"):
+        _audio.call("play_payload_fuse")
+
+
+func _tick_fuse(delta: float) -> void:
+    if _fuse_left < 0.0:
         return
+    _fuse_left -= delta
+    if _fuse_left > 0.0:
+        _set_armed_flash(true, 1.0 - _fuse_left / FUSE_SEC)
+        return
+    _fuse_left = -1.0
+    _detonate()
 
-    var pos := _drone.global_position
-    var query := PhysicsRayQueryParameters3D.create(pos, pos + Vector3.DOWN * 200.0)
-    if _drone is CollisionObject3D:
-        query.exclude = [_drone.get_rid()]
-    var hit := get_world_3d().direct_space_state.intersect_ray(query)
-    if not hit.is_empty():
-        pos = hit["position"]
-    var radius := 8.0
-    var damage := 100.0
-    if result is Dictionary:
-        pos = result.get("position", pos)
-        radius = result.get("radius", radius)
-        damage = result.get("damage", damage)
 
-    _call_any(_impact, ["trigger_explosion"], [pos, radius, damage])
-    _call_any(_audio, ["play_explosion"])
-    var distance := pos.distance_to(_drone.global_position)
-    _camera.add_shake(clampf(1.0 - distance / 60.0, 0.15, 1.0))
+func _set_armed_flash(active: bool, pulse_t: float) -> void:
+    if _mesh != null and is_instance_valid(_mesh) and _mesh.has_method("set_payload_armed_flash"):
+        _mesh.call("set_payload_armed_flash", active, pulse_t)
+
+
+func _detonate() -> void:
+    _wrecked = true
+    var origin := _blast_origin
+    # Ledakan payload mengikuti posisi drone saat fuse habis; tabrakan tetap di titik kena.
+    if _blast_cause == "payload":
+        origin = _drone.global_position
+    var result := _apply_blast_damage(origin)
+    if _fx_has_blast:
+        _fx_script.call("spawn_target_blast", self, origin, "drone", 1.4)
+    if _audio != null and _audio.has_method("play_explosion"):
+        _audio.call("play_explosion", "drone")
+
+    _set_armed_flash(false, 0.0)
+    if _mesh != null and is_instance_valid(_mesh):
+        if _mesh.has_method("set_destroyed_visual"):
+            _mesh.call("set_destroyed_visual", true)
+        else:
+            _mesh.visible = false
+        if _mesh.has_method("spawn_wreck_parts"):
+            _wreck_root = Node3D.new()
+            add_child(_wreck_root)
+            _mesh.call("spawn_wreck_parts", _wreck_root, _drone.global_position,
+                _blast_velocity * 0.5 + Vector3.UP * 8.0)
+
+    _keyboard.disarm()
+    if _fc != null and _fc.has_method("force_disarm"):
+        _fc.call("force_disarm", WRECK_REASON)
+    if _drone.has_method("detonate_reset"):
+        _drone.call("detonate_reset")
+    elif _drone is RigidBody3D:
+        var body := _drone as RigidBody3D
+        body.linear_velocity = Vector3.ZERO
+        body.angular_velocity = Vector3.ZERO
+        body.set_deferred("freeze", true)
+
+    _shake_camera(1.0, 0.55)
+    if _camera.has_method("set_blast_focus"):
+        _camera.call("set_blast_focus", true, origin)
+    elif _camera.get_mode() == "FPV":
+        _restore_cam_mode = "FPV"
+        _camera.set_mode("CHASE")
+
+    _hud.flash_explosion(origin)
+    _hud.show_blast_result(_blast_cause, result)
+
+
+func _apply_blast_damage(origin: Vector3) -> Dictionary:
+    if _impact == null or not is_instance_valid(_impact):
+        return {}
+    var result: Variant = null
+    if _impact.has_method("trigger_payload_blast"):
+        result = _impact.call("trigger_payload_blast", origin, BLAST_RADIUS, BLAST_DAMAGE, _blast_cause)
+    elif _impact.has_method("trigger_explosion"):
+        result = _impact.call("trigger_explosion", _impact.get_parent(), origin,
+            BLAST_RADIUS, BLAST_DAMAGE, "warhead")
+    return result if result is Dictionary else {}
+
+
+# Kamera lama hanya menerima 1 argumen; kamera V2 menerima (strength, duration).
+func _shake_camera(strength: float, duration: float) -> void:
+    if _camera.has_method("set_blast_focus"):
+        _camera.call("add_shake", strength, duration)
+    else:
+        _camera.add_shake(strength)
+
+
+func _clear_blast_state() -> void:
+    _fuse_left = -1.0
+    _wrecked = false
+    if _mesh != null and is_instance_valid(_mesh):
+        _set_armed_flash(false, 0.0)
+        if _mesh.has_method("set_destroyed_visual"):
+            _mesh.call("set_destroyed_visual", false)
+    if _drone != null and is_instance_valid(_drone) and _drone.has_method("restore_from_wreck"):
+        _drone.call("restore_from_wreck")
+    if _camera.has_method("set_blast_focus"):
+        _camera.call("set_blast_focus", false, Vector3.ZERO)
+    if not _restore_cam_mode.is_empty():
+        _camera.set_mode(_restore_cam_mode)
+        _restore_cam_mode = ""
+    if _wreck_root != null and is_instance_valid(_wreck_root):
+        _wreck_root.queue_free()
+    _wreck_root = null
+
+
+func _cache_fx() -> void:
+    if not ResourceLoader.exists(EXPLOSION_FX_PATH):
+        return
+    _fx_script = load(EXPLOSION_FX_PATH)
+    if _fx_script is GDScript:
+        for info in _fx_script.get_script_method_list():
+            if info["name"] == "spawn_target_blast":
+                _fx_has_blast = true
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+    var key := event as InputEventKey
+    if key != null and key.pressed and not key.echo \
+            and (key.physical_keycode == KEY_B or key.physical_keycode == KEY_G):
+        _on_action("trigger_payload")
 
 
 # ---------- Jaringan dan input ----------
@@ -786,6 +955,15 @@ func _physics_process(delta: float) -> void:
         if action in ["respawn", "world_reset", "return_to_workbench"]:
             return
 
+    _tick_fuse(delta)
+    if _wrecked:
+        _keyboard.disarm()
+        for key in ["arm", "armed"]:
+            control[key] = false
+        for key in SMOOTH_KEYS:
+            control[key] = 0.0
+        _smooth.clear()
+
     control["home_position"] = _home
     _send_control(control)
 
@@ -793,7 +971,11 @@ func _physics_process(delta: float) -> void:
     var throttle := float(control.get("throttle", 0.0))
     var actual: Variant = _actual_armed()
     var armed: bool = actual if actual is bool else requested
-    _update_arm_block(delta, requested, actual, throttle)
+    if _wrecked:
+        armed = false
+        _arm_block_reason = WRECK_REASON
+    else:
+        _update_arm_block(delta, requested, actual, throttle)
     if _drone.get_script() == null and armed:
         # Gerak sederhana hanya jika DronePhysicsBody tidak ada.
         _drone.rotate_y(-float(control.get("yaw", 0.0)) * 2.0 * delta)
@@ -827,11 +1009,14 @@ func _physics_process(delta: float) -> void:
 
 
 func _update_drone_fx(delta: float, armed: bool, motor: float, data: Dictionary) -> void:
+    if _wrecked:
+        _invoke(_cb_audio, [0.0, 0.0])
+        return
     if not _cb_mesh_rpm.is_empty():
         var integrity: Variant = data.get("integrity")
         var esc_temp: Variant = data.get("esc_temp")
         _invoke(_cb_mesh_rpm, [_motor_rpms(), delta, armed,
-            float(integrity) if (integrity is float or integrity is int) else 100.0,
+            clampf(float(integrity) / 100.0, 0.0, 1.0) if (integrity is float or integrity is int) else 1.0,
             float(esc_temp) if (esc_temp is float or esc_temp is int) else 25.0])
     elif not _cb_mesh_legacy.is_empty():
         _invoke(_cb_mesh_legacy, [delta, motor])

@@ -1,7 +1,21 @@
 class_name MinimapWidget
 extends Control
 
-const WORLD_HALF := 800.0
+const WORLD_HALF := 1800.0
+const BIOME_PATH := "res://scripts/world/biome_layout.gd"
+const BIOME_CELLS := 72
+const BLAST_SEC := 2.5
+const BIOME_COLORS := {
+    "city": Color(0.52, 0.52, 0.56),
+    "suburb": Color(0.62, 0.55, 0.46),
+    "rural": Color(0.55, 0.62, 0.30),
+    "forest": Color(0.10, 0.38, 0.17),
+    "savanna": Color(0.68, 0.62, 0.30),
+    "desert": Color(0.86, 0.68, 0.36),
+    "wetland": Color(0.22, 0.45, 0.40),
+    "lake": Color(0.18, 0.42, 0.85),
+    "military": Color(0.62, 0.34, 0.30),
+}
 const LABEL_SIZE := 9
 const ZONE_COLORS := {
     "city": Color(0.55, 0.55, 0.58, 0.8),
@@ -40,11 +54,66 @@ var _redraw_wait := 0.0
 
 const REDRAW_INTERVAL := 1.0 / 14.0
 
+# Peta biome dibakar sekali lalu dipakai ulang sebagai satu tekstur.
+static var _biome_texture: ImageTexture = null
+static var _biome_tried := false
+
+var _blasts: Array[Dictionary] = []
+
 
 func _init() -> void:
     custom_minimum_size = Vector2(170, 170)
     mouse_filter = Control.MOUSE_FILTER_IGNORE
     clip_contents = true
+
+
+func _ready() -> void:
+    _bake_biomes()
+
+
+static func _bake_biomes() -> void:
+    if _biome_tried:
+        return
+    _biome_tried = true
+    if not ResourceLoader.exists(BIOME_PATH):
+        return
+    var layout: Variant = load(BIOME_PATH)
+    if not (layout is GDScript):
+        return
+    var found := false
+    for info in layout.get_script_method_list():
+        if info["name"] == "get_weights":
+            found = true
+    if not found:
+        return
+    var image := Image.create(BIOME_CELLS, BIOME_CELLS, false, Image.FORMAT_RGBA8)
+    var cell := WORLD_HALF * 2.0 / BIOME_CELLS
+    for py in BIOME_CELLS:
+        for px in BIOME_CELLS:
+            var weights: Variant = layout.call("get_weights",
+                (px + 0.5) * cell - WORLD_HALF, (py + 0.5) * cell - WORLD_HALF)
+            var color := Color(0.25, 0.40, 0.22)
+            if weights is Dictionary:
+                var total := 0.0
+                var mix := Vector3.ZERO
+                for key in BIOME_COLORS:
+                    var w := maxf(float(weights.get(key, 0.0)), 0.0)
+                    var tint: Color = BIOME_COLORS[key]
+                    mix += Vector3(tint.r, tint.g, tint.b) * w
+                    total += w
+                if total > 0.001:
+                    mix /= total
+                    color = Color(mix.x, mix.y, mix.z)
+            color.a = 0.85
+            image.set_pixel(px, py, color)
+    _biome_texture = ImageTexture.create_from_image(image)
+
+
+func add_blast(world_pos: Vector3) -> void:
+    if _blasts.size() >= 4:
+        _blasts.pop_front()
+    _blasts.append({"pos": world_pos, "age": 0.0})
+    _dirty = true
 
 
 static func canonical_zone(zone_name: String) -> String:
@@ -113,6 +182,11 @@ func set_tanks(positions: PackedVector3Array) -> void:
 
 func _process(delta: float) -> void:
     _redraw_wait = maxf(_redraw_wait - delta, 0.0)
+    for i in range(_blasts.size() - 1, -1, -1):
+        _blasts[i]["age"] += delta
+        if _blasts[i]["age"] >= BLAST_SEC:
+            _blasts.remove_at(i)
+        _dirty = true
     if _dirty and _redraw_wait <= 0.0:
         _dirty = false
         _redraw_wait = REDRAW_INTERVAL
@@ -138,7 +212,9 @@ func _draw_zones() -> void:
             continue
         drawn[id] = true
         var center := _map(point)
-        draw_rect(Rect2(center - half, half * 2.0), ZONE_COLORS.get(id, Color.GRAY))
+        if _biome_texture == null:
+            # Cadangan tanpa BiomeLayout: bercak bulat per zona.
+            draw_circle(center, maxf(half.x * 2.5, 9.0), ZONE_COLORS.get(id, Color.GRAY))
         var text: String = ZONE_LABELS.get(id, id.to_upper())
         var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE).x
         var at := Vector2(
@@ -156,7 +232,15 @@ func _draw_zones() -> void:
 
 func _draw() -> void:
     draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.05, 0.03, 0.65))
+    if _biome_texture != null:
+        draw_texture_rect(_biome_texture, Rect2(Vector2.ZERO, size), false)
     _draw_zones()
+    for blast in _blasts:
+        var t: float = blast["age"] / BLAST_SEC
+        var at := _map(blast["pos"])
+        var pulse := fmod(t * 4.0, 1.0)
+        draw_circle(at, 4.0 * (1.0 - t) + 1.0, Color(1.0, 0.75, 0.2, 1.0 - t))
+        draw_arc(at, 4.0 + pulse * 10.0, 0.0, TAU, 20, Color(1.0, 0.35, 0.1, 1.0 - pulse), 1.5)
     for tank in _tanks:
         draw_circle(_map(tank), 3.0, Color.RED)
     var me := _map(drone_pos)
