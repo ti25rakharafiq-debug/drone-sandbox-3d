@@ -21,8 +21,12 @@ const LAKE_RADIUS: float = Layout.LAKE_RADIUS
 const DESERT_RECT: Rect2 = Layout.DESERT_RECT
 const DESERT_CAMP: Vector2 = Layout.DESERT_CAMP
 const SAND_TEX_SIZE: int = 256
-const ROAD_FLAT: float = 18.0
-const ROAD_BLEND: float = 58.0
+# Lebar rata = setengah lebar jalan + ROAD_FLAT (cukup untuk satu diagonal sel 10 m).
+const ROAD_FLAT: float = 14.0
+const ROAD_BLEND: float = 16.0
+const ROAD_DEFAULT_WIDTH: float = 16.0
+const ROAD_MAX_WIDTH: float = 32.0
+const FLOOR_THICKNESS: float = 8.0
 const ROAD_SAMPLE: float = 40.0
 const VISIBLE_END: float = 3400.0
 
@@ -78,10 +82,17 @@ var _chunks: Array[PackedFloat32Array] = []
 var _base_noise: FastNoiseLite
 var _hill_noise: FastNoiseLite
 var _peak_noise: FastNoiseLite
+var _layout_script: Script
+var _has_road_info: bool = false
+var _oasis: Vector2 = Vector2.INF
+var _candi: Vector2 = Vector2.INF
+var _mil_gate: Vector2 = Vector2.INF
+var _beach: Vector2 = Vector2.INF
 var _seg_a: PackedVector2Array = PackedVector2Array()
 var _seg_b: PackedVector2Array = PackedVector2Array()
 var _seg_ha: PackedFloat32Array = PackedFloat32Array()
 var _seg_hb: PackedFloat32Array = PackedFloat32Array()
+var _seg_w: PackedFloat32Array = PackedFloat32Array()
 
 
 static func river_x(z: float) -> float:
@@ -146,6 +157,8 @@ static func _sand_texture() -> ImageTexture:
 
 func sample_height(x: float, z: float, world_seed: int) -> float:
 	_ensure(world_seed)
+	if not (is_finite(x) and is_finite(z)):
+		return CITY_HEIGHT
 	return _lookup(x, z)
 
 
@@ -195,7 +208,9 @@ func _ensure(world_seed: int) -> void:
 	_seed = world_seed
 	_base_noise = _make_noise(world_seed, 0.0042, 3)
 	_hill_noise = _make_noise(world_seed + 11, 0.0030, 4)
-	_peak_noise = _make_noise(world_seed + 29, 0.0022, 4)
+	_peak_noise = _make_noise(world_seed + 29, 0.0016, 3)
+	_peak_noise.fractal_gain = 0.4
+	_read_layout()
 	_build_roads()
 	_chunks.clear()
 	for cz in range(CHUNKS):
@@ -216,6 +231,32 @@ func _make_noise(s: int, freq: float, octaves: int) -> FastNoiseLite:
 	return n
 
 
+# API dan landmark baru BiomeLayout dibaca defensif agar tetap bisa di-parse tanpa mereka.
+func _read_layout() -> void:
+	_layout_script = Layout
+	_has_road_info = false
+	for info: Dictionary in _layout_script.get_script_method_list():
+		if info["name"] == "get_road_info":
+			_has_road_info = true
+	var constants: Dictionary = _layout_script.get_script_constant_map()
+	_oasis = constants.get("OASIS_CENTER", Vector2.INF)
+	_candi = constants.get("CANDI_CENTER", Vector2.INF)
+	_mil_gate = constants.get("MILITARY_GATE", Vector2.INF)
+	_beach = constants.get("LAKE_BEACH", Vector2.INF)
+
+
+func _road_info(x: float, z: float) -> Dictionary:
+	if _has_road_info:
+		return _layout_script.call("get_road_info", x, z)
+	return {
+		"factor": float(Layout.get_road_factor(x, z)),
+		"width": ROAD_DEFAULT_WIDTH,
+		"is_highway": true,
+		"is_dirt": false,
+		"dir": Vector2.ZERO,
+	}
+
+
 func _chunk_center(cx: int, cz: int) -> Vector2:
 	return Vector2(-WORLD_HALF + (cx + 0.5) * CHUNK_SIZE, -WORLD_HALF + (cz + 0.5) * CHUNK_SIZE)
 
@@ -230,7 +271,7 @@ func _chunk_heights(cx: int, cz: int) -> PackedFloat32Array:
 	var step: float = CHUNK_SIZE / float(cells)
 	var x0: float = -WORLD_HALF + cx * CHUNK_SIZE
 	var z0: float = -WORLD_HALF + cz * CHUNK_SIZE
-	var near: PackedInt32Array = _segments_near(Rect2(x0, z0, CHUNK_SIZE, CHUNK_SIZE).grow(ROAD_BLEND))
+	var near: PackedInt32Array = _segments_near(Rect2(x0, z0, CHUNK_SIZE, CHUNK_SIZE).grow(ROAD_MAX_WIDTH * 0.5 + ROAD_FLAT + ROAD_BLEND))
 	var out: PackedFloat32Array = PackedFloat32Array()
 	out.resize((cells + 1) * (cells + 1))
 	for j in range(cells + 1):
@@ -321,14 +362,19 @@ func _base_height(x: float, z: float) -> float:
 		var hill: float = 5.0 + (_hill_noise.get_noise_2d(x, z) * 0.5 + 0.5) * 40.0
 		h = lerpf(h, hill, hill_mask)
 
-	var mountain_mask: float = smoothstep(650.0, 1200.0, -z)
+	# Punggungan membulat (tanpa lipatan tajam) dengan puncak dibatasi lunak.
+	var mountain_mask: float = smoothstep(700.0, 1500.0, -z)
 	if mountain_mask > 0.0:
-		var ridge: float = 1.0 - absf(_peak_noise.get_noise_2d(x, z))
-		h = minf(h + pow(ridge, 3.0) * 120.0 * mountain_mask, 150.0)
+		var n: float = _peak_noise.get_noise_2d(x, z)
+		var broad: float = clampf(n * 0.5 + 0.5, 0.0, 1.0)
+		var ridge: float = 1.0 - sqrt(n * n + 0.04)
+		h += (broad * 62.0 + ridge * ridge * 48.0) * mountain_mask
+		if h > 100.0:
+			h = 100.0 + 32.0 * (1.0 - exp(-(h - 100.0) / 32.0))
 
 	var desert_d: float = _rect_distance(x, z, DESERT_RECT)
-	if desert_d < 140.0:
-		h = lerpf(_dune_height(x, z), h, smoothstep(0.0, 140.0, desert_d))
+	if desert_d < 220.0:
+		h = lerpf(_dune_height(x, z), h, smoothstep(0.0, 220.0, desert_d))
 
 	h = lerpf(CITY_HEIGHT, h, smoothstep(0.0, 140.0, _city_distance(x, z)))
 	var mil_d: float = _rect_distance(x, z, Layout.MILITARY_RECT.grow(8.0))
@@ -338,7 +384,7 @@ func _base_height(x: float, z: float) -> float:
 func _raw_height(x: float, z: float, near: PackedInt32Array) -> float:
 	var h: float = _base_height(x, z)
 
-	# Ratakan koridor jalan mengikuti profil yang sudah dihaluskan
+	# Ratakan selebar jalan + bahu tipis, mengikuti profil memanjang yang dihaluskan
 	if not near.is_empty():
 		var p: Vector2 = Vector2(x, z)
 		var total: float = 0.0
@@ -349,14 +395,15 @@ func _raw_height(x: float, z: float, near: PackedInt32Array) -> float:
 			var ab: Vector2 = _seg_b[s] - a
 			var t: float = clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
 			var d: float = p.distance_to(a + ab * t)
-			if d >= ROAD_BLEND:
+			var flat: float = _seg_w[s] * 0.5 + ROAD_FLAT
+			if d >= flat + ROAD_BLEND:
 				continue
-			var w: float = 1.0 - smoothstep(ROAD_FLAT, ROAD_BLEND, d)
-			var weight: float = w * w / (1.0 + d * 0.1)
+			var w: float = 1.0 - smoothstep(flat, flat + ROAD_BLEND, d)
+			var weight: float = w * w / (1.0 + d * d * 0.02)
 			total += weight
 			summed += weight * lerpf(_seg_ha[s], _seg_hb[s], t)
 			strongest = maxf(strongest, w)
-		if total > 0.00001:
+		if total > 0.0000001:
 			h = lerpf(h, summed / total, strongest)
 
 	var rd: float = river_distance(x, z)
@@ -388,6 +435,7 @@ func _build_roads() -> void:
 	_seg_b.clear()
 	_seg_ha.clear()
 	_seg_hb.clear()
+	_seg_w.clear()
 	_collect_roads(Layout.get_highways())
 
 
@@ -438,6 +486,9 @@ func _add_road(points: PackedVector2Array) -> void:
 		_seg_b.append(dense[i + 1])
 		_seg_ha.append(smooth[i])
 		_seg_hb.append(smooth[i + 1])
+		var mid: Vector2 = dense[i].lerp(dense[i + 1], 0.5)
+		var width: float = float(_road_info(mid.x, mid.y).get("width", ROAD_DEFAULT_WIDTH))
+		_seg_w.append(clampf(width, 4.0, ROAD_MAX_WIDTH))
 
 
 func _segments_near(area: Rect2) -> PackedInt32Array:
@@ -465,21 +516,67 @@ func _color_for(x: float, z: float, h: float, n: Vector3) -> Color:
 	else:
 		color = PALETTE["rural"]
 
-	var road: float = clampf(float(Layout.get_road_factor(x, z)), 0.0, 1.0)
-	color = color.lerp(Color(0.23, 0.23, 0.23), road * 0.85)
+	color = _landmark_color(x, z, h, weights, color)
 
 	var near_water: bool = Vector2(x, z).distance_to(LAKE_CENTER) < LAKE_RADIUS * 1.8 or river_distance(x, z) < 110.0
 	if near_water:
 		color = color.lerp(Color(0.66, 0.58, 0.39), 1.0 - smoothstep(0.6, 1.9, h))
 		color = color.lerp(Color(0.33, 0.29, 0.19), 1.0 - smoothstep(-2.5, 0.0, h))
 
-	color = color.lerp(Color(0.45, 0.44, 0.42), (1.0 - smoothstep(0.72, 0.88, n.y)) * (1.0 - _sand_weight(x, z, h) * 0.7))
-	color = color.lerp(Color(0.92, 0.93, 0.96), smoothstep(96.0, 122.0, h) * smoothstep(0.50, 0.68, n.y))
+	# Gunung: cokelat zaitun -> batu cokelat-abu -> salju abu hangat
+	var rock: Color = Color(0.39, 0.37, 0.27).lerp(Color(0.49, 0.45, 0.39), smoothstep(55.0, 95.0, h))
+	color = color.lerp(rock, smoothstep(34.0, 75.0, h) * smoothstep(550.0, 850.0, -z))
+	color = color.lerp(rock, (1.0 - smoothstep(0.70, 0.90, n.y)) * (1.0 - _sand_weight(x, z, h) * 0.7))
+	var snow: float = smoothstep(92.0, 128.0, h + _hill_noise.get_noise_2d(x * 4.0, z * 4.0) * 9.0)
+	color = color.lerp(Color(0.77, 0.75, 0.72), snow * smoothstep(0.55, 0.85, n.y))
 
-	var broad: float = _hill_noise.get_noise_2d(x * 2.3, z * 2.3) * 0.11
-	var fine: float = _base_noise.get_noise_2d(x * 9.0, z * 9.0) * 0.07
+	var broad: float = _hill_noise.get_noise_2d(x * 2.3, z * 2.3) * 0.09
+	var fine: float = _base_noise.get_noise_2d(x * 9.0, z * 9.0) * 0.05
 	var shade: float = 1.0 + broad + fine
-	return Color(clampf(color.r * shade, 0.0, 1.0), clampf(color.g * shade, 0.0, 1.0), clampf(color.b * shade, 0.0, 1.0))
+	color = Color(color.r * shade, color.g * shade, color.b * shade)
+
+	# Jalan diwarnai terakhir: aspal abu netral, hanya jalan tanah yang cokelat
+	var info: Dictionary = _road_info(x, z)
+	var road: float = clampf(float(info.get("factor", 0.0)), 0.0, 1.0)
+	if road > 0.0:
+		if bool(info.get("is_dirt", false)):
+			color = color.lerp(Color(0.46, 0.38, 0.26), smoothstep(0.25, 0.95, road) * 0.8)
+		else:
+			color = color.lerp(Color(0.27, 0.27, 0.27), smoothstep(0.35, 0.95, road) * 0.75)
+	return Color(clampf(color.r, 0.0, 1.0), clampf(color.g, 0.0, 1.0), clampf(color.b, 0.0, 1.0))
+
+
+# 1 di dalam setengah radius, memudar halus sampai 0 di tepi. 0 bila landmark belum ada.
+func _spot(x: float, z: float, center: Vector2, radius: float) -> float:
+	if not center.is_finite():
+		return 0.0
+	var d: float = Vector2(x, z).distance_to(center) + _base_noise.get_noise_2d(x * 5.0, z * 5.0) * radius * 0.2
+	return 1.0 - smoothstep(radius * 0.5, radius, d)
+
+
+func _landmark_color(x: float, z: float, h: float, weights: Dictionary, base: Color) -> Color:
+	var color: Color = base
+	var patch: float = clampf(_hill_noise.get_noise_2d(x * 6.0, z * 6.0) * 1.4 + 0.5, 0.0, 1.0)
+
+	# Sabana kering: petak jerami
+	var savanna: float = clampf(float(weights.get("savanna", 0.0)), 0.0, 1.0)
+	color = color.lerp(Color(0.64, 0.54, 0.29), savanna * patch * 0.6)
+
+	# Pasir oasis lembap
+	color = color.lerp(Color(0.46, 0.37, 0.22), _spot(x, z, _oasis, 95.0) * 0.85)
+
+	# Batu berlumut di sekitar candi
+	var moss: Color = Color(0.34, 0.36, 0.30).lerp(Color(0.20, 0.31, 0.13), patch)
+	color = color.lerp(moss, _spot(x, z, _candi, 90.0) * 0.85)
+
+	# Kerikil militer di dalam pagar dan depan gerbang
+	var yard: float = 1.0 - smoothstep(0.0, 35.0, _rect_distance(x, z, Layout.MILITARY_RECT))
+	var gravel: float = maxf(yard * 0.65, _spot(x, z, _mil_gate, 50.0) * 0.8)
+	color = color.lerp(Color(0.45, 0.43, 0.37).lerp(Color(0.54, 0.51, 0.44), patch), gravel)
+
+	# Pantai danau, hanya di dekat permukaan air
+	var beach: float = _spot(x, z, _beach, 70.0) * (1.0 - smoothstep(2.0, 4.0, h))
+	return color.lerp(Color(0.68, 0.60, 0.41), beach * 0.85)
 
 
 func _sand_weight(x: float, z: float, h: float) -> float:
@@ -503,6 +600,10 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 			var x: float = -WORLD_HALF + cx * CHUNK_SIZE + i * step
 			var z: float = -WORLD_HALF + cz * CHUNK_SIZE + j * step
 			var h: float = heights[j * (cells + 1) + i]
+			if not is_finite(h):
+				h = CITY_HEIGHT
+				heights[j * (cells + 1) + i] = h
+				_chunks[cz * CHUNKS + cx][j * (cells + 1) + i] = h
 			var e: float = NORMAL_STEP
 			var n: Vector3 = Vector3(_lookup(x - e, z) - _lookup(x + e, z), 2.0 * e, _lookup(x, z - e) - _lookup(x, z + e)).normalized()
 			low = minf(low, h)
@@ -510,7 +611,9 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 			verts.append(Vector3(x - center.x, h, z - center.y))
 			normals.append(n)
 			var color: Color = _color_for(x, z, h, n)
-			color.a = _sand_weight(x, z, h)
+			var damp: float = _spot(x, z, _oasis, 95.0)
+			var paved: float = clampf(float(_road_info(x, z).get("factor", 0.0)), 0.0, 1.0)
+			color.a = _sand_weight(x, z, h) * (1.0 - damp * 0.7) * (1.0 - paved)
 			colors.append(color)
 	var faces: PackedVector3Array = PackedVector3Array()
 	for j in range(cells):
@@ -547,8 +650,16 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var shape: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
+	shape.backface_collision = true
 	shape.set_faces(faces)
 	var col: CollisionShape3D = CollisionShape3D.new()
 	col.shape = shape
 	body.add_child(col)
+	# Lantai pengaman: balok tebal di bawah titik terendah agar drone tidak jatuh tanpa dasar.
+	var floor_box: BoxShape3D = BoxShape3D.new()
+	floor_box.size = Vector3(CHUNK_SIZE, FLOOR_THICKNESS, CHUNK_SIZE)
+	var floor_col: CollisionShape3D = CollisionShape3D.new()
+	floor_col.shape = floor_box
+	floor_col.position = Vector3(0.0, low - 1.0 - FLOOR_THICKNESS * 0.5, 0.0)
+	body.add_child(floor_col)
 	return body
