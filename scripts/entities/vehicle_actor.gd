@@ -83,6 +83,59 @@ static func char_meshes(node: Node, burnt: bool) -> void:
 	for c in node.get_children():
 		char_meshes(c, burnt)
 
+# --------------------------------------------- BiomeLayout & FX opsional ---
+## Dimuat dinamis supaya file ini tetap bisa di-parse walau file akun lain belum ada.
+const LAYOUT_PATH := "res://scripts/world/biome_layout.gd"
+const FX_PATH := "res://scripts/combat/explosion_fx.gd"
+
+static var _scripts: Dictionary = {}
+static var _fx_log: Dictionary = {}
+
+static func opt_script(path: String) -> GDScript:
+	if not _scripts.has(path):
+		_scripts[path] = load(path) if ResourceLoader.exists(path) else null
+	return _scripts[path]
+
+static func has_static(script: GDScript, method: String) -> bool:
+	if script == null:
+		return false
+	for info: Dictionary in script.get_script_method_list():
+		if info["name"] == method:
+			return true
+	return false
+
+static func layout_const(key: String, fallback: Variant) -> Variant:
+	var script := opt_script(LAYOUT_PATH)
+	if script == null:
+		return fallback
+	return script.get_script_constant_map().get(key, fallback)
+
+static func layout_weight(x: float, z: float, key: String) -> float:
+	var script := opt_script(LAYOUT_PATH)
+	if not has_static(script, "get_weights"):
+		return 0.0
+	var weights: Variant = script.call("get_weights", x, z)
+	return float(weights.get(key, 0.0)) if weights is Dictionary else 0.0
+
+## Panggil static ExplosionFx bila tersedia. Tiap jenis dibatasi 4 kali per
+## 250 ms agar ledakan massal tidak menjatuhkan FPS.
+static func fx(method: String, args: Array) -> bool:
+	var script := opt_script(FX_PATH)
+	if not has_static(script, method):
+		return false
+	var parent: Node = args[0]
+	if not is_instance_valid(parent) or not parent.is_inside_tree():
+		return false
+	var now := Time.get_ticks_msec()
+	var recent: Array = _fx_log.get(method, [])
+	recent = recent.filter(func(stamp: int) -> bool: return now - stamp < 250)
+	_fx_log[method] = recent
+	if recent.size() >= 4:
+		return true
+	recent.append(now)
+	script.callv(method, args)
+	return true
+
 # --------------------------------------------------------- mesh batching ---
 class MeshBatch:
 	var verts := PackedVector3Array()
@@ -255,6 +308,31 @@ class Creature extends StaticBody3D:
 			bus.emit_signal("entity_destroyed", entity_type, global_position, points)
 		return {"hit": true, "destroyed": true, "entity_type": entity_type, "points": points, "armor_zone": zone}
 
+	## Terpental menjauhi pusat ledakan. true bila korban jatuh oleh ledakan ini.
+	func blast(origin: Vector3, force: float, damage: float) -> bool:
+		if is_destroyed:
+			return false
+		panic(origin, 6.0)
+		if damage < kill_damage:
+			return false
+		is_destroyed = true
+		timer = respawn_delay
+		var away := global_position - origin
+		away.y = 0.0
+		if away.length_squared() < 0.01:
+			away = Vector3.RIGHT.rotated(Vector3.UP, randf() * TAU)
+		vel = away.normalized() * clampf(force * 0.6, 3.0, 16.0)
+		vel.y = clampf(force * 0.45, 4.0, 12.0)
+		spin = Vector3(randf_range(-9, 9), randf_range(-5, 5), randf_range(-9, 9))
+		set_physics_process(true)
+		set_deferred("collision_layer", 0)
+		VehicleActor.emit_destroyed(self, entity_type, global_position, points)
+		return true
+
+	func set_fade(amount: float) -> void:
+		for mi in find_children("*", "MeshInstance3D", true, false):
+			(mi as MeshInstance3D).transparency = amount
+
 	func _physics_process(delta: float) -> void:
 		if not is_destroyed:
 			panic_time = maxf(panic_time - delta, 0.0)
@@ -321,6 +399,12 @@ var _rider: Node3D
 var _rider_vel := Vector3.ZERO
 var _smoke: CPUParticles3D
 var _fire: CPUParticles3D
+## Rute jalan penghubung (polyline). Kosong = berkeliling di grid jalan.
+var _path: Array[Vector3] = []
+var _path_i := 0
+var _path_step := 1
+var _resting := false
+var _scorched := false
 
 func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
 	vehicle_type = type
@@ -343,6 +427,7 @@ func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
 	collision_layer = LAYER_VEHICLE
 	collision_mask = 0
 	add_to_group("damageable")
+	add_to_group("vehicles")
 	_visual = pivot(self, Vector3.ZERO)
 	match vehicle_type:
 		"motorcycle":
@@ -487,13 +572,19 @@ func respawn() -> void:
 	velocity = Vector3.ZERO
 	rotation = Vector3.ZERO
 	collision_layer = LAYER_VEHICLE
+	_resting = false
+	_scorched = false
 	char_meshes(_visual, false)
 	if _smoke:
 		_smoke.emitting = false
 		_fire.emitting = false
+		_aim_particles()
 	if _rider:
 		_rider.top_level = false
 		_rider.transform = Transform3D(Basis(), Vector3(0, 0.95, 0.15))
+	if _path.size() >= 2:
+		_respawn_on_path()
+		return
 	for _attempt in 12:
 		var start := Vector2i(randi() % roads_x.size(), randi() % roads_z.size())
 		var dirs: Array[Vector2i] = []
@@ -510,6 +601,43 @@ func respawn() -> void:
 		if _is_clear(8.0):
 			break
 	rotation.y = atan2(-float(_dir.x), -float(_dir.y))
+
+## Pasang rute jalan penghubung/pinggiran; kendaraan bolak-balik di lajur kanan.
+func set_route(points: Array) -> void:
+	_path.clear()
+	for p in points:
+		_path.append(p)
+	if _path.size() >= 2:
+		respawn()
+
+func _path_target() -> Vector3:
+	var here: Vector3 = _path[_path_i]
+	var dir := here - _path[_path_i - _path_step]
+	dir.y = 0.0
+	dir = dir.normalized()
+	return here + Vector3(-dir.z, 0, dir.x) * LANE
+
+func _respawn_on_path() -> void:
+	for _attempt in 12:
+		_path_step = 1 if randf() < 0.5 else -1
+		var seg := randi() % (_path.size() - 1)
+		_path_i = seg + 1 if _path_step > 0 else seg
+		var from: Vector3 = _path[_path_i - _path_step]
+		_target = _path_target()
+		var dir := _path[_path_i] - from
+		dir.y = 0.0
+		dir = dir.normalized()
+		position = (from + Vector3(-dir.z, 0, dir.x) * LANE).lerp(_target, randf_range(0.05, 0.9))
+		position.y = ground(height_fn, position.x, position.z)
+		rotation.y = atan2(-dir.x, -dir.z)
+		if _is_clear(8.0):
+			break
+
+func _advance_path() -> void:
+	if _path_i + _path_step < 0 or _path_i + _path_step >= _path.size():
+		_path_step = -_path_step
+	_path_i += _path_step
+	_target = _path_target()
 
 func _is_clear(dist: float) -> bool:
 	for o in neighbors:
@@ -549,7 +677,12 @@ func _physics_process(delta: float) -> void:
 		return
 	var to := _target - position
 	to.y = 0.0
-	if to.length() < maxf(1.0, _speed * delta * 1.5):
+	var reached := to.length() < maxf(1.0, _speed * delta * 1.5)
+	if reached and _path.size() >= 2:
+		_advance_path()
+		to = _target - position
+		to.y = 0.0
+	elif reached:
 		_node += _next_dir
 		_dir = _next_dir
 		if not _valid(_node):
@@ -614,13 +747,60 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 		return result(true, false, "vehicle", 0, zone)
 	var points: int = STATS[vehicle_type]["points"]
 	_destroy(impulse, explosive)
+	if explosive or impulse.length() > 9.0:
+		_blast_fx()
 	emit_destroyed(self, "vehicle", global_position, points)
 	return result(true, true, "vehicle", points, zone)
+
+## Hook ledakan (payload / tabrakan keras). Mengembalikan 1 bila kendaraan
+## terkena (rusak atau hancur) oleh panggilan ini, selain itu 0.
+func on_blast_hit(blast_origin: Vector3, force: float, damage: float = 100.0) -> int:
+	if damage <= 0.0 and force <= 0.0:
+		return 0
+	var away := global_position - blast_origin
+	away.y = 0.0
+	if away.length_squared() < 0.01:
+		away = global_basis.x
+		away.y = 0.0
+	away = away.normalized()
+	if is_destroyed:
+		# bangkai masih bisa terdorong, tanpa poin tambahan
+		velocity = (velocity + away * force * 0.3 + Vector3.UP * force * 0.2).limit_length(20.0)
+		_spin += Vector3(randf_range(-2, 2), randf_range(-2, 2), randf_range(-2, 2))
+		_resting = false
+		return 0
+	hp -= maxf(damage, 0.0)
+	if hp > 0.0:
+		_ensure_particles()
+		_smoke.emitting = hp < max_hp * 0.5
+		_speed *= 0.3
+		return 1
+	var points: int = STATS[vehicle_type]["points"]
+	_destroy(away * clampf(force * 0.5, 2.0, 13.0), true)
+	_blast_fx()
+	emit_destroyed(self, "vehicle", global_position, points)
+	return 1
+
+func _blast_fx() -> void:
+	var host := get_parent()
+	var at := global_position + Vector3.UP
+	var size := clampf(_half_len / 2.1, 0.6, 1.5)
+	if not fx("spawn_target_blast", [host, at, "medium", size]):
+		fx("spawn", [host, at, 3.0 * size, false])
+
+## Arah asap & api tetap ke atas walau bodi terbalik.
+func _aim_particles() -> void:
+	var inv := basis.orthonormalized().inverse()
+	for p: CPUParticles3D in [_smoke, _fire]:
+		p.direction = inv * Vector3.UP
+		p.position = inv * Vector3(0, 1.0, 0)
 
 func _destroy(impulse: Vector3, explosive: bool) -> void:
 	is_destroyed = true
 	hp = 0.0
-	_timer = randf_range(10.0, 16.0)
+	_timer = randf_range(13.0, 15.0)
+	_resting = false
+	_scorched = false
 	var boost := 1.5 if explosive else 1.0
 	velocity = (impulse * boost).limit_length(20.0) + Vector3(0, 7.0 * boost, 0)
 	_spin = Vector3(randf_range(-6, 6), randf_range(-5, 5), randf_range(-6, 6)) * boost
@@ -637,16 +817,31 @@ func _destroy(impulse: Vector3, explosive: bool) -> void:
 
 func _tumble(delta: float) -> void:
 	_timer -= delta
-	velocity.y -= GRAVITY * delta
-	position += velocity * delta
-	rotation += _spin * delta
-	var g := ground(height_fn, position.x, position.z) + 0.5
-	if position.y < g:
-		position.y = g
-		velocity = Vector3(velocity.x * 0.65, absf(velocity.y) * 0.35, velocity.z * 0.65)
-		_spin *= 0.55
-		if absf(velocity.y) < 1.0:
-			velocity.y = 0.0
+	if not _resting:
+		velocity.y -= GRAVITY * delta
+		position += velocity * delta
+		rotation += _spin * delta
+		# tinggi pivot mengikuti posisi bodi: tegak, miring, atau terbalik
+		var up := basis.y.normalized().y
+		var lift := maxf(-up, 0.0) * float(STATS[vehicle_type]["roof"]) + (1.0 - absf(up)) * 1.1
+		var g := ground(height_fn, position.x, position.z) + lift
+		if position.y <= g:
+			position.y = g
+			velocity = Vector3(velocity.x * 0.65, absf(velocity.y) * 0.35, velocity.z * 0.65)
+			_spin *= 0.55
+			if not _scorched:
+				_scorched = true
+				fx("spawn_scorch_decal", [get_parent(), Vector3(position.x, g - lift, position.z), _half_len + 1.0])
+			if velocity.y < 1.2:
+				velocity.y = 0.0
+				# rebah ke sisi terdekat lalu diam
+				var ease_w := minf(delta * 8.0, 1.0)
+				_spin = Vector3.ZERO
+				rotation.x = lerp_angle(rotation.x, snappedf(rotation.x, PI), ease_w)
+				rotation.z = lerp_angle(rotation.z, snappedf(rotation.z, PI / 2.0), ease_w)
+				_resting = Vector2(velocity.x, velocity.z).length() < 0.3 and absf(angle_difference(rotation.z, snappedf(rotation.z, PI / 2.0))) < 0.03 and absf(angle_difference(rotation.x, snappedf(rotation.x, PI))) < 0.03
+		if _smoke:
+			_aim_particles()
 	if _rider and _rider.top_level:
 		_rider_vel.y -= GRAVITY * delta
 		_rider.global_position += _rider_vel * delta

@@ -5,8 +5,56 @@ const Kit = preload("res://scripts/entities/vehicle_actor.gd")
 const FAR_DISTANCE := 240.0
 const FAR_INTERVAL := 0.28
 const FISH_SLEEP_DISTANCE := 260.0
+const SLEEP_DISTANCE := 260.0
 
-class Beast extends Kit.Creature:
+## Satwa & burung: terpental melengkung, hilang, lalu kembali ke kawanannya.
+class Animal extends Kit.Creature:
+	var herd: Array = []
+	var puff := Color(0.55, 0.45, 0.32, 0.75)
+	var air_time := 0.0
+
+	func _physics_process(delta: float) -> void:
+		if not is_destroyed:
+			panic_time = maxf(panic_time - delta, 0.0)
+			alive_update(delta)
+			return
+		timer -= delta
+		if timer <= 0.0:
+			revive()
+			return
+		if not visible:
+			return
+		air_time += delta
+		vel.y -= 18.0 * delta
+		position += vel * delta
+		rotation += spin * delta
+		var g := Kit.ground(height_fn, position.x, position.z) + rest_offset
+		if (position.y <= g and vel.y < 0.0) or air_time > 2.5:
+			position.y = maxf(position.y, g)
+			Kit.fx("spawn_smoke_puff", [get_parent(), global_position, puff])
+			visible = false
+
+	func blast(origin: Vector3, force: float, damage: float) -> bool:
+		var down := super(origin, force, damage)
+		if down:
+			air_time = 0.0
+			Kit.fx("spawn_smoke_puff", [get_parent(), global_position, puff])
+		return down
+
+	func revive() -> void:
+		visible = true
+		air_time = 0.0
+		set_physics_process(true)
+		super()
+
+	## Anggota kawanan yang masih hidup, atau null.
+	func mate() -> Node3D:
+		for other in herd:
+			if other != self and is_instance_valid(other) and not other.is_destroyed:
+				return other
+		return null
+
+class Beast extends Animal:
 	var area := Rect2()
 	var goal := Vector3.ZERO
 	var legs: Array[Node3D] = []
@@ -19,6 +67,7 @@ class Beast extends Kit.Creature:
 		deer = is_deer
 		points = 80 if deer else 70
 		kill_damage = 8.0
+		respawn_delay = 12.0
 		var coat := Color(0.55, 0.34, 0.17) if deer else Color(0.22, 0.17, 0.14)
 		var h := 0.95 if deer else 0.55
 		Kit.box(self, Vector3(0.6, 0.6, 1.3), Vector3(0, h + 0.2, 0), coat)
@@ -45,6 +94,11 @@ class Beast extends Kit.Creature:
 	func respawn() -> void:
 		goal = _random_point()
 		var p := _random_point()
+		var friend := mate()
+		if friend:
+			p = friend.position + Vector3(randf_range(-6, 6), 0, randf_range(-6, 6))
+			p.x = clampf(p.x, area.position.x, area.end.x)
+			p.z = clampf(p.z, area.position.y, area.end.y)
 		position = Vector3(p.x, Kit.ground(height_fn, p.x, p.z), p.z)
 
 	func alive_update(delta: float) -> void:
@@ -80,6 +134,7 @@ class Camel extends Beast:
 	func build_camel() -> void:
 		points = 90
 		kill_damage = 10.0
+		respawn_delay = 12.0
 		var coat := Color(0.66, 0.47, 0.24)
 		Kit.box(self, Vector3(0.8, 0.8, 1.9), Vector3(0, 1.6, 0), coat)
 		Kit.ball(self, 0.42, Vector3(0, 2.1, 0.1), coat)
@@ -92,7 +147,7 @@ class Camel extends Beast:
 				legs.append(leg)
 		Kit.shape(self, Vector3(1.0, 2.9, 2.6), Vector3(0, 1.45, -0.2))
 
-class Bird extends Kit.Creature:
+class Bird extends Animal:
 	var center := Vector3.ZERO
 	var radius := 40.0
 	var angle := 0.0
@@ -107,6 +162,8 @@ class Bird extends Kit.Creature:
 	func build() -> void:
 		points = 100 if eagle else 60
 		kill_damage = 1.0
+		respawn_delay = 12.0
+		puff = Color(0.85, 0.82, 0.76, 0.8)
 		var feather := Color(0.15, 0.13, 0.12) if randf() < 0.6 else Color(0.9, 0.9, 0.92)
 		if eagle:
 			feather = Color(0.32, 0.18, 0.08)
@@ -195,6 +252,25 @@ var _scan := 0.0
 var _lake := Vector3.ZERO
 var _drone_cache := Kit.DroneCache.new()
 
+func _init() -> void:
+	add_to_group("wildlife_manager")
+	add_to_group("wildlife_fish_manager")
+
+## Titik-titik BiomeLayout dengan bobot bioma tertentu (grid 120 m, diacak).
+func _biome_spots(key: String) -> Array:
+	var out: Array = []
+	var half := float(Kit.layout_const("HALF_EXTENT", 0.0))
+	var x := -half + 60.0
+	while x < half:
+		var z := -half + 60.0
+		while z < half:
+			if Kit.layout_weight(x, z, key) > 0.55:
+				out.append(Vector2(x, z))
+			z += 120.0
+		x += 120.0
+	out.shuffle()
+	return out
+
 func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	for n in _animals + _fish:
 		n.queue_free()
@@ -204,11 +280,14 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	if not h.is_valid():
 		h = world_data.get("height_fn", Callable())
 	var forest := _forest_rect(world_data.get("forest_bounds"))
+	var spots := _biome_spots("forest")
+	if not spots.is_empty() and not world_data.has("forest_bounds"):
+		forest = Rect2(spots[0] - Vector2(150, 150), Vector2(300, 300))
 	var info: Dictionary = world_data.get("lake_info", {})
-	var c: Variant = info.get("center", Vector3(-480, 0, 320))
+	var c: Variant = info.get("center", Kit.layout_const("LAKE_CENTER", Vector3(-480, 0, 320)))
 	var surface := float(info.get("surface_y", 0.0))
 	var lake := Vector3(c.x, surface, c.y if c is Vector2 else c.z)
-	var lake_radius := float(info.get("radius", 170.0))
+	var lake_radius := float(info.get("radius", Kit.layout_const("LAKE_RADIUS", 170.0)))
 	_lake = lake
 
 	for i in beast_count:
@@ -217,6 +296,10 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		# separuh berkumpul di sekitar spawn hutan agar mudah ditemukan
 		var near := Rect2(-580, -540, 300, 300).intersection(forest)
 		b.area = near if i % 2 == 0 and near.has_area() else forest
+		if spots.size() >= 4:
+			# empat kawanan tersebar di hutan BiomeLayout
+			var home: Vector2 = spots[i % 4]
+			b.area = Rect2(home - Vector2(60, 60), Vector2(120, 120))
 		add_child(b)
 		b.build(i % 3 != 0)
 		b.respawn()
@@ -230,6 +313,9 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		bird.respawn()
 		_animals.append(bird)
 	var desert := Rect2(320, -760, 460, 460)
+	var layout_desert: Variant = Kit.layout_const("DESERT_RECT", desert)
+	if layout_desert is Rect2:
+		desert = layout_desert.abs()
 	if world_data.get("desert_bounds") is Rect2:
 		desert = world_data["desert_bounds"].abs()
 	for i in camel_count:
@@ -258,6 +344,35 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		f.build()
 		f.respawn()
 		_fish.append(f)
+	_assign_herds()
+
+func _assign_herds() -> void:
+	var herds: Dictionary = {}
+	for n in _animals:
+		var key: String
+		if n is Bird:
+			key = "bird%s%s" % [n.eagle, n.center]
+		else:
+			key = "beast%s%s" % [n is Camel, n.area]
+		if not herds.has(key):
+			herds[key] = []
+		herds[key].append(n)
+		n.herd = herds[key]
+
+## Ledakan payload: satwa, burung, dan ikan dalam radius. Mengembalikan jumlahnya.
+func trigger_blast_in_radius(blast_origin: Vector3, radius: float, force: float = 18.0, damage: float = 100.0) -> int:
+	var count := 0
+	for n in _animals + _fish:
+		var d: float = n.global_position.distance_to(blast_origin)
+		if d > radius * 2.0:
+			continue
+		if d > radius:
+			n.panic(blast_origin, 6.0)
+			continue
+		var falloff := 1.0 - 0.6 * d / maxf(radius, 0.1)
+		if n.blast(blast_origin, force * falloff, damage * falloff):
+			count += 1
+	return count
 
 func _forest_rect(data: Variant) -> Rect2:
 	var fallback := Rect2(-980, -980, 660, 660)
@@ -279,11 +394,14 @@ func _physics_process(delta: float) -> void:
 			for n in _animals:
 				var d: float = n.global_position.distance_to(p)
 				n.far = d > FAR_DISTANCE
+				# tidur penuh bila jauh; yang sedang terpental tetap diproses
+				n.set_physics_process(n.is_destroyed or d <= SLEEP_DISTANCE)
 				if d < 25.0:
 					n.panic(p, 4.0)
 		else:
 			for n in _animals:
 				n.far = false
+				n.set_physics_process(true)
 	if drone:
 		var to_lake := drone.global_position - _lake
 		to_lake.y = 0.0
