@@ -3,7 +3,7 @@ extends Node3D
 
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
 const Layout = preload("res://scripts/world/biome_layout.gd")
-const FALLBACK := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const FALLBACK := [-320.0, -240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0, 320.0]
 const FAR_DISTANCE := 180.0
 const FAR_INTERVAL := 0.25
 const MID_DISTANCE := 90.0
@@ -21,6 +21,11 @@ const ROLE_TREK := 3
 const ROLE_BEACH := 4
 const ROLE_ARMY := 5
 const ROLE_CAMEL := 6
+## Kelompok rute pesisir selatan; tampilannya memakai ROLE_BEACH.
+const ROLE_COAST := 7
+const COAST_DRY_MAX_Z := 1225.0
+const POOL_CENTER := Vector2(-1065.0, -975.0)
+const POOL_CLEAR_RADIUS := 42.0
 const VARIANTS := 4
 
 
@@ -438,7 +443,7 @@ class Pedestrian extends Kit.Creature:
 			body_mi.position.y = absf(cos(phase)) * 0.025
 
 
-@export var npc_count := 60
+@export var npc_count := 72
 @export var camel_count := 4
 
 var _npcs: Array = []
@@ -463,11 +468,12 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	if park.is_empty():
 		park = city
 	var quota := {
-		ROLE_PARK: roundi(npc_count * 0.10),
-		ROLE_CANDI: roundi(npc_count * 0.13),
-		ROLE_TREK: roundi(npc_count * 0.11),
-		ROLE_BEACH: roundi(npc_count * 0.13),
-		ROLE_ARMY: roundi(npc_count * 0.16),
+		ROLE_PARK: roundi(npc_count * 0.08),
+		ROLE_CANDI: roundi(npc_count * 0.10),
+		ROLE_TREK: roundi(npc_count * 0.08),
+		ROLE_BEACH: roundi(npc_count * 0.10),
+		ROLE_COAST: roundi(npc_count * 0.08),
+		ROLE_ARMY: roundi(npc_count * 0.14),
 	}
 	var used := 0
 	for role: int in quota:
@@ -482,7 +488,13 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		ROLE_BEACH: _beach_routes(world_data),
 		ROLE_ARMY: _army_routes(),
 		ROLE_CAMEL: _camel_routes(),
+		ROLE_COAST: _coast_routes(),
 	}
+	# buang rute yang menyentuh air (laut, muara sungai, kolam curug)
+	city = _dry_routes(city)
+	for key: int in routes:
+		if key != ROLE_ARMY:
+			routes[key] = _dry_routes(routes[key])
 	for role: int in quota:
 		var list: Array = routes[role]
 		if list.is_empty():
@@ -490,8 +502,9 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		for i in int(quota[role]):
 			var p := Pedestrian.new()
 			p.height_fn = h
-			p.npc_role = role
-			p.part_meshes = _parts(role, i % VARIANTS)
+			var look: int = ROLE_BEACH if role == ROLE_COAST else role
+			p.npc_role = look
+			p.part_meshes = _parts(look, i % VARIANTS)
 			p.segments = list
 			# dua prajurit pertama berjaga diam di gerbang, unta disebar merata
 			if role == ROLE_ARMY and i < 2 and list.size() > 2:
@@ -659,6 +672,42 @@ func _beach_routes(world_data: Dictionary) -> Array:
 			var ang := mid + lerpf(-0.32, 0.32, i / 6.0)
 			pts.append(center + Vector2(cos(ang), sin(ang)) * (radius + ring))
 		out.append(_safe_route(pts))
+	return out
+
+## Pejalan kaki di pantai laut selatan, mengapit muara sungai dekat pelabuhan.
+func _coast_routes() -> Array:
+	return [
+		[Vector3(-790.0, 0, 1208.0), Vector3(-700.0, 0, 1208.0)],
+		[Vector3(-945.0, 0, 1214.0), Vector3(-862.0, 0, 1214.0)],
+		[Vector3(-788.0, 0, 1221.0), Vector3(-715.0, 0, 1221.0)],
+	]
+
+func _is_water(p: Vector3) -> bool:
+	if p.z > COAST_DRY_MAX_Z:
+		return true
+	if Vector2(p.x, p.z).distance_to(POOL_CENTER) < POOL_CLEAR_RADIUS:
+		return true
+	if p.z >= 732.0:
+		var river_x: float = -816.0 + 40.0 * sin((p.z - 544.0) / 110.0)
+		return absf(p.x - river_x) < 14.0
+	return false
+
+func _dry_routes(list: Array) -> Array:
+	var out: Array = []
+	for route: Array in list:
+		var wet := false
+		for i in route.size():
+			var from: Vector3 = route[i]
+			var to: Vector3 = route[mini(i + 1, route.size() - 1)]
+			var steps := maxi(1, ceili(from.distance_to(to) / 8.0))
+			for k in steps + 1:
+				if _is_water(from.lerp(to, float(k) / steps)):
+					wet = true
+					break
+			if wet:
+				break
+		if not wet:
+			out.append(route)
 	return out
 
 ## Indeks 0 dan 1 = pos jaga gerbang, sisanya rute patroli.

@@ -9,6 +9,11 @@ const FAR_INTERVAL := 0.28
 const FISH_SLEEP_DISTANCE := 280.0
 const SLEEP_DISTANCE := 340.0
 const FOOT_OFFSET := 0.06
+const SEA_LIMIT_Z := 1205.0
+const POOL_CENTER := Vector2(-1065.0, -975.0)
+const POOL_CLEAR_RADIUS := 42.0
+const MOUNTAIN_CENTER := Vector2(-1280.0, -1200.0)
+const MOUNTAIN_STEEP_RADIUS := 280.0
 
 ## Pembuat mesh gabungan: satu draw call per bagian bergerak, di-cache per spesies.
 class Mesher:
@@ -117,7 +122,13 @@ class Land:
 			return float(info.get("factor", 0.0))
 		return float(script_ref.call("get_road_factor", x, z))
 
+	## Laut selatan, kolam curug, dan lereng curam gunung terlarang untuk satwa darat.
+	static func forbidden(p: Vector2) -> bool:
+		return p.y > SEA_LIMIT_Z or p.distance_to(POOL_CENTER) < POOL_CLEAR_RADIUS or p.distance_to(MOUNTAIN_CENTER) < MOUNTAIN_STEEP_RADIUS
+
 	static func clear(p: Vector2) -> bool:
+		if forbidden(p):
+			return false
 		var lake := point("LAKE_CENTER", Vector2(-816, 544))
 		var lake_r := float(consts.get("LAKE_RADIUS", 290.0))
 		return road(p.x, p.y) < 0.05 and p.distance_to(lake) > lake_r * 1.12
@@ -423,6 +434,9 @@ class Beast extends Animal:
 		var next := here + dir * v * step
 		# kawanan yang panik tidak boleh kabur jauh dari wilayahnya
 		next = home + (next - home).limit_length(roam * 1.8)
+		if Land.forbidden(next):
+			band["goal"] = home
+			return
 		position = _snap(next)
 		rotation.y = lerp_angle(rotation.y, atan2(-dir.x, -dir.y), minf(step * 6.0, 1.0))
 		phase += step * v * (5.0 if fauna_id == "rabbit" else 2.6)

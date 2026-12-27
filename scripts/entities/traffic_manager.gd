@@ -2,7 +2,7 @@ class_name TrafficManager
 extends Node3D
 
 const Vehicle = preload("res://scripts/entities/vehicle_actor.gd")
-const FALLBACK := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const FALLBACK := [-320.0, -240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0, 320.0]
 const RING_MIN := 60.0
 const RING_MAX := 360.0
 const RING_DESPAWN := 400.0
@@ -10,13 +10,13 @@ const STREAM_INTERVAL := 0.5
 const MOVES_PER_STREAM := 6
 const SAMPLE_STEP := 25.0
 
-@export var car_count := 30
-@export var motorcycle_count := 24
-@export var bus_count := 5
+@export var car_count := 38
+@export var motorcycle_count := 30
+@export var bus_count := 7
 @export var military_truck_count := 3
 @export var military_jeep_count := 3
 ## Bagian dari car_count yang diprioritaskan di jalan penghubung.
-@export var highway_car_count := 14
+@export var highway_car_count := 16
 
 var _vehicles: Array = []
 var _civilians: Array = []

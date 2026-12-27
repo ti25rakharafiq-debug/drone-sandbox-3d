@@ -11,6 +11,24 @@ const CITY_PATH: String = "res://scripts/world/city_builder.gd"
 const FOREST_PATH: String = "res://scripts/world/forest_water_builder.gd"
 # Dibaca lewat konstanta saat runtime: dunia tetap jalan walau modul layout belum ter-push.
 const LAYOUT_PATH: String = "res://scripts/world/biome_layout.gd"
+const V3_FLAGS_PATH: String = "res://scripts/world/v3_feature_flags.gd"
+# Urutan build modul statis v3.0: [path, nama flag].
+const V3_BUILDERS: Array = [
+    ["res://scripts/world/v3/waterfall_mountain_builder.gd", "ENABLE_WATERFALL_MOUNTAIN"],
+    ["res://scripts/world/v3/coast_sea_builder.gd", "ENABLE_COAST_SEA"],
+    ["res://scripts/world/v3/worship_buildings_builder.gd", "ENABLE_WORSHIP_BUILDINGS"],
+    ["res://scripts/world/v3/rural_housing_builder.gd", "ENABLE_RURAL_HOUSING"],
+    ["res://scripts/world/v3/rice_fields_builder.gd", "ENABLE_RICE_FIELDS"],
+    ["res://scripts/world/v3/micro_foliage_builder.gd", "ENABLE_MICRO_FOLIAGE"],
+    ["res://scripts/world/v3/city_tram_system.gd", "ENABLE_TRAM_LONDON"],
+    ["res://scripts/world/v3/elevated_monorail_system.gd", "ENABLE_MONORAIL_CHINA"],
+]
+const V3_JET_PATH: String = "res://scripts/entities/v3/parked_fighter_jet.gd"
+const V3_WATERCRAFT_PATH: String = "res://scripts/entities/v3/watercraft_manager.gd"
+const COAST_Z: float = 1250.0
+const SEA_LEVEL: float = 0.0
+const SEA_HARBOR_CENTER: Vector2 = Vector2(-780.0, 1235.0)
+const SEA_SHIP_LANES: Array = [1380.0, 1520.0, 1660.0]
 const BASE_WORLD_SIZE: float = 2048.0
 const DESERT_MARGIN: float = 20.0
 # Satu warna untuk horizon langit, horizon tanah, dan kabut agar tidak ada garis potong.
@@ -24,7 +42,7 @@ const MANAGERS: Dictionary = {
     "impact": "res://scripts/combat/impact_damage_system.gd",
 }
 const MIL_Y: float = 4.0
-const ROADS: Array = [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const ROADS: Array = [-320.0, -240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0, 320.0]
 
 @export var auto_generate: bool = false
 @export var world_seed: int = 20261226
@@ -36,6 +54,9 @@ var _managers: Dictionary = {}
 var _zone: String = "city"
 var _layout: Dictionary = {}
 var _desert_filter: Rect2 = Rect2()
+var _v3_flags: Dictionary = {}
+# Menahan referensi builder v3 (RefCounted) selama dunia hidup.
+var _v3_builders: Array = []
 
 
 func _ready() -> void:
@@ -52,6 +73,7 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     _root.name = "GeneratedWorld"
     add_child(_root)
     _load_layout()
+    _load_v3_flags()
     _setup_environment()
     _root.add_child(_terrain.build(world_seed))
 
@@ -70,8 +92,11 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
             _clear_desert_vegetation(forest_root)
 
     _root.add_child(DesertB.new().build(world_seed, _terrain))
+    _build_v3_modules()
     _data = _make_world_data(city_data, forest)
+    _spawn_fighter_jets()
     _spawn_managers()
+    _spawn_watercraft()
     world_generated.emit(_data)
     return _data
 
@@ -82,6 +107,7 @@ func generate_world(seed_val: int = 20261226) -> void:
 
 func reset_world() -> void:
     _managers.clear()
+    _v3_builders.clear()
     if is_instance_valid(_root):
         remove_child(_root)
         _root.queue_free()
@@ -187,11 +213,11 @@ func _lake_radius() -> float:
 
 
 func _military_rect() -> Rect2:
-    return _layout.get("MILITARY_RECT", Rect2(300.0, 160.0, 360.0, 360.0))
+    return _layout.get("MILITARY_RECT", Rect2(510.0, 272.0, 612.0, 612.0))
 
 
 func _military_center() -> Vector2:
-    return _layout.get("MILITARY_CENTER", Vector2(480.0, 340.0))
+    return _layout.get("MILITARY_CENTER", Vector2(816.0, 578.0))
 
 
 # Pohon dan batu dari ForestWaterBuilder tidak boleh tumbuh di gurun.
@@ -306,6 +332,15 @@ func _make_world_data(city_data: Dictionary, forest: Object) -> Dictionary:
         "towers": towers,
         "world_size": _world_size(),
         "water_y": 0.0,
+        "coast_z": COAST_Z,
+        "watercraft_info": {
+            "coast_z": COAST_Z,
+            "sea_level": SEA_LEVEL,
+            "harbor": SEA_HARBOR_CENTER,
+            "ship_lanes": SEA_SHIP_LANES.duplicate(),
+            "lake_center": lake,
+            "lake_radius": _lake_radius(),
+        },
         "seed": world_seed,
     }
 
@@ -321,6 +356,102 @@ func _spawn_managers() -> void:
         _invoke(instance, "setup")
         if key == "impact":
             _invoke(instance, "spawn_destructible_targets")
+
+
+# --- Modul v3.0: semuanya opsional, kegagalan satu modul tidak menghentikan dunia. ---
+func _load_v3_flags() -> void:
+    _v3_flags = {}
+    var script: GDScript = _optional_script(V3_FLAGS_PATH)
+    if script != null:
+        _v3_flags = script.get_script_constant_map()
+
+
+# Bila file flag belum ada, modul dianggap ON (sesuai default kontrak).
+func _v3_enabled(flag: String) -> bool:
+    var value: Variant = _v3_flags.get(flag, true)
+    return bool(value)
+
+
+func _optional_script(path: String) -> GDScript:
+    if not ResourceLoader.exists(path):
+        push_warning("[World] Modul v3 belum ada: " + path)
+        return null
+    var script: Variant = load(path)
+    if not (script is GDScript and script.can_instantiate()):
+        push_warning("[World] Modul v3 gagal dimuat (cek parse error): " + path)
+        return null
+    return script as GDScript
+
+
+func _build_v3_modules() -> void:
+    for entry: Array in V3_BUILDERS:
+        var path: String = entry[0]
+        var flag: String = entry[1]
+        if _v3_enabled(flag):
+            _build_v3_module(path)
+
+
+func _build_v3_module(path: String) -> void:
+    var script: GDScript = _optional_script(path)
+    if script == null:
+        return
+    var builder: Object = script.new()
+    if builder == null or not builder.has_method("build"):
+        push_warning("[World] Modul v3 tanpa method build(): " + path)
+        if builder is Node:
+            (builder as Node).free()
+        return
+    _v3_builders.append(builder)
+    var result: Variant = builder.call("build", world_seed, _terrain)
+    # Sistem bertipe Node (tram/monorel) ikut masuk tree agar _process-nya berjalan.
+    if builder is Node and (builder as Node).get_parent() == null:
+        _root.add_child(builder as Node)
+    if result is Node3D:
+        var node: Node3D = result as Node3D
+        if node.get_parent() == null:
+            _root.add_child(node)
+    else:
+        push_warning("[World] build() tidak mengembalikan Node3D: " + path)
+
+
+func _spawn_fighter_jets() -> void:
+    if not _v3_enabled("ENABLE_FIGHTER_JETS"):
+        return
+    var script: GDScript = _optional_script(V3_JET_PATH)
+    if script == null:
+        return
+    for info: Dictionary in script.get_script_method_list():
+        if info["name"] != "spawn_squadron":
+            continue
+        var result: Variant = script.call("spawn_squadron", _root, _military_rect(), _data["height_fn"])
+        if result is Array:
+            for jet: Variant in result:
+                if jet is Node and (jet as Node).get_parent() == null:
+                    _root.add_child(jet as Node)
+        return
+    push_warning("[World] spawn_squadron() tidak ditemukan: " + V3_JET_PATH)
+
+
+func _spawn_watercraft() -> void:
+    if not _v3_enabled("ENABLE_WATERCRAFT"):
+        return
+    var script: GDScript = _optional_script(V3_WATERCRAFT_PATH)
+    if script == null:
+        return
+    var instance: Object = script.new()
+    if not (instance is Node3D):
+        push_warning("[World] WatercraftManager bukan Node3D: " + V3_WATERCRAFT_PATH)
+        if instance is Node:
+            (instance as Node).free()
+        return
+    var node: Node3D = instance as Node3D
+    node.name = "WatercraftManager"
+    _root.add_child(node)
+    _managers["watercraft"] = node
+    if node.has_method("setup"):
+        node.call("setup", _data, _data["height_fn"])
+    else:
+        push_warning("[World] WatercraftManager tidak punya method setup")
 
 
 # Menyusun argumen menurut tipe dan nama parameter, karena tanda tangan tiap manager bisa berbeda.
