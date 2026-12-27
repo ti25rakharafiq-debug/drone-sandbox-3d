@@ -32,6 +32,70 @@ var _camp: Vector2 = TerrainB.DESERT_CAMP
 var _pyramid: Vector2 = Vector2.ZERO
 var _oasis: Vector2 = Vector2.ZERO
 var _half: float = 1024.0
+var _guard: V3Guard = null
+
+
+class V3Guard extends RefCounted:
+	# Penjaga clearance v3.0: pakai helper V3FeatureFlags bila ada, jika tidak pakai konstanta kontrak.
+	const FLAGS_PATH: String = "res://scripts/world/v3_feature_flags.gd"
+	const RICE: Array = [
+		[Vector2(-360.0, -640.0), Vector2i(4, 4), 0.12], [Vector2(180.0, -680.0), Vector2i(3, 4), -0.08],
+		[Vector2(430.0, -660.0), Vector2i(2, 4), 0.25], [Vector2(560.0, -120.0), Vector2i(4, 4), 0.05],
+		[Vector2(680.0, 60.0), Vector2i(2, 2), -0.15], [Vector2(-240.0, 820.0), Vector2i(4, 4), 0.08],
+		[Vector2(220.0, 920.0), Vector2i(3, 4), -0.10], [Vector2(-40.0, 1020.0), Vector2i(2, 4), 0.04],
+		[Vector2(-720.0, -160.0), Vector2i(3, 4), 0.18], [Vector2(-600.0, 100.0), Vector2i(2, 2), -0.12]
+	]
+	const WORSHIP: Array[Vector2] = [
+		Vector2(-200.0, -200.0), Vector2(120.0, 640.0), Vector2(200.0, -200.0), Vector2(-620.0, -80.0), Vector2(-200.0, 200.0),
+		Vector2(460.0, -340.0), Vector2(200.0, 200.0), Vector2(-180.0, -560.0), Vector2(40.0, -280.0), Vector2(360.0, 680.0)
+	]
+	const STREAM: Array[Vector2] = [
+		Vector2(-1065.0, -975.0), Vector2(-1140.0, -760.0), Vector2(-1170.0, -480.0), Vector2(-1120.0, -180.0),
+		Vector2(-1030.0, 80.0), Vector2(-940.0, 290.0), Vector2(-880.0, 400.0)
+	]
+
+	var _flags: Script = null
+	var _methods: Dictionary = {}
+	var _consts: Dictionary = {}
+
+	func _init() -> void:
+		if not ResourceLoader.exists(FLAGS_PATH):
+			return
+		var res: Resource = load(FLAGS_PATH)
+		if res is GDScript and (res as GDScript).can_instantiate():
+			_flags = res as Script
+			_consts = _flags.get_script_constant_map()
+			for method: Dictionary in _flags.get_script_method_list():
+				_methods[method["name"]] = true
+
+	func flag(key: String, fallback: bool) -> bool:
+		var value: Variant = _consts.get(key, fallback)
+		return bool(value)
+
+	func in_rice(x: float, z: float, pad: float) -> bool:
+		if not flag("ENABLE_RICE_FIELDS", true):
+			return false
+		if _methods.has("is_in_rice_field"):
+			return bool(_flags.call("is_in_rice_field", x, z, pad))
+		for item: Array in RICE:
+			var center: Vector2 = item[0]
+			var grid: Vector2i = item[1]
+			var yaw: float = item[2]
+			var local: Vector2 = (Vector2(x, z) - center).rotated(yaw)
+			if absf(local.x) <= grid.x * 6.0 + pad and absf(local.y) <= grid.y * 6.0 + pad:
+				return true
+		return false
+
+	func near_worship(x: float, z: float, radius: float) -> bool:
+		if not flag("ENABLE_WORSHIP_BUILDINGS", true):
+			return false
+		if _methods.has("is_near_worship"):
+			return bool(_flags.call("is_near_worship", x, z, radius))
+		var p: Vector2 = Vector2(x, z)
+		for site: Vector2 in WORSHIP:
+			if p.distance_to(site) < radius:
+				return true
+		return false
 
 
 # Tumbleweed bergelinding dan debu yang mengikuti kamera drone.
@@ -168,7 +232,20 @@ func _road_clear(p: Vector2, pad: float = 0.0) -> bool:
 	return true
 
 
+# v3.0: kota diperluas, laut selatan, sawah, dan rumah ibadah.
+func _v3_blocked(p: Vector2, pad: float) -> bool:
+	if absf(p.x) < 340.0 + pad and absf(p.y) < 340.0 + pad:
+		return true
+	if p.y > 1200.0 - pad:
+		return true
+	if _guard == null:
+		_guard = V3Guard.new()
+	return _guard.in_rice(p.x, p.y, pad + 4.0) or _guard.near_worship(p.x, p.y, 24.0 + pad)
+
+
 func _is_free(p: Vector2, pad: float = 0.0) -> bool:
+	if _v3_blocked(p, pad):
+		return false
 	if p.distance_to(_camp) < 70.0 + pad:
 		return false
 	if p.distance_to(_pyramid) < PYRAMID_RESERVE + pad or p.distance_to(_oasis) < OASIS_RESERVE + pad:
@@ -668,7 +745,7 @@ func _build_savanna(root: Node3D, solids: StaticBody3D, rng: RandomNumberGenerat
 			continue
 		var s: float = rng.randf_range(0.6, 1.4)
 		_group_add(scrub, _at(Vector3(p.x, h - 0.1, p.y), Vector3.ONE * s, rng.randf() * TAU))
-		if i % 3 == 0 and _road_clear(Vector2(p.x + 2.5, p.y), 1.2):
+		if i % 3 == 0 and not _v3_blocked(Vector2(p.x + 2.5, p.y), 1.2) and _road_clear(Vector2(p.x + 2.5, p.y), 1.2):
 			var q: float = rng.randf_range(0.3, 1.1)
 			_group_add(stones, _at(Vector3(p.x + 2.5, terrain.sample_height(p.x + 2.5, p.y, world_seed), p.y), Vector3(q, q * 0.6, q), rng.randf() * TAU))
 	for i in range(int(ACACIA_COUNT * factor)):

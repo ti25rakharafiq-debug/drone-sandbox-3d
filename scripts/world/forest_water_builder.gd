@@ -22,6 +22,9 @@ const SHORE_SEGMENTS: int = 128
 const CANDI_FALLBACK: Vector2 = Vector2(-560.0, -330.0)
 const CANDI_CLEAR_RADIUS: float = 56.0
 const ROAD_LIMIT: float = 0.15
+const APRON_RECT: Rect2 = Rect2(640.0, 780.0, 320.0, 75.0)
+const APRON_MARGIN: float = 8.0
+const COAST_Z: float = 1250.0
 
 const WATER_SHADER: String = """
 shader_type spatial;
@@ -137,10 +140,15 @@ func get_military_bounds() -> Rect2:
 	return _layout_const("MILITARY_RECT", Rect2(300.0, 160.0, 360.0, 360.0))
 
 
+# v3.0: kosong agar ImpactDamageSystem memakai TankActor.military_patrol_loops() resmi.
 func get_tank_patrol_routes() -> Array:
-	var outer: Array[Vector3] = [_mp(40, 70), _mp(300, 70), _mp(300, 290), _mp(40, 290)]
-	var inner: Array[Vector3] = [_mp(100, 120), _mp(250, 120), _mp(250, 240), _mp(100, 240)]
-	return [outer, inner]
+	return []
+
+
+# True bila tapak benda (pusat + ukuran XZ) menyentuh apron pesawat tempur.
+func _on_apron(p: Vector3, size: Vector2) -> bool:
+	var apron: Rect2 = _layout_const("AIRBASE_APRON_RECT", APRON_RECT)
+	return apron.grow(APRON_MARGIN).intersects(Rect2(Vector2(p.x, p.z) - size * 0.5, size), true)
 
 
 # ---------- Akses layout ----------
@@ -553,9 +561,10 @@ func _build_water(root: Node3D, shore: PackedFloat32Array) -> void:
 	river.begin(Mesh.PRIMITIVE_TRIANGLES)
 	river.set_normal(Vector3.UP)
 	var z: float = center.z + _lake_radius() + 20.0
-	var origin: Vector3 = Vector3(center.x, 0.0, (z + half) * 0.5)
-	while z < half:
-		var z2: float = minf(z + 8.0, half)
+	var end_z: float = minf(half, float(_layout_const("COAST_Z", COAST_Z)) + 10.0)
+	var origin: Vector3 = Vector3(center.x, 0.0, (z + end_z) * 0.5)
+	while z < end_z:
+		var z2: float = minf(z + 8.0, end_z)
 		var x0: float = float(script.call("river_x", z))
 		var x1: float = float(script.call("river_x", z2))
 		for k in range(6):
@@ -912,6 +921,9 @@ func _boat_mesh(hull: Color, roofed: bool) -> ArrayMesh:
 
 # Tiga perahu berpatroli pelan, dua tertambat di dermaga.
 func _build_boats(root: Node3D) -> void:
+	# Armada bergerak v3.0 (WatercraftManager) menggantikan perahu statis lama.
+	if V3Guard.new().flag("ENABLE_WATERCRAFT", false):
+		return
 	var c: Vector3 = _lake_center()
 	var radius: float = _lake_radius()
 	var life: LakeLife = LakeLife.new()
@@ -1071,6 +1083,8 @@ func _build_candi(root: Node3D, world_seed: int, terrain: TerrainB) -> PackedVec
 # ---------- Markas militer ----------
 
 func _tank(root: Node3D, pos: Vector3) -> void:
+	if _on_apron(pos, Vector2(18.0, 18.0)):
+		return
 	var body: StaticBody3D = StaticBody3D.new()
 	body.position = pos + Vector3(0.0, 5.0, 0.0)
 	body.collision_layer = 1
@@ -1089,6 +1103,8 @@ func _tank(root: Node3D, pos: Vector3) -> void:
 
 
 func _barrack(root: Node3D, p: Vector3) -> void:
+	if _on_apron(p, Vector2(42.0, 22.0)):
+		return
 	_box(root, p + Vector3(0, 4.0, 0), Vector3(40.0, 8.0, 20.0), Color(0.36, 0.42, 0.26), true, BUILDING_RANGE)
 	_box(root, p + Vector3(0, 8.4, 0), Vector3(42.0, 0.8, 22.0), Color(0.22, 0.24, 0.20), false, BUILDING_RANGE)
 	for i in range(6):
@@ -1096,6 +1112,8 @@ func _barrack(root: Node3D, p: Vector3) -> void:
 
 
 func _hangar(root: Node3D, p: Vector3) -> void:
+	if _on_apron(p + Vector3(0.0, 0.0, -4.0), Vector2(45.0, 39.0)):
+		return
 	var wall: Color = Color(0.38, 0.40, 0.34)
 	var dark: Color = Color(0.22, 0.24, 0.20)
 	for side: float in [-21.5, 21.5]:
@@ -1177,7 +1195,8 @@ func _build_military(root: Node3D) -> void:
 		var a: float = TAU * i / 16
 		_box(root, hp + Vector3(cos(a) * 17.0, 0.3, sin(a) * 17.0), Vector3(0.6, 0.4, 0.6), Color(1.0, 0.75, 0.1), false, 250.0, false)
 	# Bunker, pos radar, menara radar berputar
-	_box(root, _mp(45, 332, 2.5), Vector3(30.0, 5.0, 24.0), wall, true, BUILDING_RANGE)
+	if not _on_apron(_mp(45, 332), Vector2(30.0, 24.0)):
+		_box(root, _mp(45, 332, 2.5), Vector3(30.0, 5.0, 24.0), wall, true, BUILDING_RANGE)
 	_box(root, _mp(335, 245, 2.0), Vector3(18.0, 4.0, 14.0), wall, true, BUILDING_RANGE)
 	_box(root, _mp(275, 25, 2.0), Vector3(10.0, 4.0, 8.0), concrete, true, TOWER_RANGE)
 	_box(root, _mp(275, 25, 4.6), Vector3(3.0, 1.2, 3.0), dark, false, 350.0)
@@ -1194,6 +1213,8 @@ func _build_military(root: Node3D) -> void:
 
 # Dinding karung pasir dua lapis; bag masuk ke satu MultiMesh.
 func _sandbag_wall(bags: Array[Transform3D], body: StaticBody3D, from: Vector3, to: Vector3) -> void:
+	if _on_apron((from + to) * 0.5, Vector2(absf(to.x - from.x) + 1.8, absf(to.z - from.z) + 1.8)):
+		return
 	var d: Vector3 = to - from
 	var length: float = d.length()
 	var dir: Vector3 = d / length
@@ -1213,6 +1234,8 @@ func _sandbag_wall(bags: Array[Transform3D], body: StaticBody3D, from: Vector3, 
 
 
 func _truck(root: Node3D, p: Vector3, yaw: float, cargo: bool) -> void:
+	if _on_apron(p, Vector2(8.6, 8.6)):
+		return
 	var olive: Color = Color(0.28, 0.34, 0.18)
 	var parts: Array = [
 		_pbox(Vector3(0.0, 1.1, 0.0), Vector3(8.0, 0.5, 2.8), Color(0.16, 0.18, 0.14)),
@@ -1230,6 +1253,8 @@ func _truck(root: Node3D, p: Vector3, yaw: float, cargo: bool) -> void:
 
 
 func _bunker(root: Node3D, p: Vector3, yaw: float) -> void:
+	if _on_apron(p, Vector2(13.6, 13.6)):
+		return
 	var concrete: Color = Color(0.45, 0.45, 0.42)
 	var parts: Array = [
 		_pbox(Vector3(0.0, 1.6, 0.0), Vector3(12.0, 3.2, 9.0), concrete),
@@ -1241,6 +1266,8 @@ func _bunker(root: Node3D, p: Vector3, yaw: float) -> void:
 
 
 func _ammo_store(root: Node3D, p: Vector3) -> void:
+	if _on_apron(p, Vector2(23.5, 19.0)):
+		return
 	var parts: Array = [
 		_pbox(Vector3(0.0, 2.4, 0.0), Vector3(22.0, 4.8, 14.0), Color(0.42, 0.38, 0.28)),
 		_pbox(Vector3(0.0, 5.1, 0.0), Vector3(23.5, 0.6, 15.5), Color(0.20, 0.22, 0.18)),
@@ -1253,6 +1280,8 @@ func _ammo_store(root: Node3D, p: Vector3) -> void:
 
 
 func _fuel_tank(root: Node3D, p: Vector3) -> void:
+	if _on_apron(p, Vector2(6.5, 15.0)):
+		return
 	var steel: Color = Color(0.74, 0.76, 0.72)
 	var lay: Basis = Basis(Vector3(1.0, 0.0, 0.0), PI * 0.5)
 	var parts: Array = [
@@ -1390,6 +1419,78 @@ func _build_military_extras(root: Node3D) -> void:
 	_scatter_multimesh(root, bag, bags, mid, 800.0)
 
 
+class V3Guard extends RefCounted:
+	# Penjaga clearance v3.0: pakai helper V3FeatureFlags bila ada, jika tidak pakai konstanta kontrak.
+	const FLAGS_PATH: String = "res://scripts/world/v3_feature_flags.gd"
+	const RICE: Array = [
+		[Vector2(-360.0, -640.0), Vector2i(4, 4), 0.12], [Vector2(180.0, -680.0), Vector2i(3, 4), -0.08],
+		[Vector2(430.0, -660.0), Vector2i(2, 4), 0.25], [Vector2(560.0, -120.0), Vector2i(4, 4), 0.05],
+		[Vector2(680.0, 60.0), Vector2i(2, 2), -0.15], [Vector2(-240.0, 820.0), Vector2i(4, 4), 0.08],
+		[Vector2(220.0, 920.0), Vector2i(3, 4), -0.10], [Vector2(-40.0, 1020.0), Vector2i(2, 4), 0.04],
+		[Vector2(-720.0, -160.0), Vector2i(3, 4), 0.18], [Vector2(-600.0, 100.0), Vector2i(2, 2), -0.12]
+	]
+	const WORSHIP: Array[Vector2] = [
+		Vector2(-200.0, -200.0), Vector2(120.0, 640.0), Vector2(200.0, -200.0), Vector2(-620.0, -80.0), Vector2(-200.0, 200.0),
+		Vector2(460.0, -340.0), Vector2(200.0, 200.0), Vector2(-180.0, -560.0), Vector2(40.0, -280.0), Vector2(360.0, 680.0)
+	]
+	const STREAM: Array[Vector2] = [
+		Vector2(-1065.0, -975.0), Vector2(-1140.0, -760.0), Vector2(-1170.0, -480.0), Vector2(-1120.0, -180.0),
+		Vector2(-1030.0, 80.0), Vector2(-940.0, 290.0), Vector2(-880.0, 400.0)
+	]
+
+	var _flags: Script = null
+	var _methods: Dictionary = {}
+	var _consts: Dictionary = {}
+
+	func _init() -> void:
+		if not ResourceLoader.exists(FLAGS_PATH):
+			return
+		var res: Resource = load(FLAGS_PATH)
+		if res is GDScript and (res as GDScript).can_instantiate():
+			_flags = res as Script
+			_consts = _flags.get_script_constant_map()
+			for method: Dictionary in _flags.get_script_method_list():
+				_methods[method["name"]] = true
+
+	func flag(key: String, fallback: bool) -> bool:
+		var value: Variant = _consts.get(key, fallback)
+		return bool(value)
+
+	func in_rice(x: float, z: float, pad: float) -> bool:
+		if not flag("ENABLE_RICE_FIELDS", true):
+			return false
+		if _methods.has("is_in_rice_field"):
+			return bool(_flags.call("is_in_rice_field", x, z, pad))
+		for item: Array in RICE:
+			var center: Vector2 = item[0]
+			var grid: Vector2i = item[1]
+			var yaw: float = item[2]
+			var local: Vector2 = (Vector2(x, z) - center).rotated(yaw)
+			if absf(local.x) <= grid.x * 6.0 + pad and absf(local.y) <= grid.y * 6.0 + pad:
+				return true
+		return false
+
+	func near_worship(x: float, z: float, radius: float) -> bool:
+		if not flag("ENABLE_WORSHIP_BUILDINGS", true):
+			return false
+		if _methods.has("is_near_worship"):
+			return bool(_flags.call("is_near_worship", x, z, radius))
+		var p: Vector2 = Vector2(x, z)
+		for site: Vector2 in WORSHIP:
+			if p.distance_to(site) < radius:
+				return true
+		return false
+
+	func stream_distance(x: float, z: float) -> float:
+		if _methods.has("distance_to_waterfall_stream"):
+			return float(_flags.call("distance_to_waterfall_stream", x, z))
+		var p: Vector2 = Vector2(x, z)
+		var best: float = INF
+		for i in range(STREAM.size() - 1):
+			best = minf(best, p.distance_to(Geometry2D.get_closest_point_to_segment(p, STREAM[i], STREAM[i + 1])))
+		return best
+
+
 class RoadProbe extends RefCounted:
 	var _layout: Script = null
 	var _has_info: bool = false
@@ -1480,6 +1581,7 @@ class Scatter extends Node:
 	var _layout: Script = null
 	var _road: RoadProbe = RoadProbe.new()
 	var _has_weights: bool = false
+	var _guard: V3Guard = V3Guard.new()
 	var _phase: int = 0
 	var _attempts: int = 0
 	var _count: int = 0
@@ -1578,6 +1680,15 @@ class Scatter extends Node:
 			if p.distance_to(Vector2(tower.x, tower.z)) < 7.0 + margin:
 				return true
 		if not _road.clear(x, z, margin):
+			return true
+		# v3.0: laut, kolam curug, dinding air terjun, alur sungai, sawah, rumah ibadah.
+		if z > 1205.0:
+			return true
+		if p.distance_to(Vector2(-1065.0, -975.0)) < 42.0 or p.distance_to(Vector2(-1135.0, -1045.0)) < 24.0 + margin:
+			return true
+		if _guard.stream_distance(x, z) < 16.0:
+			return true
+		if _guard.in_rice(x, z, 8.0) or _guard.near_worship(x, z, 24.0):
 			return true
 		var spawn: Vector2 = _assets["spawn"]
 		return p.distance_to(spawn) < 16.0 or float(_river.call("river_distance", x, z)) < 32.0
