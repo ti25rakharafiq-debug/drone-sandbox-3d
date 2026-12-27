@@ -51,6 +51,133 @@ func trigger_explosion(parent: Node, pos: Vector3, radius: float, max_damage: fl
 	return summary
 
 
+## Ledakan payload: tank, gedung, kendaraan, NPC, dan satwa dalam radius.
+## Pakai ini ATAU trigger_explosion untuk satu ledakan, jangan keduanya.
+func trigger_payload_blast(origin: Vector3, radius: float = 22.0, damage: float = 140.0, cause: String = "payload") -> Dictionary:
+	var summary := {"hits": 0, "vehicles": 0, "npcs": 0, "animals": 0, "tanks": 0, "buildings": 0}
+	if not is_inside_tree() or radius <= 0.0:
+		return summary
+	var tree := get_tree()
+	var world: Node = tree.current_scene if tree.current_scene != null else get_parent()
+	_payload_visuals(world, origin, radius, cause)
+	if cause == "smoke_pod":
+		return summary
+
+	var nodes: Array[Node] = []
+	for group: String in ["tanks", "destructible_buildings", "damageable"]:
+		for node in tree.get_nodes_in_group(group):
+			if node is Node3D and not nodes.has(node):
+				nodes.append(node)
+
+	var managed: Dictionary = {}
+	for node in nodes:
+		var target := node as Node3D
+		var parent := target.get_parent()
+		if parent != null and parent.has_method("trigger_blast_in_radius"):
+			if not managed.has(parent):
+				managed[parent] = []
+			managed[parent].append(target)
+			continue
+		var dist := origin.distance_to(target.global_position)
+		if target.has_method("get_blast_distance"):
+			dist = float(target.call("get_blast_distance", origin))
+		if dist >= radius or _is_dead(target):
+			continue
+		var falloff := pow(1.0 - dist / radius, 1.5)
+		var dealt := damage * falloff
+		var hit := false
+		if target.has_method("on_blast_hit"):
+			hit = int(target.call("on_blast_hit", origin, 18.0 * falloff, dealt)) > 0
+		elif target.has_method("apply_drone_impact"):
+			var dir := (target.global_position - origin).normalized()
+			var result: Dictionary = target.call("apply_drone_impact", dealt, origin, dir * dealt * 0.1, cause)
+			hit = result.get("hit", false)
+		if not hit:
+			continue
+		var key := _category(target)
+		summary[key] = int(summary[key]) + 1
+		summary["hits"] = int(summary["hits"]) + 1
+		if _is_dead(target):
+			_record_target(target, key, cause)
+
+	# Manager NPC/satwa mengurus korbannya sendiri
+	for manager: Node in managed:
+		var members: Array = managed[manager]
+		var alive: Array = members.filter(func(n: Node) -> bool: return not _is_dead(n))
+		var count := int(manager.call("trigger_blast_in_radius", origin, radius, 18.0, damage))
+		if count <= 0 or members.is_empty():
+			continue
+		var key := _category(members[0])
+		summary[key] = int(summary[key]) + count
+		summary["hits"] = int(summary["hits"]) + count
+		for member: Node in alive:
+			if _is_dead(member):
+				_record_target(member as Node3D, _category(member), cause)
+	return summary
+
+
+func _payload_visuals(world: Node, origin: Vector3, radius: float, cause: String) -> void:
+	if world == null:
+		return
+	if cause == "smoke_pod":
+		for i in 6:
+			var off := Vector3(randf_range(-1.5, 1.5), randf_range(0.0, 1.0), randf_range(-1.5, 1.5))
+			FX.spawn_smoke_puff(world, origin + off, Color(0.85, 0.3, 0.85, 0.8))
+		return
+	var scale_f := clampf(radius / 14.0, 0.6, 2.2)
+	FX.spawn_target_blast(world, origin, "ground", scale_f)
+	FX.play_sound(get_tree(), "large", clampf(radius / 14.0, 0.5, 1.8))
+	# Bekas hangus & kolom asap hanya bila meledak dekat tanah
+	var floor_y := Kit.ground(Callable(), origin.x, origin.z)
+	var space := get_viewport().find_world_3d()
+	if space != null:
+		var query := PhysicsRayQueryParameters3D.create(origin + Vector3.UP * 0.5, origin + Vector3.DOWN * 8.0, 1)
+		var ray := space.direct_space_state.intersect_ray(query)
+		if not ray.is_empty():
+			floor_y = (ray["position"] as Vector3).y
+	if origin.y - floor_y < 6.0:
+		var at := Vector3(origin.x, floor_y, origin.z)
+		FX.spawn_scorch_decal(world, at, clampf(radius * 0.22, 2.0, 6.0))
+		FX.spawn_smoke_column(world, at + Vector3.UP * 0.5, 6.0, scale_f)
+
+
+func _is_dead(node: Node) -> bool:
+	return node.get("destroyed") == true or node.get("is_destroyed") == true
+
+
+func _category(node: Node) -> String:
+	if node is Tank:
+		return "tanks"
+	if node is Building:
+		return "buildings"
+	if node is Kit:
+		return "vehicles"
+	return "npcs" if str(node.get("entity_type")) == "npc" else "animals"
+
+
+func _record_target(target: Node3D, key: String, cause: String) -> void:
+	var type := ""
+	var points := 0
+	match key:
+		"tanks":
+			type = "tank"
+			points = Tank.POINTS
+		"buildings":
+			type = "building"
+			points = Building.POINTS
+		"vehicles":
+			type = "vehicle"
+			var kind := str(target.get("vehicle_type"))
+			if Kit.STATS.has(kind):
+				points = int(Kit.STATS[kind]["points"])
+		_:
+			type = str(target.get("entity_type"))
+			var value: Variant = target.get("points")
+			if value != null:
+				points = int(value)
+	_record_kill(type, points, target.global_position, cause)
+
+
 # Menyesuaikan dengan signature GameState.record_kill berdasarkan nama/tipe parameter
 func _record_kill(entity_type: String, points: int, pos: Vector3, source_type: String) -> void:
 	var gs := get_tree().root.get_node_or_null("GameState")

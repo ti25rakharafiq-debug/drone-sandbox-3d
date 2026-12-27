@@ -36,6 +36,43 @@ var _locked: bool = false
 var _scan_t: float = 0.0
 var _drone: Node3D
 var _drone_cd: float = 0.0
+var _wreck: TurretToss
+
+
+## Turret terlempar: balistik + pantulan manual, pasti mendarat miring di tanah
+## walau medan tidak punya collider.
+class TurretToss extends Node3D:
+	const GRAVITY := 16.0
+	const REST_LIFT := 0.45
+	var velocity := Vector3.ZERO
+	var spin := Vector3.ZERO
+	var height_fn := Callable()
+	var rest_tilt := Vector3.ZERO
+	var landed := false
+	var _bounces := 0
+
+	func _physics_process(delta: float) -> void:
+		if landed:
+			rotation.x = lerp_angle(rotation.x, rest_tilt.x, minf(delta * 8.0, 1.0))
+			rotation.z = lerp_angle(rotation.z, rest_tilt.z, minf(delta * 8.0, 1.0))
+			if absf(angle_difference(rotation.x, rest_tilt.x)) + absf(angle_difference(rotation.z, rest_tilt.z)) < 0.01:
+				set_physics_process(false)
+			return
+		velocity.y -= GRAVITY * delta
+		position += velocity * delta
+		rotation += spin * delta
+		var floor_y := Kit.ground(height_fn, position.x, position.z) + REST_LIFT
+		if position.y > floor_y or velocity.y > 0.0:
+			return
+		position.y = floor_y
+		_bounces += 1
+		ExplosionFx.spawn_smoke_puff(get_parent(), global_position, Color(0.3, 0.26, 0.2, 0.7))
+		if _bounces >= 3 or absf(velocity.y) < 3.0:
+			landed = true
+			rest_tilt = Vector3(randf_range(0.25, 0.5) * signf(randf() - 0.5), 0.0, randf_range(0.3, 0.6) * signf(randf() - 0.5))
+			return
+		velocity = Vector3(velocity.x * 0.55, -velocity.y * 0.35, velocity.z * 0.55)
+		spin *= 0.45
 
 
 func _init() -> void:
@@ -343,55 +380,83 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 	if destroyed:
 		return {"hit": false, "destroyed": false, "entity_type": "tank", "points": 0, "armor_zone": "none"}
 	var zone := _armor_zone(hit_pos)
+	var killed := _take_damage(damage, zone, impulse)
+	return {"hit": true, "destroyed": killed, "entity_type": "tank", "points": POINTS if killed else 0, "armor_zone": zone}
+
+
+## Mengembalikan 1 bila tank terkena ledakan, 0 bila diabaikan.
+func on_blast_hit(blast_origin: Vector3, force: float, damage: float = 100.0) -> int:
+	if destroyed or damage <= 0.0 or not is_inside_tree():
+		return 0
+	var away := global_position + Vector3.UP - blast_origin
+	var impulse := away.normalized() * clampf(force * 0.25, 0.0, 6.0)
+	_take_damage(damage, _armor_zone(blast_origin), impulse)
+	return 1
+
+
+func _take_damage(damage: float, zone: String, impulse: Vector3) -> bool:
 	var mult: float = ARMOR[zone]
 	hp -= maxf(0.0, damage) * mult
 	get_tree().call_group("procedural_audio", "play_impact", clampf(damage * mult / 100.0, 0.2, 1.0))
-	var killed := hp <= 0.0
-	if killed:
-		destroyed = true
-		hp = 0.0
-		call_deferred("_cook_off", impulse)
-		var bus := get_node_or_null("/root/EventBus")
-		if bus != null and bus.has_signal("entity_destroyed"):
-			bus.emit_signal("entity_destroyed", "tank", global_position, POINTS)
-	return {"hit": true, "destroyed": killed, "entity_type": "tank", "points": POINTS if killed else 0, "armor_zone": zone}
+	if hp > 0.0:
+		return false
+	destroyed = true
+	hp = 0.0
+	call_deferred("_cook_off", impulse)
+	var bus := get_node_or_null("/root/EventBus")
+	if bus != null and bus.has_signal("entity_destroyed"):
+		bus.emit_signal("entity_destroyed", "tank", global_position, POINTS)
+	return true
 
 
 func _cook_off(impulse: Vector3) -> void:
 	_warn_light.visible = false
 	_locked = false
-	var burnt := Color(0.035, 0.03, 0.028)
-	var burnt_mat: StandardMaterial3D = FX.make_mat(burnt)
+	var burnt_mat: StandardMaterial3D = FX.make_mat(Color(0.035, 0.03, 0.028))
 	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
 		(mi as MeshInstance3D).material_override = burnt_mat
-	FX.spawn(get_parent(), global_position + Vector3.UP * 1.8, 7.0, true)
+	var ground_pos := _grounded(global_position)
+	FX.spawn_target_blast(get_parent(), global_position + Vector3.UP * 1.8, "tank", 1.0)
+	FX.play_sound(get_tree(), "large", 1.6)
+	FX.spawn_scorch_decal(get_parent(), ground_pos, 5.0)
+	FX.spawn_smoke_column(get_parent(), global_position + Vector3.UP * 2.0, RESPAWN_TIME - 6.0, 1.8)
 	_throw_turret(impulse)
+	_throw_shards()
 	_start_fire()
+	get_tree().create_timer(0.35).timeout.connect(_second_flash)
 	get_tree().create_timer(RESPAWN_TIME).timeout.connect(_respawn)
 
 
+## Kilat kedua: amunisi di dalam hull meledak susulan.
+func _second_flash() -> void:
+	if not destroyed or not is_inside_tree():
+		return
+	FX.spawn_target_blast(get_parent(), global_position + Vector3.UP * 2.4, "vehicle", 1.1)
+	FX.play_sound(get_tree(), "medium", 1.0)
+
+
 func _throw_turret(impulse: Vector3) -> void:
-	var body := RigidBody3D.new()
-	body.collision_layer = 64
-	body.collision_mask = 1 | 4
-	body.mass = 8.0
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(2.2, 0.8, 2.6)
-	cs.shape = box
-	cs.position.y = 0.4
-	body.add_child(cs)
-	var xf := _turret.global_transform
-	_turret_shape.disabled = true
+	var xf := _turret.global_transform.orthonormalized()
+	_turret_shape.set_deferred("disabled", true)
 	_visual.remove_child(_turret)
 	_turret.transform = Transform3D.IDENTITY
-	body.add_child(_turret)
-	body.top_level = true
-	body.transform = xf
-	body.linear_velocity = Vector3(randf_range(-3, 3), randf_range(13, 17), randf_range(-3, 3)) + impulse.limit_length(4.0)
-	body.angular_velocity = Vector3(randf_range(-6, 6), randf_range(-4, 4), randf_range(-6, 6))
-	get_parent().add_child(body)
-	get_tree().create_timer(RESPAWN_TIME).timeout.connect(body.queue_free)
+	_wreck = TurretToss.new()
+	_wreck.top_level = true
+	_wreck.transform = xf
+	_wreck.height_fn = _height_fn
+	var side := Vector3.RIGHT.rotated(Vector3.UP, randf() * TAU) * randf_range(3.0, 5.0)
+	_wreck.velocity = side + Vector3.UP * randf_range(12.0, 15.0) + impulse.limit_length(4.0)
+	_wreck.spin = Vector3(randf_range(-6, 6), randf_range(-4, 4), randf_range(-6, 6))
+	_wreck.add_child(_turret)
+	get_parent().add_child(_wreck)
+
+
+func _throw_shards() -> void:
+	for i in 10:
+		var dir := Vector3(randf_range(-1, 1), randf_range(0.6, 1.6), randf_range(-1, 1)).normalized()
+		var sz := Vector3(randf_range(0.15, 0.6), randf_range(0.05, 0.12), randf_range(0.1, 0.4))
+		var color := Color(0.06, 0.055, 0.05).lerp(Color(0.29, 0.33, 0.17), randf() * 0.6)
+		FX.spawn_debris(get_parent(), global_position + Vector3.UP * 2.0 + dir, sz, color, dir * randf_range(7.0, 14.0), randf_range(5.0, 8.0))
 
 
 func _start_fire() -> void:
@@ -423,6 +488,7 @@ func _start_fire() -> void:
 
 
 func _respawn() -> void:
+	_free_wreck()
 	_visual.queue_free()
 	_turret_shape.disabled = false
 	_turret_shape.rotation = Vector3.ZERO
@@ -431,3 +497,13 @@ func _respawn() -> void:
 	_lock_time = 0.0
 	destroyed = false
 	_reset_position()
+
+
+func _free_wreck() -> void:
+	if is_instance_valid(_wreck):
+		_wreck.queue_free()
+	_wreck = null
+
+
+func _exit_tree() -> void:
+	_free_wreck()

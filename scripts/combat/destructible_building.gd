@@ -8,6 +8,7 @@ const SEG_RANGE := 650.0
 const SEG_MARGIN := 35.0
 const DETAIL_RANGE := 350.0
 const DETAIL_MARGIN := 25.0
+const MAX_CRACKS := 12
 
 static var _glass_mat: StandardMaterial3D
 
@@ -32,6 +33,7 @@ var _style: String = "office"
 var _color := Color(0.6, 0.58, 0.54)
 var _segments: Array[Segment] = []
 var _scars: int = 0
+var _cracks: int = 0
 var _window_xforms: Array[Transform3D] = []
 var _windows_mm: MultiMesh
 
@@ -84,6 +86,7 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 	total_hp = max_total_hp
 	destroyed = false
 	_scars = 0
+	_cracks = 0
 
 
 func rebuild() -> void:
@@ -236,6 +239,89 @@ func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, sourc
 	return {"hit": zone != "none", "destroyed": killed, "entity_type": "building", "points": POINTS if killed else 0, "armor_zone": zone}
 
 
+## Mengembalikan 1 bila gedung terkena ledakan, 0 bila diabaikan.
+func on_blast_hit(blast_origin: Vector3, force: float, damage: float = 100.0) -> int:
+	if destroyed or damage <= 0.0 or not is_inside_tree():
+		return 0
+	var local := to_local(blast_origin)
+	var half := Vector3(_size.x * 0.5, 0.0, _size.z * 0.5)
+	var hit_local := local.clamp(-half, Vector3(half.x, _size.y, half.z))
+	var hit_pos := to_global(hit_local)
+	var away := global_position + Vector3.UP * _size.y * 0.5 - blast_origin
+	var impulse := away.normalized() * clampf(force * 0.3, 0.0, 6.0)
+	var result := apply_drone_impact(damage, hit_pos, impulse, "payload")
+	if not result.get("hit", false):
+		return 0
+	_char_segments(hit_local, 3.0 + clampf(damage / 40.0, 0.0, 4.0))
+	_add_cracks(hit_local)
+	call_deferred("_blast_effects", hit_pos, bool(result.get("destroyed", false)))
+	return 1
+
+
+func _char_segments(p: Vector3, reach: float) -> void:
+	for seg in _segments:
+		if not seg.alive or seg.kind == "core" or _dist_to_segment(p, seg) > reach:
+			continue
+		seg.hits = mini(seg.hits + 2, 8)
+		var soot := seg.color.lerp(Color(0.08, 0.07, 0.06), minf(seg.hits * 0.1, 0.75))
+		seg.node.material_override = FX.make_mat(soot)
+
+
+## Retakan zig-zag di sisi luar segmen terdekat yang masih berdiri.
+func _add_cracks(p: Vector3) -> void:
+	var seg := _nearest_segment(p, false)
+	if seg == null or seg.kind != "facade":
+		return
+	var half := seg.extent * 0.5
+	var along_x := seg.extent.x >= seg.extent.z
+	var local := p.clamp(seg.center - half, seg.center + half) - seg.center
+	var u := local.x if along_x else local.z
+	var v := local.y
+	var limit := half.x if along_x else half.z
+	for i in 4:
+		if _cracks >= MAX_CRACKS:
+			return
+		_cracks += 1
+		var angle := randf_range(0.5, 1.2) * (1.0 if i % 2 == 0 else -1.0)
+		var length := randf_range(0.5, 1.0)
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var crack_u := clampf(u + sin(angle) * 0.25, -limit * 0.9, limit * 0.9)
+		var crack_v := clampf(v, -half.y * 0.8, half.y * 0.8)
+		if along_x:
+			bm.size = Vector3(0.07, length, 0.03)
+			mi.position = Vector3(crack_u, crack_v, (half.z + 0.06) * signf(seg.center.z))
+			mi.rotation.z = angle
+		else:
+			bm.size = Vector3(0.03, length, 0.07)
+			mi.position = Vector3((half.x + 0.06) * signf(seg.center.x), crack_v, crack_u)
+			mi.rotation.x = angle
+		mi.mesh = bm
+		mi.material_override = FX.make_mat(Color(0.05, 0.045, 0.04))
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_set_range(mi, DETAIL_RANGE, DETAIL_MARGIN)
+		seg.node.add_child(mi)
+		u += sin(angle) * length * 0.6
+		v += cos(angle) * length * 0.6
+
+
+func _blast_effects(hit_pos: Vector3, killed: bool) -> void:
+	var parent := get_parent()
+	if parent == null or not is_inside_tree():
+		return
+	var outward := hit_pos - global_position
+	outward.y = 0.0
+	outward = outward.normalized() if outward.length() > 0.1 else Vector3.FORWARD
+	FX.spawn_target_blast(parent, hit_pos + outward * 0.5, "building", 1.0 if killed else 0.6)
+	FX.spawn_scorch_decal(parent, Vector3(hit_pos.x, global_position.y, hit_pos.z) + outward * 1.2, 3.5 if killed else 2.2)
+	for i in 6:
+		var spread := Vector3(randf_range(-1, 1), randf_range(0.0, 1.0), randf_range(-1, 1))
+		var sz := Vector3(randf_range(0.15, 0.45), randf_range(0.12, 0.3), randf_range(0.15, 0.4))
+		FX.spawn_debris(parent, hit_pos + outward * 0.6, sz, _color.darkened(randf_range(0.2, 0.6)), (outward * 3.0 + spread * 2.0), randf_range(4.0, 6.0))
+	if killed:
+		FX.spawn_smoke_column(parent, global_position + Vector3.UP * 1.5, 10.0, 1.6)
+
+
 func _damage_core(amount: float) -> float:
 	for seg in _segments:
 		if seg.kind == "core" and seg.alive:
@@ -339,4 +425,5 @@ func _collapse() -> void:
 	for i in 5:
 		var off := Vector3(randf_range(-0.5, 0.5) * _size.x, 0.8, randf_range(-0.5, 0.5) * _size.z)
 		FX.spawn_smoke_puff(get_parent(), to_global(off), Color(0.6, 0.57, 0.52, 0.85))
-	get_tree().call_group("procedural_audio", "play_explosion", 0.9)
+	FX.play_sound(get_tree(), "large", 0.9)
+	FX.spawn_scorch_decal(get_parent(), global_position, maxf(_size.x, _size.z) * 0.7)
