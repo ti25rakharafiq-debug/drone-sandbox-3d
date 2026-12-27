@@ -25,13 +25,20 @@ const PATHS := {
 const ACTIONS: Array[String] = ["trigger_payload", "cam_next", "respawn", "world_reset", "return_to_workbench"]
 const CONTROL_METHODS := ["set_control_input", "apply_control_input", "set_control",
     "apply_control", "set_input", "set_controls"]
+const ZONE_ALIASES := {"kota": "city", "hutan": "forest", "militer": "military",
+    "danau": "lake", "gurun": "desert", "base": "military"}
+const FLIGHT_MODES: Array[String] = ["ANGLE", "HORIZON", "ACRO"]
+const DEFAULT_SEED := 20261226
+const NET_FRESH_MS := 1000
+const STATUS_INTERVAL_MS := 250
+const ARM_THROTTLE_LIMIT := 0.12
 
 var zones := {
-    "kota": Vector3(0, 0, 0),
-    "hutan": Vector3(-220, 0, -180),
-    "militer": Vector3(220, 0, -180),
-    "danau": Vector3(0, 0, 240),
-    "gurun": Vector3(0, 0, 0),
+    "city": Vector3(0, 2, 0),
+    "forest": Vector3(-220, 2, -180),
+    "military": Vector3(220, 2, -180),
+    "lake": Vector3(0, 2, 240),
+    "desert": Vector3(220, 2, 180),
 }
 var _zone_yaw := {}
 
@@ -42,7 +49,7 @@ var _audio: Node = null
 var _drone: Node3D = null
 var _fc: Node = null
 var _mesh: Node3D = null
-var _server: Node = null
+var _server: Variant = null
 var _bridge: Variant = null
 var _keyboard: Node
 var _camera: Node3D
@@ -57,12 +64,16 @@ var _speed := 0.0
 var _prev_actions := {}
 var _net_input := {}
 var _net_time := 0
+var _status := {}
+var _status_time := -STATUS_INTERVAL_MS
 var _telemetry_timer := 0.0
 var _stats := {}
 var _stats_timer := 0.0
 var _stats_ready := false
 var _payload_cooldown := 0.0
 var _warned_control := false
+var _arm_fail_time := 0.0
+var _arm_block_reason := ""
 
 
 func _ready() -> void:
@@ -109,7 +120,7 @@ func _make_node(key: String) -> Node:
 
 
 func _find_method(obj: Variant, names: Array, args: Array) -> Dictionary:
-    if not (obj is Object) or not is_instance_valid(obj):
+    if not is_instance_valid(obj):
         return {}
     for method_name in names:
         if not obj.has_method(method_name):
@@ -149,7 +160,7 @@ func _call_any(obj: Variant, names: Array, args: Array = []) -> Variant:
 
 
 func _prop(obj: Variant, names: Array, fallback: Variant = null) -> Variant:
-    if obj is Object and is_instance_valid(obj):
+    if is_instance_valid(obj):
         for property in names:
             var value: Variant = obj.get(property)
             if value != null:
@@ -177,10 +188,14 @@ func _search(data: Variant, keys: Array) -> Variant:
     return null
 
 
+func _state() -> Node:
+    return get_node_or_null("/root/GameState")
+
+
 # ---------- Konfigurasi ----------
 
 func _load_config() -> Dictionary:
-    var config: Variant = _call_any(get_node_or_null("/root/GameState"), ["get_drone_config"])
+    var config: Variant = _call_any(_state(), ["get_drone_config"])
     if config is Dictionary and not config.is_empty():
         return config.duplicate(true)
     var presets: Variant = _make("presets")
@@ -193,37 +208,60 @@ func _load_config() -> Dictionary:
 
 
 func _setup_camera_spec() -> void:
-    var fov: Variant = _search(_config, ["fov", "fov_deg", "camera_fov"])
-    if fov == null:
+    var fov: Variant = null
+    var slots: Variant = _config.get("parts", {})
+    var camera_id: Variant = null
+    if slots is Dictionary:
+        camera_id = slots.get("camera")
+    if camera_id == null:
+        camera_id = _config.get("camera", _config.get("camera_id"))
+    if camera_id is String and camera_id != "cam_none":
         var parts: Variant = _make("parts")
-        var camera_id: Variant = _config.get("camera", _config.get("camera_id"))
-        if camera_id is String:
-            var spec: Variant = _call_any(parts, ["get_part", "get_part_by_id"], [camera_id])
-            if spec == null:
-                spec = _call_any(parts, ["get_part", "get_part_by_id"], ["camera", camera_id])
-            fov = _search(spec, ["fov", "fov_deg"])
+        var spec: Variant = _call_any(parts, ["get_part"], ["camera", camera_id])
+        fov = _search(spec, ["fov", "fov_deg", "camera_fov"])
         if parts is Node:
             parts.free()
+    if fov == null:
+        fov = _search(_config, ["fov", "fov_deg", "camera_fov"])
     if fov is float or fov is int:
         _camera.set_fpv_fov(float(fov))
 
 
 # ---------- Dunia ----------
 
+func _normalize_zone(zone_name: String) -> String:
+    var key := zone_name.strip_edges().to_lower()
+    return ZONE_ALIASES.get(key, key)
+
+
+func _selected_zone() -> String:
+    var value: Variant = _prop(_state(), ["active_zone", "selected_spawn_zone"], "city")
+    var key := _normalize_zone(str(value))
+    return key if zones.has(key) else "city"
+
+
+func _world_seed() -> int:
+    var value: Variant = _prop(_state(), ["world_seed"], DEFAULT_SEED)
+    if (value is int or value is float) and int(value) != 0:
+        return int(value)
+    return DEFAULT_SEED
+
+
 func _build_world() -> void:
     # WorldManager sendiri yang membuat dan men-setup traffic, NPC, satwa, dan impact.
+    var active_zone := _selected_zone()
+    _zone_index = zones.keys().find(active_zone)
     _world = _add_system("world", [])
     _impact = null
     if _world != null:
-        _world.build_world("city", 20261226)
+        _world.build_world(active_zone, _world_seed())
         _impact = _world.get_impact_system()
         for zone_name in zones.keys():
             var spawn: Transform3D = _world.get_spawn_transform(zone_name)
             zones[zone_name] = spawn.origin
             _zone_yaw[zone_name] = spawn.basis.get_euler().y
-        var key: String = zones.keys()[_zone_index]
-        _home = zones[key]
-        _home_yaw = _zone_yaw[key]
+    _home = zones[active_zone]
+    _home_yaw = _zone_yaw.get(active_zone, 0.0)
 
     if _world == null:
         _add_fallback_ground()
@@ -309,6 +347,8 @@ func _spawn_drone(at: Vector3) -> void:
 
     _last_pos = at
     _speed = 0.0
+    _arm_fail_time = 0.0
+    _arm_block_reason = ""
     _camera.attach_target(_drone, _mesh)
 
 
@@ -322,15 +362,17 @@ func respawn() -> void:
 
 
 func switch_zone(zone_name: String) -> void:
-    var key := zone_name.to_lower()
-    if key.contains("militer") or key.contains("base"):
-        key = "militer"
+    var key := _normalize_zone(zone_name)
     if not zones.has(key):
         push_warning("[Flight] Zona tidak dikenal: " + zone_name)
         return
     _zone_index = zones.keys().find(key)
     _home = zones[key]
     _home_yaw = _zone_yaw.get(key, 0.0)
+    # Disimpan agar "Reset Dunia" tetap di zona ini.
+    var state := _state()
+    if state != null and "active_zone" in state:
+        state.set("active_zone", key)
     respawn()
     _hud.notify_event("Zona: " + key.to_upper())
 
@@ -375,15 +417,30 @@ func _fire_payload() -> void:
 
 # ---------- Jaringan dan input ----------
 
+func _find_server() -> Node:
+    if is_instance_valid(PCNetServer.primary):
+        return PCNetServer.primary
+    for node in get_tree().get_nodes_in_group("pc_net_server"):
+        if _truthy(_call_any(node, ["is_running"])):
+            return node
+    return null
+
+
 func _setup_network() -> void:
-    _server = _make_node("server")
-    if _server != null:
-        add_child(_server)
-        if not _truthy(_call_any(_server, ["is_running", "is_listening"])):
+    var bus := get_node_or_null("/root/EventBus")
+    if bus != null and not bus.is_connected("controller_input_updated", _on_net_input):
+        bus.connect("controller_input_updated", _on_net_input)
+
+    _server = _find_server()
+    if _server == null:
+        _server = _make_node("server")
+        if _server != null:
+            add_child(_server)
             _call_any(_server, ["start_server", "start"])
-        for signal_name in ["control_received", "input_received", "control_input_received"]:
-            if _server.has_signal(signal_name):
-                _server.connect(signal_name, _on_net_input)
+    if is_instance_valid(_server) and _server.has_signal("control_received") \
+            and not _server.is_connected("control_received", _on_net_input):
+        _server.connect("control_received", _on_net_input)
+
     var trust := _make_node("trust")
     if trust != null:
         add_child(trust)
@@ -394,40 +451,77 @@ func _setup_network() -> void:
 
 
 func _on_net_input(data: Variant = null) -> void:
-    if data is Dictionary:
-        _net_input = data
-        _net_time = Time.get_ticks_msec()
+    if not (data is Dictionary) or data.is_empty():
+        return
+    if _truthy(data.get("signal_lost", false)):
+        # Koneksi putus: buang stik terakhir agar tidak terus dipakai.
+        _net_input = {}
+        _net_time = 0
+        return
+    if str(data.get("source", "android")) == "keyboard":
+        return
+    _net_input = data.duplicate()
+    _net_time = Time.get_ticks_msec()
+
+
+func _server_status() -> Dictionary:
+    # get_status() memindai IP LAN, jadi hasilnya disimpan sebentar.
+    var now := Time.get_ticks_msec()
+    if now - _status_time >= STATUS_INTERVAL_MS:
+        _status_time = now
+        var raw: Variant = _call_any(_server, ["get_status"])
+        _status = raw if raw is Dictionary else {}
+    return _status
+
+
+func _net_fresh() -> bool:
+    return _net_time > 0 and Time.get_ticks_msec() - _net_time <= NET_FRESH_MS
 
 
 func _is_connected() -> bool:
-    var state: Variant = _call_any(_server, ["is_client_connected", "has_client", "is_device_connected"])
+    if not is_instance_valid(_server):
+        _server = _find_server()
+    var state: Variant = _call_any(_server, ["is_client_connected"])
     if state == null:
-        state = _prop(_server, ["client_connected"])
+        state = _server_status().get("connected")
     if state == null:
-        return Time.get_ticks_msec() - _net_time < 1000 and _net_time > 0
+        return _net_fresh()
     return _truthy(state)
+
+
+func _mode_name(value: Variant) -> String:
+    if value is int or value is float:
+        return FLIGHT_MODES[clampi(int(value), 0, 2)]
+    var text := str(value).to_upper()
+    if text.is_valid_int():
+        return FLIGHT_MODES[clampi(text.to_int(), 0, 2)]
+    return text if FLIGHT_MODES.has(text) else "ANGLE"
 
 
 func _gather_input(delta: float, connected: bool) -> Dictionary:
     var keys: Dictionary = _keyboard.poll_input(delta)
-    var pulled: Variant = _call_any(_server, ["get_latest_input", "get_control_input", "get_last_input"])
-    if pulled is Dictionary and not pulled.is_empty():
-        _net_input = pulled
-        _net_time = Time.get_ticks_msec()
-    # Input basi (> 500 ms) tidak dipakai.
-    if not connected or _net_input.is_empty() or Time.get_ticks_msec() - _net_time > 500:
+    # Polling hanya dipakai bila umur paket diketahui, supaya input lama tidak dianggap baru.
+    var age: Variant = _call_any(_server, ["get_last_input_age_ms"])
+    if age is int and age >= 0 and age <= NET_FRESH_MS:
+        var pulled: Variant = _call_any(_server, ["get_latest_input"])
+        if pulled is Dictionary:
+            _on_net_input(pulled)
+    if not connected or _net_input.is_empty() or not _net_fresh():
         return keys
 
-    var merged: Variant = _call_any(_bridge,
-        ["merge_inputs", "merge", "resolve_input", "resolve"], [keys, _net_input])
-    var out: Dictionary
-    if merged is Dictionary and not merged.is_empty():
-        out = merged.duplicate()
-    else:
-        out = _net_input.duplicate()
-        out["source"] = "android"
+    var out := _net_input.duplicate()
+    out["source"] = "android"
+    var mode := _mode_name(out.get("flight_mode", out.get("mode", 0)))
+    out["mode"] = mode
+    out["flight_mode"] = mode
+    var armed := _truthy(out.get("arm", out.get("armed", false)))
+    out["arm"] = armed
+    out["armed"] = armed
+    out["throttle"] = clampf(float(out.get("throttle", 0.0)), 0.0, 1.0)
     for action in ACTIONS:
         out[action] = _truthy(out.get(action, false)) or _truthy(keys.get(action, false))
+    # Saat HP memegang kendali, keyboard tetap disarm agar tidak "melompat" bila HP putus.
+    _keyboard.disarm()
     return out
 
 
@@ -437,7 +531,7 @@ func _send_control(control: Dictionary) -> void:
         if not found.is_empty():
             target.callv(found["name"], found["args"])
             return
-    var state := get_node_or_null("/root/GameState")
+    var state := _state()
     if state != null and "last_control_input" in state:
         state.set("last_control_input", control)
     if not _warned_control:
@@ -460,7 +554,9 @@ func _on_action(action: String) -> void:
         "mute":
             AudioServer.set_bus_mute(0, not AudioServer.is_bus_mute(0))
         "return_to_workbench":
-            var state := get_node_or_null("/root/GameState")
+            var state := _state()
+            if state != null and "force_android_ui" in state:
+                state.set("force_android_ui", false)
             if _find_method(state, ["set_mode"], ["workbench"]).is_empty():
                 push_warning("[Flight] GameState.set_mode tidak tersedia.")
             else:
@@ -469,32 +565,38 @@ func _on_action(action: String) -> void:
 
 func _exit_tree() -> void:
     AudioServer.set_bus_mute(0, false)
+    var bus := get_node_or_null("/root/EventBus")
+    if bus != null:
+        if bus.is_connected("controller_input_updated", _on_net_input):
+            bus.disconnect("controller_input_updated", _on_net_input)
+        if bus.has_signal("entity_destroyed") and bus.is_connected("entity_destroyed", _on_entity_destroyed):
+            bus.disconnect("entity_destroyed", _on_entity_destroyed)
+    if is_instance_valid(_server) and _server.has_signal("control_received") \
+            and _server.is_connected("control_received", _on_net_input):
+        _server.disconnect("control_received", _on_net_input)
 
 
 # ---------- Notifikasi dan statistik ----------
 
 func _connect_events() -> void:
     var bus := get_node_or_null("/root/EventBus")
-    if bus == null:
+    if bus == null or not bus.has_signal("entity_destroyed"):
         return
-    for signal_name in ["target_destroyed", "object_destroyed", "entity_destroyed", "kill_feed"]:
-        if bus.has_signal(signal_name):
-            bus.connect(signal_name, _on_destroyed)
+    if not bus.is_connected("entity_destroyed", _on_entity_destroyed):
+        bus.connect("entity_destroyed", _on_entity_destroyed)
 
 
-func _on_destroyed(a: Variant = null, _b: Variant = null, _c: Variant = null) -> void:
-    var label := "Target"
-    if a is String or a is StringName:
-        label = str(a)
-    elif a is Node:
-        label = Minimap.classify(a)
-    _hud.notify_event(label.to_upper() + " HANCUR!")
+func _on_entity_destroyed(entity_type: String, at: Vector3, score_points: int) -> void:
+    _hud.notify_event(entity_type.to_upper() + " HANCUR!")
+    var state := _state()
+    if state != null and state.has_method("record_kill"):
+        state.call("record_kill", entity_type, score_points, at)
 
 
 func _update_stats() -> void:
     var counts := {"tank": 0, "kendaraan": 0, "gedung": 0, "npc": 0}
     for node in get_tree().get_nodes_in_group("damageable"):
-        var kind := Minimap.classify(node)
+        var kind: String = Minimap.classify(node)
         if counts.has(kind) and Minimap.is_alive(node):
             counts[kind] += 1
     if _stats_ready:
@@ -503,6 +605,36 @@ func _update_stats() -> void:
                 _hud.notify_event(kind.to_upper() + " HANCUR!")
     _stats = counts
     _stats_ready = true
+
+
+# ---------- Status arming ----------
+
+func _actual_armed() -> Variant:
+    for target in [_fc, _drone]:
+        var value: Variant = _prop(target, ["armed", "is_armed"])
+        if value is bool:
+            return value
+    return null
+
+
+func _update_arm_block(delta: float, requested: bool, actual: Variant, throttle: float) -> void:
+    var reason := ""
+    for target in [_fc, _drone]:
+        var value: Variant = _call_any(target, ["get_arm_block_reason"])
+        if value == null:
+            value = _prop(target, ["arm_block_reason"])
+        if value is String and not value.is_empty():
+            reason = value
+            break
+    if requested and actual is bool and not actual:
+        _arm_fail_time += delta
+    else:
+        _arm_fail_time = 0.0
+    if reason.is_empty() and _arm_fail_time > 0.2 and throttle >= ARM_THROTTLE_LIMIT:
+        reason = "Turunkan THR ke <12%"
+    if reason != _arm_block_reason and not reason.is_empty() and requested:
+        _hud.notify_event(reason)
+    _arm_block_reason = reason
 
 
 # ---------- Loop utama ----------
@@ -529,8 +661,11 @@ func _physics_process(delta: float) -> void:
     control["home_position"] = _home
     _send_control(control)
 
-    var armed := _truthy(control.get("armed", control.get("arm", false)))
+    var requested := _truthy(control.get("armed", control.get("arm", false)))
     var throttle := float(control.get("throttle", 0.0))
+    var actual: Variant = _actual_armed()
+    var armed: bool = actual if actual is bool else requested
+    _update_arm_block(delta, requested, actual, throttle)
     if _drone.get_script() == null and armed:
         # Gerak sederhana hanya jika DronePhysicsBody tidak ada.
         _drone.rotate_y(-float(control.get("yaw", 0.0)) * 2.0 * delta)
@@ -543,10 +678,10 @@ func _physics_process(delta: float) -> void:
     _speed = lerpf(_speed, pos.distance_to(_last_pos) / delta, 0.2)
     _last_pos = pos
 
-    _call_any(_mesh, ["update_visuals", "update_visual_state", "animate_props", "set_throttle"],
-        [delta, motor])
     if _find_method(_mesh, ["update_visuals", "update_visual_state", "animate_props"], [delta, motor]).is_empty():
         _call_any(_mesh, ["set_throttle", "set_motor_speed"], [motor])
+    else:
+        _call_any(_mesh, ["update_visuals", "update_visual_state", "animate_props"], [delta, motor])
     _call_any(_audio, ["update_motor_sound", "update_motor", "update_motors", "set_throttle"],
         [motor, _speed])
 
@@ -563,7 +698,8 @@ func _physics_process(delta: float) -> void:
         _telemetry_timer = fmod(_telemetry_timer, 1.0 / 15.0)
         var packet := {}
         for key in ["voltage", "percent", "current", "esc_temp", "integrity", "ammo",
-                "armed", "mode", "altitude", "speed_kmh", "home_distance"]:
+                "armed", "mode", "altitude", "speed_kmh", "home_distance",
+                "throttle", "roll_rad", "pitch_rad", "arm_block_reason"]:
             packet[key] = data[key]
         _call_any(_server, ["send_telemetry"], [packet])
 
@@ -579,14 +715,14 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
 
     var source := "KEYBOARD"
     if str(control.get("source", "keyboard")).to_lower() != "keyboard":
-        var device: Variant = _call_any(_server, ["get_client_name", "get_device_name"])
+        var device: Variant = _call_any(_server, ["get_client_name"])
         if device == null:
-            device = _prop(_server, ["client_name", "device_name"], "HP")
+            device = _server_status().get("dev_name", "HP")
         source = "ANDROID: " + str(device)
 
-    var pairing: Variant = _call_any(_server, ["get_pairing_id", "get_pair_id", "get_pairing_code"])
+    var pairing: Variant = _call_any(_server, ["get_pairing_id"])
     if pairing == null:
-        pairing = _prop(_server, ["pairing_id", "pairing_code"], "")
+        pairing = _prop(_state(), ["session_pair_code"], "")
 
     var range_m: Variant = _search(_config, ["range_m", "vtx_range_m"])
     var basis_now := _drone.global_transform.basis.orthonormalized()
@@ -600,7 +736,9 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
         "integrity": read.call(["integrity", "integrity_pct", "health"]),
         "ammo": read.call(["payload_ammo", "ammo"]),
         "armed": armed,
-        "mode": str(control.get("flight_mode", control.get("mode", "ANGLE"))),
+        "arm_block_reason": _arm_block_reason,
+        "throttle": float(control.get("throttle", 0.0)),
+        "mode": _mode_name(control.get("flight_mode", control.get("mode", "ANGLE"))),
         "rth": _truthy(control.get("rth", false)),
         "camera": _camera.get_mode(),
         "source_text": source,
