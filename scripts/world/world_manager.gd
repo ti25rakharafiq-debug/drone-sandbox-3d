@@ -17,6 +17,7 @@ const MANAGERS: Dictionary = {
 }
 const MIL_Y: float = 4.0
 const ROADS: Array = [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const HORIZON_COLOR: Color = Color(0.66, 0.77, 0.90)
 
 @export var auto_generate: bool = false
 @export var world_seed: int = 20261226
@@ -181,13 +182,26 @@ func _filter_multimesh(node: MultiMeshInstance3D) -> void:
     var old: MultiMesh = node.multimesh
     if old == null or old.instance_count == 0:
         return
-    var keep: Array[int] = []
+    # Early-exit 1: AABB petak tidak menyentuh gurun.
+    var box: AABB = node.transform * old.get_aabb()
+    var footprint: Rect2 = Rect2(box.position.x, box.position.z, box.size.x, box.size.z)
+    if box.has_surface() and not TerrainB.DESERT_RECT.grow(20.0).intersects(footprint):
+        return
+    # Early-exit 2: tidak ada satu pun instance di gurun, tanpa alokasi.
+    var first: int = -1
     for i in range(old.instance_count):
+        if _in_desert(node.transform * old.get_instance_transform(i).origin):
+            first = i
+            break
+    if first < 0:
+        return
+    var keep: Array[int] = []
+    for i in range(first):
+        keep.append(i)
+    for i in range(first + 1, old.instance_count):
         # Transform instance bersifat lokal terhadap node, ubah dulu ke posisi dunia.
         if not _in_desert(node.transform * old.get_instance_transform(i).origin):
             keep.append(i)
-    if keep.size() == old.instance_count:
-        return
     var mm: MultiMesh = MultiMesh.new()
     mm.transform_format = old.transform_format
     mm.use_colors = old.use_colors
@@ -314,27 +328,44 @@ func _setup_environment() -> void:
     var sun: DirectionalLight3D = DirectionalLight3D.new()
     sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
     sun.light_color = Color(1.0, 0.95, 0.85)
-    sun.light_energy = 1.2
+    sun.light_energy = 0.98
     sun.shadow_enabled = true
-    sun.directional_shadow_max_distance = 200.0
+    sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+    sun.directional_shadow_split_1 = 0.25
+    sun.directional_shadow_blend_splits = false
+    sun.directional_shadow_max_distance = 95.0
+    sun.directional_shadow_fade_start = 0.8
     _root.add_child(sun)
+    # Kualitas bayangan ringan untuk iGPU.
+    RenderingServer.directional_shadow_atlas_set_size(2048, true)
+    RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+
     var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
-    sky_mat.sky_top_color = Color(0.22, 0.46, 0.85)
-    sky_mat.sky_horizon_color = Color(0.70, 0.82, 0.94)
-    sky_mat.ground_horizon_color = Color(0.70, 0.82, 0.94)
+    sky_mat.sky_top_color = Color(0.22, 0.44, 0.80)
+    sky_mat.sky_horizon_color = HORIZON_COLOR
+    sky_mat.ground_horizon_color = HORIZON_COLOR
     sky_mat.ground_bottom_color = Color(0.35, 0.32, 0.28)
     var sky: Sky = Sky.new()
     sky.sky_material = sky_mat
+    sky.radiance_size = Sky.RADIANCE_SIZE_64
     var env: Environment = Environment.new()
     env.background_mode = Environment.BG_SKY
     env.sky = sky
     env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-    env.ambient_light_energy = 0.8
-    env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+    env.ambient_light_energy = 0.42
+    env.tonemap_mode = Environment.TONE_MAPPER_ACES
+    env.tonemap_exposure = 0.9
+    env.tonemap_white = 2.5
+    # Depth fog: area dekat tetap jernih, batas far tersamar halus.
     env.fog_enabled = true
-    env.fog_light_color = Color(0.70, 0.82, 0.94)
-    env.fog_density = 0.00045
-    env.fog_sky_affect = 0.15
+    env.fog_mode = Environment.FOG_MODE_DEPTH
+    env.fog_light_color = HORIZON_COLOR
+    env.fog_light_energy = 1.0
+    env.fog_density = 0.95
+    env.fog_depth_begin = 380.0
+    env.fog_depth_end = 1200.0
+    env.fog_depth_curve = 1.4
+    env.fog_sky_affect = 0.1
     var world_env: WorldEnvironment = WorldEnvironment.new()
     world_env.environment = env
     _root.add_child(world_env)
