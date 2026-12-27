@@ -1,6 +1,7 @@
 extends CanvasLayer
 ## Overlay performa, toggle F3. Saat tersembunyi _process dimatikan.
 
+const Biome := preload("res://scripts/world/biome_layout.gd")
 const UPDATE_SEC := 0.25
 
 var _label: Label
@@ -67,8 +68,19 @@ func _process(_delta: float) -> void:
     lines.append("Physics: %.2f ms" % (Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0))
     lines.append("Process: %.2f ms" % (Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0))
     lines.append("GPU: %s" % RenderingServer.get_video_adapter_name())
+    _append_zone(lines)
     _append_net(lines)
     _label.text = "\n".join(lines)
+
+
+func _append_zone(lines: PackedStringArray) -> void:
+    var camera := get_viewport().get_camera_3d()
+    if camera == null:
+        return
+    var p := camera.global_position
+    lines.append("Zona: %s (%d, %d) kota %d%% jalan %d%%" % [
+        Biome.get_zone_name(p.x, p.z), int(p.x), int(p.z),
+        int(Biome.get_city_density(p.x, p.z) * 100.0), int(Biome.get_road_factor(p.x, p.z) * 100.0)])
 
 
 func _append_net(lines: PackedStringArray) -> void:

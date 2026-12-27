@@ -2,6 +2,9 @@ class_name CameraRig
 extends Node3D
 
 const MODES: Array[String] = ["FPV", "CHASE", "ORBIT"]
+const BLAST_PULL_BACK := 3.5
+const BLAST_LIFT := 1.2
+const BLAST_MAX_TURN := 0.6  # radian, batas belokan pandangan ke ledakan
 
 var uptilt_deg := 22.0
 var fpv_fov := 110.0
@@ -13,20 +16,27 @@ var _mesh: Node3D = null
 var _camera: Camera3D
 var _mode := "CHASE"
 var _shake := 0.0
+var _shake_time := 0.0
 var _orbit_yaw := 0.0
 var _orbit_pitch := -0.35
 var _orbit_dist := 5.0
 var _snap := true
 var _chase_yaw := 0.0
+# Posisi ikut CHASE tanpa offset ledakan, agar offset tidak menumpuk.
+var _chase_pos := Vector3.ZERO
 var _shake_phase := 0.0
+var _blast_active := false
+var _blast_blend := 0.0
+var _blast_goal := Vector3.ZERO
+var _blast_pos := Vector3.ZERO
 
 
 func _ready() -> void:
     top_level = true
     process_physics_priority = 100
     _camera = Camera3D.new()
-    _camera.near = 0.2
-    _camera.far = 1250.0
+    _camera.near = 0.25
+    _camera.far = 1750.0
     add_child(_camera)
     _camera.make_current()
 
@@ -35,6 +45,8 @@ func attach_target(drone_node: Node3D, mesh_builder: Node3D = null) -> void:
     _target = drone_node
     _mesh = mesh_builder
     _snap = true
+    _blast_active = false
+    _blast_blend = 0.0
 
 
 func cycle_mode() -> String:
@@ -56,8 +68,17 @@ func set_fpv_fov(value: float) -> void:
     fpv_fov = clampf(value, 60.0, 170.0)
 
 
-func add_shake(intensity: float) -> void:
-    _shake = clampf(_shake + intensity, 0.0, 1.5)
+func add_shake(strength: float, duration: float = 0.35) -> void:
+    _shake = clampf(_shake + strength, 0.0, 1.5)
+    _shake_time = maxf(_shake_time, maxf(duration, 0.01))
+
+
+func set_blast_focus(active: bool, focus_pos: Vector3 = Vector3.ZERO) -> void:
+    if active:
+        _blast_goal = focus_pos
+        if _blast_blend <= 0.0:
+            _blast_pos = focus_pos
+    _blast_active = active
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -78,20 +99,31 @@ func _physics_process(delta: float) -> void:
     if _target == null or not is_instance_valid(_target) or not _target.is_inside_tree():
         return
     var pos := _target.global_position
-    var weight := 1.0 if _snap else 1.0 - exp(-7.0 * delta)
+    _blast_blend = lerpf(_blast_blend, 1.0 if _blast_active else 0.0, 1.0 - exp(-3.5 * delta))
+    if not _blast_active and _blast_blend < 0.001:
+        _blast_blend = 0.0
+    _blast_pos = _blast_pos.lerp(_blast_goal, 1.0 - exp(-6.0 * delta))
     match _mode:
         "FPV":
+            # Sudut pandang pilot tidak dipindah; hanya FOV sedikit melebar.
             _camera.global_transform = _fpv_transform()
-            _camera.fov = fpv_fov
+            _camera.fov = minf(fpv_fov + 6.0 * _blast_blend, 170.0)
         "CHASE":
-            _update_chase(pos, delta, weight)
+            _update_chase(pos, delta)
         "ORBIT":
             var rot := Basis(Vector3.UP, _orbit_yaw) * Basis(Vector3.RIGHT, _orbit_pitch)
-            _camera.global_position = pos + rot * Vector3(0.0, 0.0, _orbit_dist)
-            _look(pos)
+            _place(pos + rot * Vector3(0.0, 0.0, _orbit_dist), pos, pos)
             _camera.fov = 70.0
     _snap = false
-    _shake = move_toward(_shake, 0.0, 1.8 * delta)
+    _update_shake(delta)
+
+
+func _update_shake(delta: float) -> void:
+    if _shake_time > 0.0:
+        _shake = move_toward(_shake, 0.0, _shake * delta / maxf(_shake_time, delta))
+        _shake_time = maxf(_shake_time - delta, 0.0)
+    else:
+        _shake = 0.0
     # Getaran berbasis sinus (kontinu), bukan acak tiap tick, agar tidak jitter.
     _shake_phase = fmod(_shake_phase + delta * 50.0, TAU * 100.0)
     var amp := _shake * _shake * 0.07
@@ -99,7 +131,7 @@ func _physics_process(delta: float) -> void:
     _camera.v_offset = sin(_shake_phase * 1.37 + 1.7) * amp
 
 
-func _update_chase(pos: Vector3, delta: float, weight: float) -> void:
+func _update_chase(pos: Vector3, delta: float) -> void:
     var back := _target.global_transform.basis.z
     back.y = 0.0
     if back.length() > 0.05:
@@ -111,20 +143,38 @@ func _update_chase(pos: Vector3, delta: float, weight: float) -> void:
     elif _snap:
         _chase_yaw = 0.0
     var wanted := pos + Vector3(sin(_chase_yaw), 0.0, cos(_chase_yaw)) * 4.0 + Vector3.UP * 1.6
-    var follow := weight
-    if chase_soft and not _snap:
-        follow = 1.0 - exp(-5.5 * delta)
-    var next := _camera.global_position.lerp(wanted, follow)
-    if chase_soft:
-        # Batasi ketertinggalan saat drone melaju kencang.
-        next = wanted + (next - wanted).limit_length(2.5)
-    _camera.global_position = next
-    _look(pos + Vector3.UP * 0.3)
+    if _snap:
+        _chase_pos = wanted
+    else:
+        var follow := 1.0 - exp((-5.5 if chase_soft else -7.0) * delta)
+        _chase_pos = _chase_pos.lerp(wanted, follow)
+        if chase_soft:
+            # Batasi ketertinggalan saat drone melaju kencang.
+            _chase_pos = wanted + (_chase_pos - wanted).limit_length(2.5)
+    _place(_chase_pos, pos, pos + Vector3.UP * 0.3)
     _camera.fov = 75.0
 
 
+# Menaruh kamera luar; saat fokus ledakan, mundur sedikit dan menoleh ke ledakan.
+func _place(base: Vector3, pos: Vector3, aim: Vector3) -> void:
+    var away := (base - pos).normalized()
+    var eye := base + (away * BLAST_PULL_BACK + Vector3.UP * BLAST_LIFT) * _blast_blend
+    _camera.global_position = eye
+    var point := aim
+    if _blast_blend > 0.0:
+        var from := (aim - eye).normalized()
+        var to := (_blast_pos - eye).normalized()
+        if not from.is_zero_approx() and not to.is_zero_approx():
+            var angle := from.angle_to(to)
+            var turn := minf(0.6, BLAST_MAX_TURN / maxf(angle, 0.001)) * _blast_blend
+            point = eye + from.slerp(to, turn) * eye.distance_to(aim)
+    _look(point)
+
+
 func _look(point: Vector3) -> void:
-    if _camera.global_position.distance_to(point) > 0.05:
+    var dir := point - _camera.global_position
+    # look_at gagal bila arah pandang sejajar sumbu UP.
+    if dir.length() > 0.05 and absf(dir.normalized().y) < 0.999:
         _camera.look_at(point, Vector3.UP)
 
 
