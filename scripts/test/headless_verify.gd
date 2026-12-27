@@ -14,6 +14,7 @@ func _run() -> void:
         _test_contract()
         _test_v2()
         _test_v25()
+        await _test_v30()
         _test_terrain_heights()
         _test_hud()
         await _test_flight()
@@ -478,3 +479,158 @@ func _test_wreck(drone) -> void:
     drone.restore_from_wreck()
     if drone.freeze or bool(drone.get_telemetry().destroyed):
         errors.append("restore_from_wreck tidak memulihkan drone")
+
+# ---------- v3.0 ----------
+
+const V30_FILES: Array[String] = [
+    "res://scripts/world/v3_feature_flags.gd",
+    "res://scripts/world/v3/waterfall_mountain_builder.gd",
+    "res://scripts/world/v3/coast_sea_builder.gd",
+    "res://scripts/world/v3/worship_buildings_builder.gd",
+    "res://scripts/world/v3/rural_housing_builder.gd",
+    "res://scripts/world/v3/rice_fields_builder.gd",
+    "res://scripts/world/v3/micro_foliage_builder.gd",
+    "res://scripts/world/v3/city_tram_system.gd",
+    "res://scripts/world/v3/elevated_monorail_system.gd",
+    "res://scripts/entities/v3/parked_fighter_jet.gd",
+    "res://scripts/entities/v3/watercraft_manager.gd",
+]
+
+func _test_v30() -> void:
+    _print_renderer()
+    for path in V30_FILES:
+        var s: Script = _get_script(path)
+        if s == null or not s.can_instantiate():
+            errors.append("v3.0: gagal load/parse " + path)
+        else:
+            print("INFO: v3.0 load OK: " + path.get_file())
+    _test_tank_routes()
+    _test_damage_methods()
+    _test_site_layout()
+    await _test_contact_monitor()
+
+func _print_renderer() -> void:
+    var text := FileAccess.get_file_as_string("res://project.godot")
+    var found := false
+    for line in text.split("\n"):
+        if line.begins_with("renderer/"):
+            print("INFO: renderer project.godot: " + line.strip_edges())
+            found = true
+    if not found:
+        print("WARN: baris renderer tidak ada di project.godot")
+    print("INFO: renderer aktif: " + str(ProjectSettings.get_setting_with_override(
+        "rendering/renderer/rendering_method")))
+
+func _collect_points(value: Variant, out: Array[Vector2]) -> void:
+    if value is Vector3:
+        out.append(Vector2(value.x, value.z))
+    elif value is Vector2:
+        out.append(value)
+    elif value is PackedVector3Array or value is PackedVector2Array or value is Array:
+        for item in value:
+            _collect_points(item, out)
+    elif value is Dictionary:
+        for item in value.values():
+            _collect_points(item, out)
+
+func _test_tank_routes() -> void:
+    var s: Script = _get_script("res://scripts/combat/impact_damage_system.gd")
+    var layout: Script = _get_script("res://scripts/world/biome_layout.gd")
+    if s == null or layout == null or not s.can_instantiate():
+        return
+    var m := _method(s, "_tank_routes")
+    if m.is_empty() or m.args.size() > m.default_args.size():
+        errors.append("ImpactDamageSystem: _tank_routes() tanpa argumen tidak ada")
+        return
+    var routes: Variant = null
+    if int(m.flags) & METHOD_FLAG_STATIC:
+        routes = s.call("_tank_routes")
+    else:
+        var obj: Variant = _make(s)
+        if obj == null:
+            skips.append("ImpactDamageSystem tidak bisa diinstansiasi")
+            return
+        routes = obj.call("_tank_routes")
+        _free(obj)
+    var points: Array[Vector2] = []
+    _collect_points(routes, points)
+    if points.is_empty():
+        errors.append("ImpactDamageSystem: _tank_routes() tidak berisi titik")
+        return
+    var fallback := Rect2(510.0, 272.0, 612.0, 612.0)
+    var rect: Rect2 = layout.get_script_constant_map().get("MILITARY_RECT", fallback)
+    var limit := rect.grow(0.5)
+    for p in points:
+        if not limit.has_point(p):
+            errors.append("Rute tank di luar MILITARY_RECT: %s" % str(p))
+    print("INFO: rute tank diperiksa: %d titik" % points.size())
+
+func _has_in_chain(script: Script, method_name: String) -> bool:
+    var current := script
+    while current != null:
+        if not _method(current, method_name).is_empty():
+            return true
+        current = current.get_base_script()
+    return false
+
+func _test_damage_methods() -> void:
+    var found := {}
+    _index_scripts("res://scripts", found)
+    for file_name in ["vehicle_actor", "tank_actor"]:
+        if not found.has(file_name):
+            errors.append("v3.0: script hilang " + file_name)
+            continue
+        var s: Script = load(found[file_name])
+        for method_name in ["apply_drone_impact", "on_blast_hit"]:
+            if s == null or not _has_in_chain(s, method_name):
+                errors.append("%s: %s hilang" % [file_name, method_name])
+
+func _test_site_layout() -> void:
+    var consts := {}
+    for path in ["res://scripts/world/biome_layout.gd", "res://scripts/world/v3_feature_flags.gd"]:
+        var s: Script = _get_script(path)
+        if s != null:
+            consts.merge(s.get_script_constant_map(), true)
+    var park: Vector2 = Vector2(40.0, 40.0)
+    var park_value: Variant = consts.get("PARK_CENTER", park)
+    if park_value is Vector2:
+        park = park_value
+
+    var hollow: Variant = consts.get("HOLLOW_BUILDING_SITES")
+    if not (hollow is Array) or hollow.is_empty():
+        errors.append("v3.0: HOLLOW_BUILDING_SITES tidak ditemukan")
+    else:
+        for site in hollow:
+            var pos: Vector3 = site["pos"]
+            var size: Vector3 = site["size"]
+            var half := Vector2(size.x, size.z) * 0.5
+            var area := Rect2(Vector2(pos.x, pos.z) - half, half * 2.0)
+            if area.has_point(park):
+                errors.append("Gedung bolong menimpa PARK_CENTER: %s" % str(pos))
+
+    var worship: Variant = consts.get("WORSHIP_SITES")
+    if not (worship is Array) or worship.is_empty():
+        errors.append("v3.0: WORSHIP_SITES tidak ditemukan")
+        return
+    for i in worship.size():
+        var a: Vector2 = worship[i]["pos"]
+        for j in range(i + 1, worship.size()):
+            var b: Vector2 = worship[j]["pos"]
+            if a.distance_to(b) < 140.0:
+                errors.append("Rumah ibadah terlalu dekat: %s dan %s" % [str(a), str(b)])
+
+func _test_contact_monitor() -> void:
+    var s: Script = _get_script("res://scripts/physics/drone_physics_body.gd")
+    if s == null or not s.can_instantiate():
+        return
+    var m := _method(s, "set_terrain_sampler")
+    if not m.is_empty():
+        var args: Array = m.args.map(func(a): return "%s:%s" % [a.name, type_string(a.type)])
+        print("INFO: set_terrain_sampler(%s)" % ", ".join(args))
+    var drone = s.new()
+    drone.position = Vector3(0, 500, 0)
+    root.add_child(drone)
+    await physics_frame
+    if not drone.contact_monitor:
+        errors.append("Drone: contact_monitor tidak aktif")
+    drone.free()

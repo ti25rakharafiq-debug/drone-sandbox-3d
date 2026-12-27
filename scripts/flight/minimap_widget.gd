@@ -12,7 +12,15 @@ const LANDMARKS := [
     ["DANAU", "LAKE_CENTER", Vector2(-816, 544), Color(0.6, 0.85, 1.0), 0],
     ["MILITER", "MILITARY_CENTER", Vector2(816, 578), Color(1.0, 0.45, 0.4), 4],
     ["KOTA", "CITY_CENTER", Vector2(0, 0), Color(0.95, 0.95, 0.95), 0],
+    ["CURUG", "", Vector2(-1065, -975), Color(0.35, 0.9, 1.0), 3],
+    ["LAUT", "", Vector2(-780, 1450), Color(0.25, 0.55, 0.95), 0],
+    ["AIRBASE", "", Vector2(800, 815), Color(0.95, 0.72, 0.25), 3],
 ]
+const COAST_Z := 1250.0
+const SEA_COLOR := Color(0.08, 0.28, 0.62)
+const MOUNTAIN_CENTER := Vector2(-1280.0, -1200.0)
+const MOUNTAIN_MAP_RADIUS := 260.0
+const MOUNTAIN_COLOR := Color(0.30, 0.42, 0.32)
 const BLAST_SEC := 2.5
 const BIOME_COLORS := {
     "city": Color(0.52, 0.52, 0.56),
@@ -108,8 +116,8 @@ static func _bake_biomes() -> void:
     var cell := WORLD_HALF * 2.0 / BIOME_CELLS
     for py in BIOME_CELLS:
         for px in BIOME_CELLS:
-            var weights: Variant = layout.call("get_weights",
-                (px + 0.5) * cell - WORLD_HALF, (py + 0.5) * cell - WORLD_HALF)
+            var at := Vector2((px + 0.5) * cell - WORLD_HALF, (py + 0.5) * cell - WORLD_HALF)
+            var weights: Variant = layout.call("get_weights", at.x, at.y)
             var color := Color(0.25, 0.40, 0.22)
             if weights is Dictionary:
                 var total := 0.0
@@ -122,6 +130,10 @@ static func _bake_biomes() -> void:
                 if total > 0.001:
                     mix /= total
                     color = Color(mix.x, mix.y, mix.z)
+            if at.y >= COAST_Z:
+                color = SEA_COLOR
+            elif at.distance_to(MOUNTAIN_CENTER) < MOUNTAIN_MAP_RADIUS:
+                color = MOUNTAIN_COLOR
             color.a = 0.92
             image.set_pixel(px, py, color)
     _biome_texture = ImageTexture.create_from_image(image)
@@ -161,6 +173,12 @@ static func classify(node: Node) -> String:
     for word in ["npc", "crowd", "pedestrian"]:
         if text.contains(word):
             return "npc"
+    for word in ["aircraft", "fighter", "jet"]:
+        if text.contains(word):
+            return "aircraft"
+    for word in ["watercraft", "boat", "ship", "perahu", "kapal"]:
+        if text.contains(word):
+            return "boat"
     for word in ["vehicle", "car", "motor", "truck", "kendaraan"]:
         if text.contains(word):
             return "kendaraan"

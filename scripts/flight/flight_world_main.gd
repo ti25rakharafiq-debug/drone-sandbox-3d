@@ -56,7 +56,13 @@ const TANK_TARGET := 6
 const TANK_PATH := "res://scripts/combat/tank_actor.gd"
 # Titik jaga di dalam MILITARY_RECT. Dua pertama mengapit gerbang barat, di luar badan jalan.
 const TANK_POSTS: Array[Vector2] = [Vector2(540, 556), Vector2(540, 600), Vector2(660, 360),
-    Vector2(980, 380), Vector2(980, 780), Vector2(660, 790), Vector2(900, 660), Vector2(740, 480)]
+    Vector2(980, 380), Vector2(980, 700), Vector2(660, 700), Vector2(900, 660), Vector2(740, 480)]
+# Apron pangkalan udara harus bebas tank.
+const AIRBASE_APRON_RECT := Rect2(640.0, 780.0, 320.0, 75.0)
+const APRON_PATROL_MAX_Z := 755.5
+# Cabang dunia yang lampu/ornamennya tidak boleh disembunyikan _remove_beacons().
+const PROTECTED_PROPS: Array[String] = ["tunnelglow", "monorail", "lighthouse", "mercusuar",
+    "coast", "worship"]
 
 var zones := {
     "city": Vector3(0, 2, 0),
@@ -128,6 +134,8 @@ var _own_terrain: Variant = null
 var _seed_used := DEFAULT_SEED
 var _settle_frames := 0
 var _guards_pending := false
+# True bila DronePhysicsBody sendiri yang menggerakkan baling-baling.
+var _drone_drives_props := false
 
 
 func _ready() -> void:
@@ -308,8 +316,26 @@ func _cache_drone_methods() -> void:
             _cb_mesh_rpm = bound
     _cb_mesh_legacy = _bind(_mesh, MESH_LEGACY, [0.016, 0.0])
     _cb_mesh_throttle = _bind(_mesh, ["set_throttle", "set_motor_speed"], [0.0])
+    _drone_drives_props = _detect_drone_prop_driver()
     _cb_audio = _bind(_audio, ["update_motor_sound", "update_motor", "update_motors",
         "set_throttle"], [0.0, 0.0])
+
+
+# Cegah update_visuals dipanggil dua kali per frame.
+# Di build tanpa source (token biner) dianggap drone yang menggerakkan.
+func _detect_drone_prop_driver() -> bool:
+    if _drone == null:
+        return false
+    var script: Script = _drone.get_script() as Script
+    while script != null:
+        var source: String = script.source_code
+        if source.is_empty():
+            return true
+        for line in source.split("\n"):
+            if line.get_slice("#", 0).contains("update_visuals"):
+                return true
+        script = script.get_base_script()
+    return false
 
 
 # ---------- Konfigurasi ----------
@@ -404,6 +430,7 @@ func _build_world() -> void:
         sun.rotation_degrees = Vector3(-55, 30, 0)
         add_child(sun)
         _systems.append(sun)
+    _give_terrain_sampler()
 
 
 # Tiang putih vertikal di area kota disembunyikan. Dijalankan sekali per dunia.
@@ -418,6 +445,8 @@ func _remove_beacons() -> void:
             continue
         var extent := visual.mesh.get_aabb().size * visual.global_transform.basis.get_scale().abs()
         if extent.y < BEACON_MIN_HEIGHT or maxf(extent.x, extent.z) > BEACON_MAX_WIDTH:
+            continue
+        if _is_protected_prop(visual):
             continue
         if not str(visual.name).to_lower().contains("beacon"):
             var material := visual.get_active_material(0) as BaseMaterial3D
@@ -436,6 +465,17 @@ func _remove_beacons() -> void:
         print("[Flight] Tiang beacon disembunyikan: %d" % hidden)
 
 
+func _is_protected_prop(node: Node) -> bool:
+    var current: Node = node
+    while current != null and current != _world:
+        var label := str(current.name).to_lower().replace("_", "")
+        for word in PROTECTED_PROPS:
+            if label.contains(word):
+                return true
+        current = current.get_parent()
+    return false
+
+
 # ---------- Terrain dan spawn aman ----------
 
 # Pakai builder milik WorldManager bila ada; kalau tidak, buat sendiri sekali.
@@ -447,6 +487,39 @@ func _resolve_terrain() -> Variant:
     if _own_terrain == null:
         _own_terrain = TerrainScript.new()
     return _own_terrain
+
+
+# Argumen disusun mengikuti signature asli set_terrain_sampler milik drone.
+func _give_terrain_sampler() -> void:
+    if _terrain == null or _drone == null or not is_instance_valid(_drone):
+        return
+    if not _drone.has_method("set_terrain_sampler"):
+        return
+    var wants_object := false
+    var script: Script = _drone.get_script() as Script
+    if script != null:
+        wants_object = script.source_code.contains(".sample_height(")
+    for info in _drone.get_method_list():
+        if info["name"] != "set_terrain_sampler":
+            continue
+        var params: Array = info["args"]
+        var needed: int = params.size() - info["default_args"].size()
+        var args: Array = []
+        for i in maxi(needed, mini(params.size(), 1)):
+            var hint: String = str(params[i]["name"]).to_lower()
+            var type: int = int(params[i]["type"])
+            if type == TYPE_CALLABLE:
+                args.append(Callable(self, "_ground_y"))
+            elif type == TYPE_OBJECT:
+                args.append(_terrain)
+            elif type == TYPE_INT or hint.contains("seed"):
+                args.append(_seed_used)
+            elif wants_object or hint.contains("terrain") or hint.contains("builder"):
+                args.append(_terrain)
+            else:
+                args.append(Callable(self, "_ground_y"))
+        _drone.callv("set_terrain_sampler", args)
+        return
 
 
 func _ground_y(x: float, z: float, fallback: float = 0.0) -> float:
@@ -567,6 +640,8 @@ func _spawn_guard_tank(script: GDScript, spot: Vector2, index: int) -> bool:
     for offset in [Vector2.ZERO, Vector2(36, 0), Vector2(36, 36), Vector2(0, 36)]:
         var p: Vector2 = spot + offset
         p = p.clamp(Layout.MILITARY_RECT.position, Layout.MILITARY_RECT.end)
+        if p.x >= AIRBASE_APRON_RECT.position.x and p.x <= AIRBASE_APRON_RECT.end.x:
+            p.y = minf(p.y, APRON_PATROL_MAX_Z)
         patrol.append(Vector3(p.x, _ground_y(p.x, p.y, 4.0), p.y))
     tank.position = at
     # Argumen setup disusun mengikuti signature asli TankActor (tipe, lalu nama).
@@ -655,7 +730,18 @@ func _add_fallback_ground() -> void:
     _systems.append(body)
 
 
+func _reset_watercraft() -> void:
+    if _world == null or not is_instance_valid(_world):
+        return
+    var craft: Variant = _prop(_world, ["watercraft", "_watercraft", "watercraft_manager"])
+    if not (craft is Node):
+        craft = _world.find_child("*atercraft*", true, false)
+    if craft is Node and is_instance_valid(craft) and craft.has_method("reset_all"):
+        craft.call("reset_all")
+
+
 func reset_world() -> void:
+    _reset_watercraft()
     for node in _systems:
         if is_instance_valid(node):
             remove_child(node)
@@ -692,6 +778,7 @@ func _spawn_drone(at: Vector3) -> void:
     _drone.position = at
     _drone.rotation.y = _home_yaw
     add_child(_drone)
+    _give_terrain_sampler()
     # Dibekukan sampai collision siap; CCD mencegah tembus tanah saat menukik cepat.
     _settle_frames = SETTLE_FRAMES
     var rigid := _drone as RigidBody3D
@@ -1107,7 +1194,8 @@ func _on_entity_destroyed(entity_type: String, at: Vector3, score_points: int) -
 
 
 func _update_stats() -> void:
-    var counts := {"tank": 0, "kendaraan": 0, "gedung": 0, "npc": 0}
+    var counts := {"tank": 0, "kendaraan": 0, "gedung": 0, "npc": 0, "aircraft": 0, "boat": 0}
+    var labels := {"aircraft": "PESAWAT", "boat": "KAPAL"}
     var tanks := PackedVector3Array()
     for node in get_tree().get_nodes_in_group("damageable"):
         var kind: String = Minimap.classify(node)
@@ -1118,7 +1206,7 @@ func _update_stats() -> void:
     if _stats_ready:
         for kind in counts:
             if counts[kind] < _stats.get(kind, 0):
-                _hud.notify_event(kind.to_upper() + " HANCUR!")
+                _hud.notify_event(str(labels.get(kind, kind.to_upper())) + " HANCUR!")
     _stats = counts
     _stats_ready = true
     _hud.set_tanks(tanks)
@@ -1241,7 +1329,9 @@ func _update_drone_fx(delta: float, armed: bool, motor: float, data: Dictionary)
     if _wrecked:
         _invoke(_cb_audio, [0.0, 0.0])
         return
-    if not _cb_mesh_rpm.is_empty():
+    if _drone_drives_props:
+        pass
+    elif not _cb_mesh_rpm.is_empty():
         var integrity: Variant = data.get("integrity")
         var esc_temp: Variant = data.get("esc_temp")
         _invoke(_cb_mesh_rpm, [_motor_rpms(), delta, armed,

@@ -259,6 +259,14 @@ func show_blast_result(cause: String, result: Dictionary) -> void:
         var count := _count(result.get(item[0]))
         if count > 0:
             parts.append("%s %d" % [item[1], count])
+    # Nama kunci bisa berbeda antar modul; ambil yang terbesar agar tidak terhitung ganda.
+    for item in [[["aircraft", "jets"], "Pesawat Tempur"],
+            [["boats", "boat", "watercraft"], "Perahu/Kapal"]]:
+        var total := 0
+        for key in item[0]:
+            total = maxi(total, _count(result.get(key)))
+        if total > 0:
+            parts.append("%s %d" % [item[1], total])
     if parts.is_empty():
         var hits := _count(result.get("hits"))
         parts.append("Kena %d target" % hits if hits > 0 else "Tidak ada target kena")
