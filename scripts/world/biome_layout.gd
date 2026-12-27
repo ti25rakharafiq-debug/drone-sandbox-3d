@@ -21,21 +21,33 @@ const MILITARY_RECT: Rect2 = Rect2(510.0, 272.0, 612.0, 612.0)
 const MILITARY_CENTER: Vector2 = Vector2(816.0, 578.0)
 const FOREST_TRAILHEAD: Vector2 = Vector2(-731.0, -663.0)
 
+# Landmark.
+const PYRAMID_CENTER: Vector2 = Vector2(1150.0, -1090.0)
+const OASIS_CENTER: Vector2 = Vector2(730.0, -1110.0)
+const CANDI_CENTER: Vector2 = Vector2(-900.0, -850.0)
+const MILITARY_GATE: Vector2 = Vector2(510.0, 578.0)
+const LAKE_BEACH: Vector2 = Vector2(-548.0, 365.0)
+
 const HIGHWAY_HALF_WIDTH: float = 8.0
 const HIGHWAY_BLEND_WIDTH: float = 22.0
 const CITY_WARP_M: float = 55.0
 
-# Tiap jalan raya adalah polyline titik (x, z). Ruas dalam kota mengikuti grid 80 m.
-static var _highways: Array = [
-    # Danau
-    PackedVector2Array([Vector2(0, 0), Vector2(-240, 0), Vector2(-380, 240), Vector2(-495, 540)]),
-    # Outpost gurun
-    PackedVector2Array([Vector2(0, 0), Vector2(0, -240), Vector2(300, -360), Vector2(620, -600), DESERT_CAMP]),
-    # Markas militer (gerbang barat)
-    PackedVector2Array([Vector2(0, 0), Vector2(240, 0), Vector2(420, 380), Vector2(510, 578), MILITARY_CENTER]),
-    # Trailhead hutan
-    PackedVector2Array([Vector2(0, 0), Vector2(0, -160), Vector2(-240, -160), Vector2(-480, -480), FOREST_TRAILHEAD]),
+const DIRT_WIDTH: float = 9.0
+const PARK_LOOP_WIDTH: float = 6.0
+const ROAD_SHOULDER: float = HIGHWAY_BLEND_WIDTH - HIGHWAY_HALF_WIDTH
+const SPLINE_STEP: float = 18.0
+
+# Batas kota organik (setara radius CITY_MID_RADIUS): multi-lobe dengan sudut semi-lancip.
+const CITY_POLY: Array[Vector2] = [
+    Vector2(-90, -400), Vector2(80, -420), Vector2(150, -330), Vector2(300, -340),
+    Vector2(390, -230), Vector2(340, -90), Vector2(440, 0), Vector2(450, 150),
+    Vector2(330, 250), Vector2(180, 290), Vector2(120, 430), Vector2(-60, 440),
+    Vector2(-170, 320), Vector2(-310, 360), Vector2(-420, 240), Vector2(-360, 90),
+    Vector2(-450, -40), Vector2(-430, -200), Vector2(-290, -250), Vector2(-240, -370),
 ]
+
+static var _roads: Array[Dictionary] = []
+static var _road_bounds: Array[Rect2] = []
 
 
 ## Noise halus multi-oktaf dalam rentang -1..1.
@@ -83,7 +95,7 @@ static func get_weights(x: float, z: float) -> Dictionary:
     var wetland: float = rest * lake_edge * (1.0 - smoothstep(LAKE_RADIUS + 40.0, LAKE_RADIUS + 130.0, lake_d))
     rest -= wetland
 
-    # Pita radial yang saling melengkapi: city + suburb + rural + alam = 1.
+    # Pita kota yang saling melengkapi: city + suburb + rural + alam = 1.
     var r: float = _warped_radius(x, z)
     var to_suburb: float = smoothstep(CITY_MID_RADIUS - 50.0, CITY_MID_RADIUS + 50.0, r)
     var to_rural: float = smoothstep(SUBURB_RADIUS - 50.0, SUBURB_RADIUS + 50.0, r)
@@ -119,34 +131,147 @@ static func get_zone_name(x: float, z: float) -> String:
     return best
 
 
+## Info jalan terdekat. factor 1.0 di badan jalan, melandai ke 0 di bahu.
+## width = lebar penuh (m), dir = arah jalan (satuan). Di luar jalan semuanya nol/false.
+static func get_road_info(x: float, z: float) -> Dictionary:
+    _ensure_roads()
+    var p: Vector2 = Vector2(x, z)
+    var best_edge: float = ROAD_SHOULDER
+    var best_road: int = -1
+    var best_dir: Vector2 = Vector2.ZERO
+    for r in range(_roads.size()):
+        if not _road_bounds[r].has_point(p):
+            continue
+        var points: PackedVector2Array = _roads[r]["points"]
+        var half: float = float(_roads[r]["width"]) * 0.5
+        for i in range(points.size() - 1):
+            var a: Vector2 = points[i]
+            var ab: Vector2 = points[i + 1] - a
+            var t: float = clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.0001), 0.0, 1.0)
+            var edge: float = p.distance_to(a + ab * t) - half
+            if edge < best_edge:
+                best_edge = edge
+                best_road = r
+                best_dir = ab.normalized()
+    if best_road < 0:
+        return {"factor": 0.0, "width": 0.0, "is_highway": false, "is_dirt": false, "dir": Vector2.ZERO}
+    var kind: String = _roads[best_road]["kind"]
+    return {
+        "factor": 1.0 - smoothstep(0.0, ROAD_SHOULDER, best_edge),
+        "width": float(_roads[best_road]["width"]),
+        "is_highway": kind == "highway",
+        "is_dirt": kind == "dirt",
+        "dir": best_dir,
+    }
+
+
 ## 1.0 di badan jalan, melandai ke 0 di bahu; dipakai untuk meratakan terrain.
 static func get_road_factor(x: float, z: float) -> float:
-    # Tolak cepat titik di luar kotak pembatas seluruh jalan.
-    if x < -760.0 or x > 960.0 or z < -930.0 or z > 610.0:
-        return 0.0
-    var px: float = x
-    var pz: float = z
-    var best_sq: float = HIGHWAY_BLEND_WIDTH * HIGHWAY_BLEND_WIDTH
-    for line: PackedVector2Array in _highways:
-        for i in range(line.size() - 1):
-            var a: Vector2 = line[i]
-            var abx: float = line[i + 1].x - a.x
-            var abz: float = line[i + 1].y - a.y
-            var t: float = clampf(((px - a.x) * abx + (pz - a.y) * abz) / (abx * abx + abz * abz), 0.0, 1.0)
-            var dx: float = px - a.x - abx * t
-            var dz: float = pz - a.y - abz * t
-            best_sq = minf(best_sq, dx * dx + dz * dz)
-    return 1.0 - smoothstep(HIGHWAY_HALF_WIDTH, HIGHWAY_BLEND_WIDTH, sqrt(best_sq))
+    return float(get_road_info(x, z)["factor"])
 
 
-## Array berisi PackedVector2Array (x, z), satu per jalan raya, berawal dari pusat kota.
+## Array Dictionary {id, kind, width, points}. kind: "highway", "dirt", "park_loop".
+## Jalan raya berawal dari tepi grid kota (bukan pusat) sehingga tidak dobel.
 static func get_highways() -> Array:
-    return _highways.duplicate()
+    _ensure_roads()
+    var out: Array = []
+    for road: Dictionary in _roads:
+        var copy: Dictionary = road.duplicate()
+        var points: PackedVector2Array = road["points"]
+        copy["points"] = points.duplicate()
+        out.append(copy)
+    return out
 
 
+static func _ensure_roads() -> void:
+    if not _roads.is_empty():
+        return
+    # Barat daya: tepi barat kota ke pantai danau.
+    _add_road("danau", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
+        Vector2(-240, 80), Vector2(-305, 82), Vector2(-385, 140), Vector2(-450, 255), LAKE_BEACH,
+    ])
+    # Timur laut: tepi utara kota ke kamp gurun, lanjut jalan tanah ke piramida.
+    _add_road("gurun", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
+        Vector2(240, -240), Vector2(285, -285), Vector2(365, -375), Vector2(490, -490),
+        Vector2(640, -620), Vector2(800, -765), DESERT_CAMP,
+    ])
+    _add_road("piramida", "dirt", DIRT_WIDTH, [
+        DESERT_CAMP, Vector2(1000, -955), Vector2(1085, -1035),
+    ])
+    # Tenggara: tepi timur kota ke gerbang barat markas.
+    _add_road("militer", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
+        Vector2(240, 80), Vector2(305, 90), Vector2(370, 165), Vector2(400, 295),
+        Vector2(420, 435), Vector2(455, 545), MILITARY_GATE,
+    ])
+    # Barat laut: tepi utara kota ke trailhead, lanjut jalan tanah ke candi.
+    _add_road("hutan", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
+        Vector2(-160, -240), Vector2(-170, -300), Vector2(-240, -370), Vector2(-365, -425),
+        Vector2(-490, -505), Vector2(-625, -590), FOREST_TRAILHEAD,
+    ])
+    _add_road("candi", "dirt", DIRT_WIDTH, [
+        FOREST_TRAILHEAD, Vector2(-800, -725), Vector2(-865, -810),
+    ])
+    # Taman utara: satu akses lurus lalu melingkar.
+    _add_road("akses_taman", "park_loop", PARK_LOOP_WIDTH, [
+        Vector2(0, -240), Vector2(0, -350),
+    ])
+    var loop: Array[Vector2] = []
+    for i in range(25):
+        var angle: float = PI * 0.5 + TAU * float(i) / 24.0
+        loop.append(Vector2(0.0, -420.0) + Vector2(cos(angle), sin(angle)) * 70.0)
+    _add_road("taman_utara", "park_loop", PARK_LOOP_WIDTH, loop)
+
+
+static func _add_road(id: String, kind: String, width: float, controls: Array) -> void:
+    var points: PackedVector2Array = _spline(controls)
+    var bounds: Rect2 = Rect2(points[0], Vector2.ZERO)
+    for p: Vector2 in points:
+        bounds = bounds.expand(p)
+    _roads.append({"id": id, "kind": kind, "width": width, "points": points})
+    _road_bounds.append(bounds.grow(width * 0.5 + ROAD_SHOULDER + 1.0))
+
+
+# Catmull-Rom: kurva halus yang tetap melewati semua titik kontrol.
+static func _spline(controls: Array) -> PackedVector2Array:
+    var out: PackedVector2Array = PackedVector2Array()
+    var last: int = controls.size() - 1
+    for i in range(last):
+        var p0: Vector2 = controls[maxi(i - 1, 0)]
+        var p1: Vector2 = controls[i]
+        var p2: Vector2 = controls[i + 1]
+        var p3: Vector2 = controls[mini(i + 2, last)]
+        var steps: int = maxi(1, ceili(p1.distance_to(p2) / SPLINE_STEP))
+        for s in range(steps):
+            var t: float = float(s) / float(steps)
+            out.append(p1.cubic_interpolate(p2, p0, p3, t))
+    out.append(controls[last])
+    return out
+
+
+# Jarak bertanda ke poligon kota: negatif di dalam, positif di luar.
+static func _city_sdf(x: float, z: float) -> float:
+    var p: Vector2 = Vector2(x, z)
+    var best_sq: float = INF
+    var inside: bool = false
+    var count: int = CITY_POLY.size()
+    var a: Vector2 = CITY_POLY[count - 1]
+    for i in range(count):
+        var b: Vector2 = CITY_POLY[i]
+        var ab: Vector2 = b - a
+        var t: float = clampf((p - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+        best_sq = minf(best_sq, p.distance_squared_to(a + ab * t))
+        if (a.y > p.y) != (b.y > p.y) and p.x < a.x + ab.x * (p.y - a.y) / ab.y:
+            inside = not inside
+        a = b
+    return -sqrt(best_sq) if inside else sqrt(best_sq)
+
+
+# "Radius" organik: CITY_MID_RADIUS tepat di tepi poligon.
 static func _warped_radius(x: float, z: float) -> float:
-    var r: float = Vector2(x, z).distance_to(CITY_CENTER)
-    return r + warp_noise(x, z) * CITY_WARP_M * smoothstep(60.0, CITY_CORE_RADIUS, r)
+    var sdf: float = _city_sdf(x, z)
+    var warp: float = warp_noise(x, z) * CITY_WARP_M * 0.5
+    warp *= smoothstep(60.0, CITY_CORE_RADIUS, Vector2(x, z).distance_to(CITY_CENTER))
+    return maxf(CITY_MID_RADIUS + sdf + warp, 0.0)
 
 
 static func _lake_distance(x: float, z: float) -> float:

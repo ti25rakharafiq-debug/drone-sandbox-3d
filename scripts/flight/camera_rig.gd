@@ -5,6 +5,7 @@ const MODES: Array[String] = ["FPV", "CHASE", "ORBIT"]
 const BLAST_PULL_BACK := 3.5
 const BLAST_LIFT := 1.2
 const BLAST_MAX_TURN := 0.6  # radian, batas belokan pandangan ke ledakan
+const CONE_ALWAYS_DIST := 14.0  # objek sedekat ini selalu dianggap di depan
 
 var uptilt_deg := 22.0
 var fpv_fov := 110.0
@@ -79,6 +80,28 @@ func set_blast_focus(active: bool, focus_pos: Vector3 = Vector3.ZERO) -> void:
         if _blast_blend <= 0.0:
             _blast_pos = focus_pos
     _blast_active = active
+
+
+## Posisi dunia kamera aktif rig ini.
+func get_cam_pos() -> Vector3:
+    if _camera != null and _camera.is_inside_tree():
+        return _camera.global_position
+    return global_position if is_inside_tree() else position
+
+
+## Untuk throttling AI/animasi saja. JANGAN dipakai menyembunyikan mesh.
+## Tanpa kamera hasilnya true agar tidak ada yang dibekukan keliru.
+func is_in_forward_cone(world_pos: Vector3, max_dist: float = 420.0, min_dot: float = -0.2) -> bool:
+    if _camera == null or not _camera.is_inside_tree():
+        return true
+    var offset := world_pos - _camera.global_position
+    var dist_sq := offset.length_squared()
+    if dist_sq <= CONE_ALWAYS_DIST * CONE_ALWAYS_DIST:
+        return true
+    if dist_sq > max_dist * max_dist:
+        return false
+    var forward := -_camera.global_transform.basis.z.normalized()
+    return forward.dot(offset / sqrt(dist_sq)) >= min_dot
 
 
 func _unhandled_input(event: InputEvent) -> void:
