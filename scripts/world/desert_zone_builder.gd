@@ -791,7 +791,20 @@ func _build_road(root: Node3D, world_seed: int, terrain: TerrainB) -> void:
 	st.set_normal(Vector3.UP)
 	var quads: int = 0
 	var lines: Array = _layout.call("get_highways")
-	for line: PackedVector2Array in lines:
+	for raw_line: Variant in lines:
+		var line := PackedVector2Array()
+		if raw_line is Dictionary:
+			var pts: Variant = raw_line.get("points", PackedVector2Array())
+			if pts is PackedVector2Array:
+				line = pts
+			elif pts is Array:
+				for pt: Variant in pts:
+					if pt is Vector2:
+						line.append(pt)
+		elif raw_line is PackedVector2Array:
+			line = raw_line
+		if line.size() < 2:
+			continue
 		for s in range(line.size() - 1):
 			var a: Vector2 = line[s]
 			var b: Vector2 = line[s + 1]

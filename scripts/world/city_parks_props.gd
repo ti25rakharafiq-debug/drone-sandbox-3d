@@ -211,7 +211,7 @@ static func _mesh(kind: String) -> Mesh:
 			var a: float = TAU * i / 5.0
 			parts.append([_cyl(0.07, 0.0, 0.55, 3), _at(Vector3(cos(a) * 0.18, 0.24, sin(a) * 0.18), -a, 0.3), Color(0.34, 0.66, 0.20)])
 	elif kind.begins_with("flower"):
-		var color: Color = FLOWER_COLORS[int(kind.substr(6))]
+		var color: Color = FLOWER_COLORS[clampi(int(kind.substr(7)), 0, FLOWER_COLORS.size() - 1)]
 		for offset: Vector3 in [Vector3(0.0, 0.0, 0.0), Vector3(0.28, 0.0, 0.16), Vector3(-0.2, 0.0, 0.26)]:
 			parts.append([_box(Vector3(0.05, 0.4, 0.05)), _at(offset + Vector3(0.0, 0.2, 0.0)), leaf])
 			parts.append([_ball(0.13), _at(offset + Vector3(0.0, 0.44, 0.0)), color])

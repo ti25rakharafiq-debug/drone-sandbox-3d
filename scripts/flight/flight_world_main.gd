@@ -53,7 +53,7 @@ const SETTLE_FRAMES := 4
 const SPAWN_SEARCH_RADII: Array[float] = [0.0, 6.0, 12.0, 20.0, 32.0]
 const FALL_THROUGH_DEPTH := 0.6
 const TANK_TARGET := 6
-const TANK_PATH := "res://scripts/entities/tank_actor.gd"
+const TANK_PATH := "res://scripts/combat/tank_actor.gd"
 # Titik jaga di dalam MILITARY_RECT. Dua pertama mengapit gerbang barat, di luar badan jalan.
 const TANK_POSTS: Array[Vector2] = [Vector2(540, 556), Vector2(540, 600), Vector2(660, 360),
     Vector2(980, 380), Vector2(980, 780), Vector2(660, 790), Vector2(900, 660), Vector2(740, 480)]
@@ -927,10 +927,12 @@ func _setup_network() -> void:
 
     _cache_server_methods()
 
-    var trust := _make_node("trust")
-    if trust != null:
-        add_child(trust)
-        _call_any(trust, ["setup", "bind_server", "attach_server"], [_server])
+    if get_tree().root.find_child("TrustPromptUI", true, false) == null:
+        var trust := _make_node("trust")
+        if trust != null:
+            trust.name = "TrustPromptUI"
+            add_child(trust)
+            _call_any(trust, ["setup", "bind_server", "attach_server"], [_server])
     _bridge = _make("bridge")
     if _bridge is Node:
         add_child(_bridge)

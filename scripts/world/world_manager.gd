@@ -58,7 +58,7 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     var city_data: Dictionary = {}
     var city: Object = _instantiate(CITY_PATH)
     if city != null and city.has_method("build"):
-        city_data = city.call("build", world_seed)
+        city_data = city.call("build", world_seed, _terrain)
         if city_data.get("root") is Node:
             _root.add_child(city_data["root"])
 

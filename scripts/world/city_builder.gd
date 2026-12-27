@@ -84,7 +84,7 @@ func get_road_waypoints() -> Array[Vector3]:
 	return points
 
 
-func build(world_seed: int) -> Dictionary:
+func build(world_seed: int, terrain: TerrainChunkBuilder = null) -> Dictionary:
 	var rng: RandomNumberGenerator = RandomNumberGenerator.new()
 	rng.seed = world_seed + 101
 	_seed = world_seed
@@ -94,7 +94,7 @@ func build(world_seed: int) -> Dictionary:
 	_chunk_bodies.clear()
 	_streets.clear()
 	_street_widths.clear()
-	_terrain = TerrainChunkBuilder.new()
+	_terrain = terrain if terrain != null else TerrainChunkBuilder.new()
 	_load_biome()
 	var root: Node3D = Node3D.new()
 	root.name = "City"
@@ -917,7 +917,20 @@ func _build_highways(root: Node3D) -> void:
 	var poles: Array[Transform3D] = []
 	var heads: Array[Transform3D] = []
 	var lines: Array = _biome.call("get_highways")
-	for line: PackedVector2Array in lines:
+	for raw_line: Variant in lines:
+		var line := PackedVector2Array()
+		if raw_line is Dictionary:
+			var pts: Variant = raw_line.get("points", PackedVector2Array())
+			if pts is PackedVector2Array:
+				line = pts
+			elif pts is Array:
+				for pt: Variant in pts:
+					if pt is Vector2:
+						line.append(pt)
+		elif raw_line is PackedVector2Array:
+			line = raw_line
+		if line.size() < 2:
+			continue
 		var run: PackedVector2Array = PackedVector2Array()
 		var pts: PackedVector2Array = _resample(line)
 		for p: Vector2 in pts:

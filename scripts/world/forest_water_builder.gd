@@ -210,7 +210,20 @@ func _nearest_road_point(p: Vector2) -> Vector2:
 	if layout == null:
 		return best
 	var lines: Array = layout.call("get_highways")
-	for line: PackedVector2Array in lines:
+	for raw_line: Variant in lines:
+		var line := PackedVector2Array()
+		if raw_line is Dictionary:
+			var pts: Variant = raw_line.get("points", PackedVector2Array())
+			if pts is PackedVector2Array:
+				line = pts
+			elif pts is Array:
+				for pt: Variant in pts:
+					if pt is Vector2:
+						line.append(pt)
+		elif raw_line is PackedVector2Array:
+			line = raw_line
+		if line.size() < 2:
+			continue
 		for i in range(line.size() - 1):
 			var q: Vector2 = Geometry2D.get_closest_point_to_segment(p, line[i], line[i + 1])
 			var d: float = p.distance_squared_to(q)
@@ -1559,7 +1572,7 @@ class Scatter extends Node:
 		if p.distance_to(candi) < CANDI_CLEAR_RADIUS + margin:
 			return true
 		var path: PackedVector2Array = _assets["candi_path"]
-		if Geometry2D.get_closest_point_to_segment(p, path[0], path[1]).distance_to(p) < 3.0 + margin:
+		if path.size() >= 2 and Geometry2D.get_closest_point_to_segment(p, path[0], path[1]).distance_to(p) < 3.0 + margin:
 			return true
 		for tower: Vector3 in _assets["towers"]:
 			if p.distance_to(Vector2(tower.x, tower.z)) < 7.0 + margin:

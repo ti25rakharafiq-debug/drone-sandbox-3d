@@ -221,9 +221,24 @@ func _map_xz(point: Vector2) -> Vector2:
 
 
 func _draw_roads() -> void:
-    for line in _roads:
+    for raw_line in _roads:
+        var line := PackedVector2Array()
+        if raw_line is Dictionary:
+            var pts: Variant = raw_line.get("points", PackedVector2Array())
+            if pts is PackedVector2Array:
+                line = pts
+            elif pts is Array:
+                for pt: Variant in pts:
+                    if pt is Vector2:
+                        line.append(pt)
+        elif raw_line is PackedVector2Array:
+            line = raw_line
+        elif raw_line is Array:
+            for pt: Variant in raw_line:
+                if pt is Vector2:
+                    line.append(pt)
         var points := PackedVector2Array()
-        for p in line:
+        for p: Vector2 in line:
             points.append(_map_xz(p))
         if points.size() < 2:
             continue
