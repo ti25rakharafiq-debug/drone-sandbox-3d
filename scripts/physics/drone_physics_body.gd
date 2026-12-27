@@ -9,6 +9,7 @@ signal impact_entity_hit(collider: Node, hit_pos: Vector3, speed: float)
 # Drag kuadratik tambahan (percepatan = k * v^2) dan batas kecepatan mutlak.
 const QUAD_DRAG_K: float = 0.016
 const MAX_SPEED_MS: float = 61.0 # +- 220 km/h
+const QUAD_DRAG_START_MS: float = 15.0 # di bawah ini drag tambahan nol
 const HARD_IMPACT_SPEED: float = 7.0
 const ENTITY_GROUPS: Array[String] = ["damageable", "vehicle", "tank", "npc", "animal", "building"]
 
@@ -402,9 +403,9 @@ func step_physics_manual(delta: float) -> void:
         apply_central_force(drag.limit_length(max_force))
     var air_vel: Vector3 = linear_velocity - wind_now
     var air_speed: float = air_vel.length()
-    if air_speed > 0.1:
+    if air_speed > QUAD_DRAG_START_MS:
         # Dibatasi agar drag tidak pernah membalik arah gerak dalam satu langkah.
-        var decel: float = minf(QUAD_DRAG_K * air_speed * air_speed, air_speed * 0.5 / dt)
+        var decel: float = minf(QUAD_DRAG_K * (air_speed * air_speed - QUAD_DRAG_START_MS * QUAD_DRAG_START_MS), air_speed * 0.5 / dt)
         apply_central_force(-air_vel / air_speed * decel * mass)
     var damp: Vector3 = -angular_velocity * inertia.y * 0.6
     apply_torque(damp.limit_length(max_torque))

@@ -296,7 +296,9 @@ func _test_flight() -> void:
         errors.append("Drone miring/flip saat naik")
     if is_equal_approx(prop.rotation.y, prop_angle):
         errors.append("Baling-baling tidak berputar")
+    _diag_pitch("sebelum", drone, fc)
     await _fly(drone, {"throttle": 0.5, "pitch": 0.4, "arm": true, "mode": 0}, 60)
+    _diag_pitch("sesudah", drone, fc)
     if drone.linear_velocity.z > -0.5:
         errors.append("Pitch positif tidak membuat drone maju")
     var heading: float = drone.global_rotation.y
@@ -306,6 +308,16 @@ func _test_flight() -> void:
     await _test_wreck(drone)
     drone.free()
     floor_body.free()
+
+# Hanya mencetak keadaan; tidak memengaruhi hasil lulus/gagal.
+func _diag_pitch(label: String, drone, fc) -> void:
+    var b: Basis = drone.global_transform.basis.orthonormalized()
+    var t: Dictionary = drone.get_telemetry()
+    print("DIAG pitch %s: vel=%s pos=%s hidung_y=%.3f atas_y=%.3f armed=%s alasan='%s' rpm=%s" % [
+        label, str(drone.linear_velocity), str(drone.global_position), -b.z.y, b.y.y,
+        str(t.armed), str(t.arm_block_reason), str(drone.get_motor_rpms())])
+    if fc.has_method("get_debug_state"):
+        print("DIAG fc %s: %s" % [label, str(fc.get_debug_state())])
 
 func _index_scripts(dir_path: String, out: Dictionary) -> void:
     var dir := DirAccess.open(dir_path)
