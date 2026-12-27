@@ -1,8 +1,10 @@
 class_name TrustPromptUI
 extends CanvasLayer
-## Mandiri: mencari/membuat PCNetServer, menampilkan bar IP + popup persetujuan.
+## Mandiri: mencari/membuat PCNetServer. Hanya tampil saat ada permintaan pairing.
 
 signal decision_made(dev_id: String, accepted: bool, remember: bool)
+
+const RETRY_MS := 5000
 
 static var _active: TrustPromptUI = null
 
@@ -11,15 +13,14 @@ var _current := ""
 var _overlay: ColorRect
 var _info: Label
 var _remember: CheckBox
-var _bar: PanelContainer
-var _bar_label: Label
-var _ip := ""
 var _refresh := 0.0
+var _retry_at := 0
 var _prev_mouse := Input.MOUSE_MODE_VISIBLE
 
 
 func _ready() -> void:
     layer = 100
+    visible = false
     process_mode = Node.PROCESS_MODE_ALWAYS
     set_process(false)
     if OS.get_name() == "Android":
@@ -33,12 +34,14 @@ func _claim() -> void:
     if is_instance_valid(_active) and _active != self:
         return
     _active = self
-    _build_bar()
-    _build_dialog()
+    if _overlay == null:
+        _build_dialog()
     _ensure_server.call_deferred()
 
 
 func _exit_tree() -> void:
+    if not _current.is_empty():
+        _close()
     if _active == self:
         _active = null
 
@@ -53,14 +56,20 @@ func setup(_srv: Node) -> void:
 
 
 func _ensure_server() -> void:
+    if not is_inside_tree():
+        return
     if not is_instance_valid(PCNetServer.primary):
+        if Time.get_ticks_msec() < _retry_at:
+            return
         var srv := PCNetServer.new()
         srv.name = "PCNetServerGlobal"
         get_tree().root.add_child(srv)
         if not srv.start_server():
-            _bar_label.text = str(srv.get_status().server)
+            _retry_at = Time.get_ticks_msec() + RETRY_MS
+            push_warning("TrustPromptUI: " + str(srv.get_status().server))
             srv.queue_free()
             return
+        print("[TrustPromptUI] IP LAN PC: ", ", ".join(NetProtocol.get_best_lan_ips()))
     server_ref = PCNetServer.primary
 
 
@@ -72,38 +81,43 @@ func _process(delta: float) -> void:
     _refresh -= delta
     if _refresh > 0.0:
         return
-    _refresh = 0.5
+    _refresh = 0.25
     if not is_instance_valid(server_ref) or not server_ref.is_running():
         _ensure_server()
     if not is_instance_valid(server_ref):
+        if not _current.is_empty():
+            _close()
         return
-    var st := server_ref.get_status()
-    var ips: Array = st.local_ips
-    _ip = str(ips[0]) if not ips.is_empty() else ""
-    _bar_label.text = "IP: %s   ID: %s\n%s" % [
-        ", ".join(PackedStringArray(ips)) if not ips.is_empty() else "tidak ada LAN",
-        st.pair_id, st.server]
     _sync_dialog()
 
 
 func _sync_dialog() -> void:
-    var pending := server_ref.get_pending()
+    var pending: Dictionary = server_ref.get_pending()
     if not _current.is_empty() and not pending.has(_current):
         _close()
     if _current.is_empty() and not pending.is_empty():
-        _current = pending.keys()[0]
-        var req: Dictionary = pending[_current]
-        _info.text = "Perangkat: %s\nIP: %s\n%s" % [req.name, req.ip,
-            "Pairing ID cocok" if req.match else "PERINGATAN: Pairing ID TIDAK cocok.\nPercayai hanya jika ini HP Anda."]
-        _remember.button_pressed = req.match
-        _prev_mouse = Input.mouse_mode
-        Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-        _overlay.visible = true
+        _open(str(pending.keys()[0]), pending[pending.keys()[0]])
+
+
+func _open(dev_id: String, req: Dictionary) -> void:
+    _current = dev_id
+    var note := "Pairing ID cocok"
+    if not req.match:
+        note = "PERINGATAN: Pairing ID TIDAK cocok.\nPercayai hanya jika ini HP Anda."
+    _info.text = "Perangkat: %s\nIP: %s\n%s" % [req.name, req.ip, note]
+    _remember.button_pressed = req.match
+    _prev_mouse = Input.mouse_mode
+    Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+    _overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+    _overlay.visible = true
+    visible = true
 
 
 func _close() -> void:
     _current = ""
+    visible = false
     _overlay.visible = false
+    _overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
     Input.mouse_mode = _prev_mouse
 
 
@@ -120,51 +134,43 @@ func _decide(accepted: bool) -> void:
     decision_made.emit(dev_id, accepted, remember)
 
 
-func _button(text: String, color: Color, action: Callable) -> Button:
+func _button(text: String, color: Color, accepted: bool) -> Button:
     var button := Button.new()
     button.text = text
     # Tanpa fokus: Space (emergency disarm) tidak boleh menekan tombol.
     button.focus_mode = Control.FOCUS_NONE
+    button.custom_minimum_size = Vector2(0, 72)
+    button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    button.add_theme_font_size_override("font_size", 26)
     var box := StyleBoxFlat.new()
     box.bg_color = color
     box.set_corner_radius_all(8)
     box.set_content_margin_all(10)
     button.add_theme_stylebox_override("normal", box)
-    button.pressed.connect(action)
+    button.add_theme_stylebox_override("hover", box)
+    button.add_theme_stylebox_override("pressed", box)
+    button.pressed.connect(_decide.bind(accepted))
     return button
-
-
-func _build_bar() -> void:
-    _bar = PanelContainer.new()
-    add_child(_bar)
-    _bar.set_anchors_preset(Control.PRESET_CENTER_TOP)
-    _bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
-    var row := HBoxContainer.new()
-    _bar.add_child(row)
-    _bar_label = Label.new()
-    _bar_label.text = "Menyalakan server..."
-    row.add_child(_bar_label)
-    row.add_child(_button("Salin IP", Color(0.2, 0.35, 0.55),
-        func() -> void: DisplayServer.clipboard_set(_ip)))
-    var auto := CheckBox.new()
-    auto.text = "Auto-Accept"
-    auto.focus_mode = Control.FOCUS_NONE
-    auto.button_pressed = PCNetServer.auto_accept
-    auto.toggled.connect(func(on: bool) -> void: PCNetServer.auto_accept = on)
-    row.add_child(auto)
 
 
 func _build_dialog() -> void:
     _overlay = ColorRect.new()
     _overlay.color = Color(0, 0, 0, 0.7)
     _overlay.visible = false
+    _overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
     add_child(_overlay)
     _overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     var center := CenterContainer.new()
+    center.mouse_filter = Control.MOUSE_FILTER_IGNORE
     _overlay.add_child(center)
     center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
     var card := PanelContainer.new()
     card.custom_minimum_size = Vector2(560, 0)
+    var panel := StyleBoxFlat.new()
+    panel.bg_color = Color(0.11, 0.13, 0.17)
+    panel.set_corner_radius_all(14)
+    panel.set_content_margin_all(24)
+    card.add_theme_stylebox_override("panel", panel)
     center.add_child(card)
     var column := VBoxContainer.new()
     column.add_theme_constant_override("separation", 16)
@@ -183,9 +189,5 @@ func _build_dialog() -> void:
     var row := HBoxContainer.new()
     row.add_theme_constant_override("separation", 16)
     column.add_child(row)
-    for item in [["TOLAK", Color(0.7, 0.18, 0.18), false], ["PERCAYAI", Color(0.13, 0.55, 0.27), true]]:
-        var b := _button(item[0], item[1], _decide.bind(item[2]))
-        b.custom_minimum_size.y = 64
-        b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-        b.add_theme_font_size_override("font_size", 24)
-        row.add_child(b)
+    row.add_child(_button("TOLAK", Color(0.7, 0.18, 0.18), false))
+    row.add_child(_button("PERCAYAI", Color(0.13, 0.55, 0.27), true))

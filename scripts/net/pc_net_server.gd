@@ -8,6 +8,7 @@ signal client_disconnected(reason: String)
 signal pending_cancelled(dev_id: String)
 signal pairing_requested(dev_id: String, dev_name: String, ip: String, id_match: bool)
 signal status_changed(text: String)
+signal control_received(input: Dictionary)
 
 const TRUST_PATH := "user://trusted_devices.json"
 const BEACON_INTERVAL := 1.0
@@ -17,6 +18,10 @@ const DENY_COOLDOWN_MS := 10000
 const MAX_PENDING := 4
 const MAX_PER_FRAME := 64
 const TEL_INTERVAL_MS := 50
+const RELAYED_SIGNALS: Array[String] = [
+    "client_connected", "client_disconnected", "pending_cancelled",
+    "pairing_requested", "status_changed", "control_received",
+]
 
 static var primary: PCNetServer = null
 ## Langsung terima jika Pairing ID cocok.
@@ -43,6 +48,25 @@ var _rx_hz := 0.0
 var _rx_window := 0.0
 var _ping_ms := -1
 var _seen: Dictionary = {}
+var _last_input: Dictionary = {}
+var _last_input_ms: int = 0
+
+
+## Terima 0/1/2 atau String; selalu kembalikan nama mode huruf besar.
+static func normalize_mode(value: Variant) -> String:
+    var text := ""
+    if value is int or value is float:
+        text = str(int(value))
+    elif value is String or value is StringName:
+        text = String(value).strip_edges().to_upper()
+    match text:
+        "", "0":
+            return "ANGLE"
+        "1":
+            return "HORIZON"
+        "2":
+            return "ACRO"
+    return text
 
 
 func _ready() -> void:
@@ -103,6 +127,42 @@ func is_running() -> bool:
     if _delegate != null:
         return is_instance_valid(_delegate) and _delegate.is_running()
     return _running
+
+
+## Instance yang memegang data sesi: delegate, lalu primary, lalu diri sendiri.
+func _source() -> PCNetServer:
+    if is_instance_valid(_delegate):
+        return _delegate
+    if is_instance_valid(primary):
+        return primary
+    return self
+
+
+func is_client_connected() -> bool:
+    return _source()._linked
+
+
+func get_client_name() -> String:
+    var src := _source()
+    if not src._linked:
+        return ""
+    return str(src._client.get("name", ""))
+
+
+func get_pairing_id() -> String:
+    return str(GameState.session_pair_code)
+
+
+func get_latest_input() -> Dictionary:
+    return _source()._last_input.duplicate(true)
+
+
+## -1 jika belum ada paket CTRL pada sesi ini.
+func get_last_input_age_ms() -> int:
+    var src := _source()
+    if src._last_input.is_empty():
+        return -1
+    return Time.get_ticks_msec() - src._last_input_ms
 
 
 func regenerate_pair_id() -> String:
@@ -178,13 +238,13 @@ func get_status() -> Dictionary:
 func _attach(target: PCNetServer) -> void:
     _detach()
     _delegate = target
-    for sig: String in ["client_connected", "client_disconnected", "pending_cancelled", "pairing_requested", "status_changed"]:
+    for sig: String in RELAYED_SIGNALS:
         target.connect(sig, Callable(self, "_relay_" + sig))
 
 
 func _detach() -> void:
     if is_instance_valid(_delegate):
-        for sig: String in ["client_connected", "client_disconnected", "pending_cancelled", "pairing_requested", "status_changed"]:
+        for sig: String in RELAYED_SIGNALS:
             var relay := Callable(self, "_relay_" + sig)
             if _delegate.is_connected(sig, relay):
                 _delegate.disconnect(sig, relay)
@@ -209,6 +269,10 @@ func _relay_pairing_requested(d: String, n: String, ip: String, m: bool) -> void
 
 func _relay_status_changed(t: String) -> void:
     status_changed.emit(t)
+
+
+func _relay_control_received(input: Dictionary) -> void:
+    control_received.emit(input)
 
 
 func _process(delta: float) -> void:
@@ -344,26 +408,40 @@ func _on_ctrl(msg: Dictionary, ip: String) -> void:
     if seq <= _last_seq and _last_seq - seq < 100:
         return
     _last_seq = seq
-    _last_rx_ms = Time.get_ticks_msec()
+    var now := Time.get_ticks_msec()
+    _last_rx_ms = now
     _rx_count += 1
     if msg.has("ping_ms"):
         _ping_ms = int(_num(msg.get("ping_ms"), -1))
     _set_linked()
     var short := msg.has("th")
-    EventBus.controller_input_updated.emit({
+    var mode_str := normalize_mode(msg.get("md", msg.get("mode", 0)))
+    var arm_bool := _num(msg.get("arm"), 0.0) != 0.0
+    var ctrl := {
         "source": "android",
         "signal_lost": false,
-        "throttle": clampf(_num(msg.get("th" if short else "throttle"), 0.0), 0.0 if short else -1.0, 1.0),
+        "throttle": clampf(_num(msg.get("th" if short else "throttle"), 0.0), 0.0, 1.0),
         "yaw": clampf(_num(msg.get("yw" if short else "yaw"), 0.0), -1.0, 1.0),
         "pitch": clampf(_num(msg.get("pt" if short else "pitch"), 0.0), -1.0, 1.0),
         "roll": clampf(_num(msg.get("rl" if short else "roll"), 0.0), -1.0, 1.0),
-        "arm": _num(msg.get("arm"), 0.0) != 0.0,
-        "mode": msg.get("md", msg.get("mode", 0)),
+        "arm": arm_bool,
+        "armed": arm_bool,
+        "mode": mode_str,
+        "flight_mode": mode_str,
         "trigger_payload": _num(msg.get("trg", msg.get("trigger_payload")), 0.0) != 0.0,
         "rth": _num(msg.get("rth"), 0.0) != 0.0,
         "cam_next": _num(msg.get("cam", msg.get("cam_next")), 0.0) != 0.0,
         "respawn": _num(msg.get("rsp", msg.get("respawn")), 0.0) != 0.0,
-    })
+        "timestamp_ms": now,
+    }
+    _last_input = ctrl
+    _last_input_ms = now
+    _publish_input(ctrl)
+
+
+func _publish_input(ctrl: Dictionary) -> void:
+    EventBus.controller_input_updated.emit(ctrl.duplicate(true))
+    control_received.emit(ctrl.duplicate(true))
 
 
 func _on_ping(msg: Dictionary, ip: String, port: int) -> void:
@@ -379,10 +457,20 @@ func _on_ping(msg: Dictionary, ip: String, port: int) -> void:
     _reply(control_udp, ip, port, _client.tel_port, "PONG", {"ts": msg.get("ts", 0), "seq": msg.get("seq", 0)})
 
 
+func _update_game_state(connected: bool) -> void:
+    if "android_connected" in GameState:
+        GameState.set("android_connected", connected)
+    if "android_device_name" in GameState:
+        GameState.set("android_device_name", str(_client.get("name", "")) if connected else "")
+    if "android_ip" in GameState:
+        GameState.set("android_ip", str(_client.get("ip", "")) if connected else "")
+
+
 func _set_linked() -> void:
     if _linked:
         return
     _linked = true
+    _update_game_state(true)
     _set_status("Terhubung: %s (%s)" % [_client.name, _client.ip])
     client_connected.emit(_client.name, _client.ip)
     EventBus.pairing_status_changed.emit(true, _client.name, _client.ip)
@@ -390,15 +478,21 @@ func _set_linked() -> void:
 
 
 func _drop_link(reason: String) -> void:
+    _last_input = {}
+    _last_input_ms = 0
     if not _linked:
         return
     _linked = false
     _rx_hz = 0.0
     _ping_ms = -1
+    _update_game_state(false)
     _set_status("Terputus (%s)" % reason)
-    EventBus.controller_input_updated.emit({
+    _publish_input({
         "source": "keyboard", "signal_lost": true,
         "throttle": 0.0, "yaw": 0.0, "pitch": 0.0, "roll": 0.0,
+        "arm": false, "armed": false, "mode": "ANGLE", "flight_mode": "ANGLE",
+        "trigger_payload": false, "rth": false, "cam_next": false, "respawn": false,
+        "timestamp_ms": Time.get_ticks_msec(),
     })
     client_disconnected.emit(reason)
     EventBus.pairing_status_changed.emit(false, str(_client.get("name", "")), str(_client.get("ip", "")))
