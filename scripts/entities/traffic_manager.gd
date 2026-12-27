@@ -9,6 +9,7 @@ const FALLBACK := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
 @export var military_truck_count := 2
 
 var _vehicles: Array = []
+var _drone_cache := Vehicle.DroneCache.new()
 
 func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	for v in _vehicles:
@@ -38,6 +39,7 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		var v := Vehicle.new()
 		add_child(v)
 		v.neighbors = _vehicles
+		v.drone_provider = get_drone
 		var type := "motorcycle"
 		if i < car_count:
 			type = "truck" if i % 9 == 4 else ("van" if i % 6 == 2 else "car")
@@ -52,8 +54,13 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		var truck := Vehicle.new()
 		add_child(truck)
 		truck.neighbors = _vehicles
+		truck.drone_provider = get_drone
 		truck.configure("mil_truck", [ring.position.x, ring.end.x], [ring.position.y, ring.end.y], h)
 		_vehicles.append(truck)
+
+## Referensi drone bersama untuk semua kendaraan (dicari ulang tiap 0.5 detik).
+func get_drone() -> Node3D:
+	return _drone_cache.fetch(self)
 
 func _add_unique(list: Array, value: float) -> void:
 	if not list.has(value):

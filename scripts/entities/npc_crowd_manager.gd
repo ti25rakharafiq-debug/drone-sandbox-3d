@@ -3,6 +3,9 @@ extends Node3D
 
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
 const FALLBACK := [-240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0]
+const FAR_DISTANCE := 180.0
+const FAR_INTERVAL := 0.25
+const NPC_VIEW_RANGE := 200.0
 
 class Pedestrian extends Kit.Creature:
 	var a := Vector3.ZERO
@@ -13,6 +16,8 @@ class Pedestrian extends Kit.Creature:
 	var phase := 0.0
 	var limbs: Array[Node3D] = []
 	var segments: Array = []
+	var far := false
+	var lod_t := 0.0
 
 	func build() -> void:
 		entity_type = "npc"
@@ -40,6 +45,7 @@ class Pedestrian extends Kit.Creature:
 		t = randf()
 		way = 1.0 if randf() < 0.5 else -1.0
 		speed = randf_range(1.1, 2.0)
+		lod_t = randf() * FAR_INTERVAL
 		_place(a.lerp(b, t))
 
 	func _place(p: Vector3) -> void:
@@ -56,10 +62,19 @@ class Pedestrian extends Kit.Creature:
 		if t >= 1.0 or t <= 0.0:
 			t = clampf(t, 0.0, 1.0)
 			way = -way
-		_place(a.lerp(b, t))
+		var p := a.lerp(b, t)
 		var dir := (b - a) * way
 		rotation.y = atan2(-dir.x, -dir.z)
 		phase += delta * v * 4.0
+		if far:
+			# posisi XZ tetap tiap tick; tinggi tanah & tungkai ~4 Hz
+			position.x = p.x
+			position.z = p.z
+			lod_t -= delta
+			if lod_t > 0.0:
+				return
+			lod_t = FAR_INTERVAL
+		_place(p)
 		var swing := sin(phase) * (1.0 if run else 0.55)
 		limbs[0].rotation.x = swing
 		limbs[1].rotation.x = -swing
@@ -71,6 +86,7 @@ class Pedestrian extends Kit.Creature:
 var _npcs: Array = []
 var _scan := 0.0
 var _drone_prev := Vector3.ZERO
+var _drone_cache := Kit.DroneCache.new()
 
 func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	for n in _npcs:
@@ -86,6 +102,8 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		p.segments = segments
 		add_child(p)
 		p.build()
+		for mi in p.find_children("*", "MeshInstance3D", true, false):
+			(mi as MeshInstance3D).visibility_range_end = NPC_VIEW_RANGE
 		p.respawn()
 		_npcs.append(p)
 
@@ -131,15 +149,19 @@ func _physics_process(delta: float) -> void:
 	_scan += delta
 	if _scan < 0.2:
 		return
-	var drone := Kit.find_drone(self)
+	var drone := _drone_cache.fetch(self)
 	if drone:
 		var pos := drone.global_position
 		var speed := pos.distance_to(_drone_prev) / _scan
 		_drone_prev = pos
 		for n in _npcs:
 			var d: float = n.global_position.distance_to(pos)
+			n.far = d > FAR_DISTANCE
 			if d < 9.0 or (d < 18.0 and speed > 15.0):
 				n.panic(pos, 3.0)
+	else:
+		for n in _npcs:
+			n.far = false
 	_scan = 0.0
 
 func reset_all() -> void:

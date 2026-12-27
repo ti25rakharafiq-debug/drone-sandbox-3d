@@ -7,8 +7,13 @@ const LAYER_VEHICLE := 8
 const LANE := 3.0
 const GRAVITY := 18.0
 const VIEW_RANGE := 260.0
-const VEHICLE_VIEW_RANGE := 450.0
+const VEHICLE_VIEW_RANGE := 320.0
+const WHEEL_VIEW_RANGE := 160.0
+const LIGHT_VIEW_RANGE := 170.0
+const RIDER_VIEW_RANGE := 180.0
 const SENSE_INTERVAL := 0.15
+const FAR_DISTANCE := 240.0
+const FAR_INTERVAL := 0.25
 const STATS := {
 	"motorcycle": {"hp": 35.0, "points": 100, "half_len": 1.1, "roof": 1.35},
 	"car": {"hp": 70.0, "points": 150, "half_len": 2.1, "roof": 1.35},
@@ -18,6 +23,7 @@ const STATS := {
 }
 
 static var _mats: Dictionary = {}
+static var _batch_mats: Dictionary = {}
 
 # ---------------------------------------------------------------- helper ---
 static func mat(color: Color, glow: bool = false) -> StandardMaterial3D:
@@ -77,6 +83,92 @@ static func char_meshes(node: Node, burnt: bool) -> void:
 	for c in node.get_children():
 		char_meshes(c, burnt)
 
+# --------------------------------------------------------- mesh batching ---
+class MeshBatch:
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	var indices := PackedInt32Array()
+
+	func add(arrays: Array, xform: Transform3D, color: Color) -> void:
+		var src_v: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var src_n: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var src_i: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		var base := verts.size()
+		for i in src_v.size():
+			verts.append(xform * src_v[i])
+			normals.append((xform.basis * src_n[i]).normalized())
+			colors.append(color)
+		for idx in src_i:
+			indices.append(base + idx)
+
+	func commit(mesh: ArrayMesh, material: Material) -> void:
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_NORMAL] = normals
+		arrays[Mesh.ARRAY_COLOR] = colors
+		arrays[Mesh.ARRAY_INDEX] = indices
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, material)
+
+## Material bersama untuk mesh gabungan; warna diambil dari vertex color.
+static func batch_material(kind: String) -> StandardMaterial3D:
+	if not _batch_mats.has(kind):
+		var m := StandardMaterial3D.new()
+		m.vertex_color_use_as_albedo = true
+		m.vertex_color_is_srgb = true
+		m.roughness = 0.7
+		if kind == "glass":
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		elif kind == "glow":
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_batch_mats[kind] = m
+	return _batch_mats[kind]
+
+## Gabungkan semua MeshInstance3D anak langsung: bodi (solid + kaca) jadi satu
+## mesh, lampu jadi satu mesh lain dengan jarak tampil sendiri.
+static func batch_static(parent: Node3D, body_range: float, glow_range: float) -> void:
+	var groups: Dictionary = {}
+	for child in parent.get_children():
+		var mi := child as MeshInstance3D
+		if mi == null or not (mi.mesh is PrimitiveMesh):
+			continue
+		var primitive := mi.mesh as PrimitiveMesh
+		var src := primitive.material as StandardMaterial3D
+		if src == null:
+			continue
+		var kind := "solid"
+		if src.emission_enabled:
+			kind = "glow"
+		elif src.albedo_color.a < 1.0:
+			kind = "glass"
+		if not groups.has(kind):
+			groups[kind] = MeshBatch.new()
+		var batch: MeshBatch = groups[kind]
+		batch.add(primitive.get_mesh_arrays(), mi.transform, src.albedo_color)
+		parent.remove_child(mi)
+		mi.free()
+	var body := ArrayMesh.new()
+	for kind: String in ["solid", "glass"]:
+		if groups.has(kind):
+			var batch: MeshBatch = groups[kind]
+			batch.commit(body, batch_material(kind))
+	if body.get_surface_count() > 0:
+		_add_batched(parent, body, body_range)
+	if groups.has("glow"):
+		var glow := ArrayMesh.new()
+		var glow_batch: MeshBatch = groups["glow"]
+		glow_batch.commit(glow, batch_material("glow"))
+		_add_batched(parent, glow, glow_range)
+
+static func _add_batched(parent: Node3D, mesh: ArrayMesh, view_range: float) -> void:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = view_range
+	parent.add_child(mi)
+
 ## Tinggi cadangan sesuai Kontrak Global: kota Y=2, base militer Y=4.
 static func default_height(x: float, z: float) -> float:
 	if absf(x) <= 248.0 and absf(z) <= 248.0:
@@ -106,6 +198,20 @@ static func find_drone(from: Node) -> Node3D:
 		if n is Node3D:
 			return n
 	return null
+
+## Referensi drone yang dicari ulang paling sering tiap 0.5 detik.
+class DroneCache:
+	var _drone: Node3D = null
+	var _next_msec := 0
+
+	func fetch(from: Node) -> Node3D:
+		var now := Time.get_ticks_msec()
+		if now >= _next_msec:
+			_next_msec = now + 500
+			_drone = VehicleActor.find_drone(from)
+		if is_instance_valid(_drone) and _drone.is_inside_tree():
+			return _drone
+		return null
 
 # ------------------------------------------------- basis NPC & satwa -------
 class Creature extends StaticBody3D:
@@ -190,7 +296,10 @@ var neighbors: Array = []
 var height_fn := Callable()
 var roads_x: Array = []
 var roads_z: Array = []
+## Diisi TrafficManager agar semua kendaraan berbagi satu cache drone.
+var drone_provider := Callable()
 
+var _own_drone_cache: DroneCache
 var _node := Vector2i.ZERO
 var _dir := Vector2i(1, 0)
 var _next_dir := Vector2i(1, 0)
@@ -199,12 +308,14 @@ var _speed := 0.0
 var _cruise := 11.0
 var _half_len := 2.1
 var _sense_t := 0.0
+var _ground_t := 0.0
 var _gap := INF
 var _stuck := 0.0
 var _ignore := 0.0
 var _spin := Vector3.ZERO
 var _timer := 0.0
 var _wheels: Array[Node3D] = []
+var _axles: Dictionary = {}
 var _visual: Node3D
 var _rider: Node3D
 var _rider_vel := Vector3.ZERO
@@ -246,22 +357,31 @@ func configure(type: String, xs: Array, zs: Array, h: Callable) -> void:
 		_:
 			_build_car()
 			shape(self, Vector3(2.0, 1.5, 4.2), Vector3(0, 0.85, 0))
-	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
-		(mi as MeshInstance3D).visibility_range_end = VEHICLE_VIEW_RANGE
+	batch_static(_visual, VEHICLE_VIEW_RANGE, LIGHT_VIEW_RANGE)
+	for axle in _wheels:
+		batch_static(axle, WHEEL_VIEW_RANGE, WHEEL_VIEW_RANGE)
+	if _rider:
+		batch_static(_rider, RIDER_VIEW_RANGE, RIDER_VIEW_RANGE)
 	respawn()
 
+## Roda kiri-kanan satu poros berbagi pivot sehingga jadi satu mesh.
 func _wheel(pos: Vector3, radius: float, width: float) -> void:
-	var w := pivot(_visual, pos)
+	var key := Vector2(pos.y, pos.z)
+	if not _axles.has(key):
+		var axle := pivot(_visual, Vector3(0, pos.y, pos.z))
+		_axles[key] = axle
+		_wheels.append(axle)
+	var w: Node3D = _axles[key]
+	var offset := Vector3(pos.x, 0, 0)
 	var tire := CylinderMesh.new()
 	tire.top_radius = radius
 	tire.bottom_radius = radius
 	tire.height = width
 	tire.radial_segments = 10
 	tire.rings = 0
-	part(w, tire, Vector3.ZERO, Color(0.08, 0.08, 0.08)).rotation.z = PI / 2.0
+	part(w, tire, offset, Color(0.08, 0.08, 0.08)).rotation.z = PI / 2.0
 	# palang pelek supaya putaran roda terlihat
-	box(w, Vector3(width + 0.02, radius * 1.5, 0.08), Vector3.ZERO, Color(0.7, 0.7, 0.75))
-	_wheels.append(w)
+	box(w, Vector3(width + 0.02, radius * 1.5, 0.08), offset, Color(0.7, 0.7, 0.75))
 
 func _build_car() -> void:
 	var paint := Color.from_hsv(randf(), 0.8, 0.95)
@@ -363,6 +483,7 @@ func respawn() -> void:
 	_ignore = 0.0
 	_gap = INF
 	_sense_t = randf() * SENSE_INTERVAL
+	_ground_t = randf() * FAR_INTERVAL
 	velocity = Vector3.ZERO
 	rotation = Vector3.ZERO
 	collision_layer = LAYER_VEHICLE
@@ -412,6 +533,16 @@ func _blocked_ahead(fwd: Vector3) -> float:
 				nearest = minf(nearest, bumper)
 	return nearest
 
+func _is_far() -> bool:
+	var drone: Node3D = null
+	if drone_provider.is_valid():
+		drone = drone_provider.call()
+	else:
+		if _own_drone_cache == null:
+			_own_drone_cache = DroneCache.new()
+		drone = _own_drone_cache.fetch(self)
+	return drone != null and global_position.distance_squared_to(drone.global_position) > FAR_DISTANCE * FAR_DISTANCE
+
 func _physics_process(delta: float) -> void:
 	if is_destroyed:
 		_tumble(delta)
@@ -430,10 +561,11 @@ func _physics_process(delta: float) -> void:
 		to.y = 0.0
 	var fwd := to.normalized()
 	var want := _cruise
+	var far := _is_far()
 	_ignore = maxf(_ignore - delta, 0.0)
 	_sense_t -= delta
 	if _sense_t <= 0.0:
-		_sense_t = SENSE_INTERVAL
+		_sense_t = FAR_INTERVAL if far else SENSE_INTERVAL
 		_gap = _blocked_ahead(fwd)
 	elif _gap < INF:
 		_gap -= _speed * delta
@@ -446,10 +578,14 @@ func _physics_process(delta: float) -> void:
 		_stuck = 0.0
 	_speed = move_toward(_speed, want, (20.0 if want < _speed else 6.0) * delta)
 	position += fwd * _speed * delta
-	position.y = ground(height_fn, position.x, position.z)
+	_ground_t -= delta
+	if not far or _ground_t <= 0.0:
+		_ground_t = FAR_INTERVAL
+		position.y = ground(height_fn, position.x, position.z)
 	rotation.y = lerp_angle(rotation.y, atan2(-fwd.x, -fwd.z), minf(delta * 9.0, 1.0))
-	for w in _wheels:
-		w.rotate_x(-_speed * delta / 0.4)
+	if not far:
+		for w in _wheels:
+			w.rotate_x(-_speed * delta / 0.4)
 
 # ---------------------------------------------------------------- damage ---
 func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, source_type: String) -> Dictionary:

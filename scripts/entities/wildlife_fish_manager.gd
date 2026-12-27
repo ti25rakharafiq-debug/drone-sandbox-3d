@@ -2,6 +2,9 @@ class_name WildlifeFishManager
 extends Node3D
 
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
+const FAR_DISTANCE := 240.0
+const FAR_INTERVAL := 0.28
+const FISH_SLEEP_DISTANCE := 260.0
 
 class Beast extends Kit.Creature:
 	var area := Rect2()
@@ -9,6 +12,8 @@ class Beast extends Kit.Creature:
 	var legs: Array[Node3D] = []
 	var phase := 0.0
 	var deer := true
+	var far := false
+	var lod_acc := 0.0
 
 	func build(is_deer: bool) -> void:
 		deer = is_deer
@@ -43,6 +48,13 @@ class Beast extends Kit.Creature:
 		position = Vector3(p.x, Kit.ground(height_fn, p.x, p.z), p.z)
 
 	func alive_update(delta: float) -> void:
+		var step := delta
+		if far:
+			lod_acc += delta
+			if lod_acc < FAR_INTERVAL:
+				return
+			step = lod_acc
+		lod_acc = 0.0
 		var run := panic_time > 0.0
 		var to := goal - position
 		if run:
@@ -53,12 +65,14 @@ class Beast extends Kit.Creature:
 			return
 		var dir := to.normalized()
 		var v := 9.0 if run else 1.4
-		position += dir * v * delta
+		position += dir * v * step
 		position.x = clampf(position.x, area.position.x, area.end.x)
 		position.z = clampf(position.z, area.position.y, area.end.y)
 		position.y = Kit.ground(height_fn, position.x, position.z)
-		rotation.y = lerp_angle(rotation.y, atan2(-dir.x, -dir.z), minf(delta * 6.0, 1.0))
-		phase += delta * v * 3.0
+		rotation.y = lerp_angle(rotation.y, atan2(-dir.x, -dir.z), minf(step * 6.0, 1.0))
+		phase += step * v * 3.0
+		if far:
+			return
 		for i in legs.size():
 			legs[i].rotation.x = sin(phase + (PI if i == 1 or i == 2 else 0.0)) * 0.5
 
@@ -85,6 +99,8 @@ class Bird extends Kit.Creature:
 	var speed := 9.0
 	var phase := 0.0
 	var wings: Array[Node3D] = []
+	var far := false
+	var lod_acc := 0.0
 
 	var eagle := false
 
@@ -115,9 +131,18 @@ class Bird extends Kit.Creature:
 		rotation.y = atan2(sin(angle), -cos(angle))
 
 	func alive_update(delta: float) -> void:
-		angle += delta * speed * (2.0 if panic_time > 0.0 else 1.0) / radius
-		phase += delta * 8.0
+		var step := delta
+		if far:
+			lod_acc += delta
+			if lod_acc < FAR_INTERVAL:
+				return
+			step = lod_acc
+		lod_acc = 0.0
+		angle += step * speed * (2.0 if panic_time > 0.0 else 1.0) / radius
 		_orbit()
+		if far:
+			return
+		phase += step * 8.0
 		wings[0].rotation.z = -sin(phase) * 0.6
 		wings[1].rotation.z = sin(phase) * 0.6
 
@@ -167,6 +192,8 @@ class Fish extends Kit.Creature:
 var _animals: Array = []
 var _fish: Array = []
 var _scan := 0.0
+var _lake := Vector3.ZERO
+var _drone_cache := Kit.DroneCache.new()
 
 func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	for n in _animals + _fish:
@@ -182,6 +209,7 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	var surface := float(info.get("surface_y", 0.0))
 	var lake := Vector3(c.x, surface, c.y if c is Vector2 else c.z)
 	var lake_radius := float(info.get("radius", 170.0))
+	_lake = lake
 
 	for i in beast_count:
 		var b := Beast.new()
@@ -242,14 +270,25 @@ func _forest_rect(data: Variant) -> Rect2:
 	return fallback
 
 func _physics_process(delta: float) -> void:
-	var drone := Kit.find_drone(self)
+	var drone := _drone_cache.fetch(self)
 	_scan += delta
-	if drone and _scan >= 0.25:
+	if _scan >= 0.25:
 		_scan = 0.0
-		var p := drone.global_position
-		for n in _animals:
-			if n.global_position.distance_to(p) < 25.0:
-				n.panic(p, 4.0)
+		if drone:
+			var p := drone.global_position
+			for n in _animals:
+				var d: float = n.global_position.distance_to(p)
+				n.far = d > FAR_DISTANCE
+				if d < 25.0:
+					n.panic(p, 4.0)
+		else:
+			for n in _animals:
+				n.far = false
+	if drone:
+		var to_lake := drone.global_position - _lake
+		to_lake.y = 0.0
+		if to_lake.length_squared() > FISH_SLEEP_DISTANCE * FISH_SLEEP_DISTANCE:
+			return
 	_boids(delta, drone)
 
 func _boids(delta: float, drone: Node3D) -> void:
