@@ -1,19 +1,44 @@
 class_name TerrainChunkBuilder
 extends RefCounted
-# Terrain 2048x2048. sample_height() identik dengan permukaan mesh dan collision.
+# Terrain 3600x3600. sample_height() identik dengan permukaan mesh dan collision.
+# Ring dalam memakai sel 10 m, ring luar 20 m dengan sambungan tanpa celah.
 
-const WORLD_HALF: float = 1024.0
-const CELL: float = 8.0
-const GRID: int = 256
-const CHUNKS: int = 8
+const Layout := preload("res://scripts/world/biome_layout.gd")
+
+const WORLD_HALF: float = 1800.0
+const CELL: float = 10.0
+const GRID: int = 360
+const CHUNKS: int = 10
+const CHUNK_SIZE: float = 360.0
+const FINE_CELLS: int = 36
+const COARSE_CELLS: int = 18
+const FINE_RADIUS: float = 1000.0
+const NORMAL_STEP: float = 10.0
 const CITY_HEIGHT: float = 2.0
 const MILITARY_HEIGHT: float = 4.0
-const LAKE_CENTER: Vector2 = Vector2(-480.0, 320.0)
-const LAKE_RADIUS: float = 170.0
-const DESERT_RECT: Rect2 = Rect2(320.0, -760.0, 460.0, 460.0)
-const DESERT_CAMP: Vector2 = Vector2(550.0, -530.0)
+const LAKE_CENTER: Vector2 = Layout.LAKE_CENTER
+const LAKE_RADIUS: float = Layout.LAKE_RADIUS
+const DESERT_RECT: Rect2 = Layout.DESERT_RECT
+const DESERT_CAMP: Vector2 = Layout.DESERT_CAMP
 const SAND_TEX_SIZE: int = 256
-# COLOR.a = bobot pasir, sehingga detail hanya muncul di gurun.
+const ROAD_FLAT: float = 18.0
+const ROAD_BLEND: float = 58.0
+const ROAD_SAMPLE: float = 40.0
+const VISIBLE_END: float = 3400.0
+
+const PALETTE: Dictionary = {
+	"city": Color(0.37, 0.39, 0.32),
+	"suburb": Color(0.37, 0.48, 0.26),
+	"rural": Color(0.34, 0.52, 0.21),
+	"forest": Color(0.13, 0.27, 0.11),
+	"savanna": Color(0.56, 0.51, 0.23),
+	"desert": Color(0.68, 0.51, 0.31),
+	"wetland": Color(0.29, 0.29, 0.17),
+	"lake": Color(0.55, 0.48, 0.32),
+	"military": Color(0.47, 0.45, 0.39),
+}
+
+# COLOR.a = bobot pasir: riak gurun di alpha tinggi, butiran tanah/rumput di alpha rendah.
 const TERRAIN_SHADER: String = """
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
@@ -31,16 +56,17 @@ void vertex() {
 
 void fragment() {
 	float sand = COLOR.a;
-	vec3 fine = texture(sand_detail, world_xz / 6.0).rgb;
-	float broad = texture(sand_detail, world_xz.yx / 47.0).b;
-	float grain = (0.76 + fine.b * 0.48) * (0.90 + broad * 0.20);
-	ALBEDO = COLOR.rgb * mix(1.0, grain, sand);
+	vec4 fine = texture(sand_detail, world_xz / 6.0);
+	vec4 broad = texture(sand_detail, world_xz.yx / 47.0);
+	float soil = (0.80 + fine.a * 0.40) * (0.88 + broad.a * 0.24);
+	float dune = (0.76 + fine.b * 0.48) * (0.90 + broad.b * 0.20);
+	ALBEDO = COLOR.rgb * mix(soil, dune, sand);
 	vec2 slope = fine.rg * 2.0 - 1.0;
 	float near_fade = 1.0 - smoothstep(60.0, 220.0, length(VERTEX));
 	vec3 bump = (VIEW_MATRIX * vec4(slope.x, 0.0, slope.y, 0.0)).xyz;
-	NORMAL = normalize(NORMAL + bump * sand * near_fade * 0.45);
+	NORMAL = normalize(NORMAL + bump * near_fade * mix(0.12, 0.45, sand));
 	ROUGHNESS = 0.95;
-	SPECULAR = mix(0.5, 0.15, sand);
+	SPECULAR = mix(0.25, 0.15, sand);
 }
 """
 
@@ -48,10 +74,14 @@ static var _sand_tex: ImageTexture
 
 var _seed: int = 0
 var _ready: bool = false
-var _heights: PackedFloat32Array = PackedFloat32Array()
+var _chunks: Array[PackedFloat32Array] = []
 var _base_noise: FastNoiseLite
 var _hill_noise: FastNoiseLite
 var _peak_noise: FastNoiseLite
+var _seg_a: PackedVector2Array = PackedVector2Array()
+var _seg_b: PackedVector2Array = PackedVector2Array()
+var _seg_ha: PackedFloat32Array = PackedFloat32Array()
+var _seg_hb: PackedFloat32Array = PackedFloat32Array()
 
 
 static func river_x(z: float) -> float:
@@ -59,12 +89,12 @@ static func river_x(z: float) -> float:
 
 
 static func river_distance(x: float, z: float) -> float:
-	if z < 430.0:
+	if z < LAKE_CENTER.y + LAKE_RADIUS * 0.65:
 		return 1.0e9
 	return absf(x - river_x(z))
 
 
-# Tekstur seamless: RG = kemiringan riak, B = terang butiran. Dibuat sekali.
+# RG = kemiringan riak, B = butiran pasir, A = butiran tanah/rumput. Dibuat sekali.
 static func _sand_texture() -> ImageTexture:
 	if _sand_tex != null:
 		return _sand_tex
@@ -73,8 +103,12 @@ static func _sand_texture() -> ImageTexture:
 	rng.seed = 90210
 	var height: PackedFloat32Array = PackedFloat32Array()
 	var tone: PackedFloat32Array = PackedFloat32Array()
+	var lattice: PackedFloat32Array = PackedFloat32Array()
 	height.resize(size * size)
 	tone.resize(size * size)
+	lattice.resize(64 * 64)
+	for i in range(64 * 64):
+		lattice[i] = rng.randf()
 	for y in range(size):
 		var v: float = float(y) / float(size)
 		for x in range(size):
@@ -85,16 +119,26 @@ static func _sand_texture() -> ImageTexture:
 			height[y * size + x] = ripple * 0.9 + grain * 0.35
 			tone[y * size + x] = clampf(0.5 + ripple * 0.12 + grain * 0.6, 0.0, 1.0)
 	var data: PackedByteArray = PackedByteArray()
-	data.resize(size * size * 3)
+	data.resize(size * size * 4)
 	for y in range(size):
 		for x in range(size):
 			var dx: float = height[y * size + (x + 1) % size] - height[y * size + (x + size - 1) % size]
 			var dy: float = height[((y + 1) % size) * size + x] - height[((y + size - 1) % size) * size + x]
-			var i: int = (y * size + x) * 3
+			var gx: float = float(x) / 4.0
+			var gy: float = float(y) / 4.0
+			var x0: int = int(gx)
+			var y0: int = int(gy)
+			var x1: int = (x0 + 1) % 64
+			var y1: int = (y0 + 1) % 64
+			var top: float = lerpf(lattice[y0 * 64 + x0], lattice[y0 * 64 + x1], gx - float(x0))
+			var bottom: float = lerpf(lattice[y1 * 64 + x0], lattice[y1 * 64 + x1], gx - float(x0))
+			var clump: float = clampf(lerpf(top, bottom, gy - float(y0)) * 0.7 + rng.randf() * 0.3, 0.0, 1.0)
+			var i: int = (y * size + x) * 4
 			data[i] = int(clampf(0.5 - dx * 0.6, 0.0, 1.0) * 255.0)
 			data[i + 1] = int(clampf(0.5 - dy * 0.6, 0.0, 1.0) * 255.0)
 			data[i + 2] = int(tone[y * size + x] * 255.0)
-	var img: Image = Image.create_from_data(size, size, false, Image.FORMAT_RGB8, data)
+			data[i + 3] = int(clump * 255.0)
+	var img: Image = Image.create_from_data(size, size, false, Image.FORMAT_RGBA8, data)
 	img.generate_mipmaps()
 	_sand_tex = ImageTexture.create_from_image(img)
 	return _sand_tex
@@ -102,17 +146,7 @@ static func _sand_texture() -> ImageTexture:
 
 func sample_height(x: float, z: float, world_seed: int) -> float:
 	_ensure(world_seed)
-	var gx: float = clampf((x + WORLD_HALF) / CELL, 0.0, float(GRID) - 0.001)
-	var gz: float = clampf((z + WORLD_HALF) / CELL, 0.0, float(GRID) - 0.001)
-	var ix: int = int(gx)
-	var iz: int = int(gz)
-	var fx: float = gx - float(ix)
-	var fz: float = gz - float(iz)
-	if fx + fz <= 1.0:
-		var h00: float = _grid_h(ix, iz)
-		return h00 + (_grid_h(ix + 1, iz) - h00) * fx + (_grid_h(ix, iz + 1) - h00) * fz
-	var h11: float = _grid_h(ix + 1, iz + 1)
-	return h11 + (_grid_h(ix, iz + 1) - h11) * (1.0 - fx) + (_grid_h(ix + 1, iz) - h11) * (1.0 - fz)
+	return _lookup(x, z)
 
 
 func sample_normal(x: float, z: float, world_seed: int) -> Vector3:
@@ -125,15 +159,17 @@ func sample_normal(x: float, z: float, world_seed: int) -> Vector3:
 
 
 func get_zone_at(x: float, z: float) -> String:
-	if Vector2(x, z).distance_to(LAKE_CENTER) <= LAKE_RADIUS or river_distance(x, z) <= 26.0:
+	var p: Vector2 = Vector2(x, z)
+	if p.distance_to(LAKE_CENTER) <= LAKE_RADIUS or river_distance(x, z) <= 26.0:
 		return "lake"
-	if x >= 300.0 and x <= 660.0 and z >= 160.0 and z <= 520.0:
+	if Layout.MILITARY_RECT.has_point(p):
 		return "military"
-	if DESERT_RECT.has_point(Vector2(x, z)):
+	if DESERT_RECT.has_point(p):
 		return "desert"
-	if absf(x) <= 260.0 and absf(z) <= 260.0:
+	if (absf(x) <= 260.0 and absf(z) <= 260.0) or float(Layout.get_city_density(x, z)) > 0.5:
 		return "city"
-	if z < -300.0 or x < -300.0:
+	var w: Dictionary = Layout.get_weights(x, z)
+	if float(w.get("forest", 0.0)) > 0.45:
 		return "forest"
 	return "plains"
 
@@ -157,13 +193,17 @@ func _ensure(world_seed: int) -> void:
 	if _ready and world_seed == _seed:
 		return
 	_seed = world_seed
-	_base_noise = _make_noise(world_seed, 0.006, 3)
-	_hill_noise = _make_noise(world_seed + 11, 0.0045, 4)
-	_peak_noise = _make_noise(world_seed + 29, 0.0032, 4)
-	_heights.resize((GRID + 1) * (GRID + 1))
-	for iz in range(GRID + 1):
-		for ix in range(GRID + 1):
-			_heights[iz * (GRID + 1) + ix] = _raw_height(-WORLD_HALF + ix * CELL, -WORLD_HALF + iz * CELL)
+	_base_noise = _make_noise(world_seed, 0.0042, 3)
+	_hill_noise = _make_noise(world_seed + 11, 0.0030, 4)
+	_peak_noise = _make_noise(world_seed + 29, 0.0022, 4)
+	_build_roads()
+	_chunks.clear()
+	for cz in range(CHUNKS):
+		for cx in range(CHUNKS):
+			_chunks.append(_chunk_heights(cx, cz))
+	for cz in range(CHUNKS):
+		for cx in range(CHUNKS):
+			_stitch(cx, cz)
 	_ready = true
 
 
@@ -176,102 +216,282 @@ func _make_noise(s: int, freq: float, octaves: int) -> FastNoiseLite:
 	return n
 
 
-func _grid_h(ix: int, iz: int) -> float:
-	return _heights[clampi(iz, 0, GRID) * (GRID + 1) + clampi(ix, 0, GRID)]
+func _chunk_center(cx: int, cz: int) -> Vector2:
+	return Vector2(-WORLD_HALF + (cx + 0.5) * CHUNK_SIZE, -WORLD_HALF + (cz + 0.5) * CHUNK_SIZE)
 
 
-func _rect_distance(x: float, z: float, x0: float, x1: float, z0: float, z1: float) -> float:
-	var dx: float = maxf(maxf(x0 - x, x - x1), 0.0)
-	var dz: float = maxf(maxf(z0 - z, z - z1), 0.0)
+func _cells_for(cx: int, cz: int) -> int:
+	var c: Vector2 = _chunk_center(cx, cz)
+	return FINE_CELLS if maxf(absf(c.x), absf(c.y)) < FINE_RADIUS else COARSE_CELLS
+
+
+func _chunk_heights(cx: int, cz: int) -> PackedFloat32Array:
+	var cells: int = _cells_for(cx, cz)
+	var step: float = CHUNK_SIZE / float(cells)
+	var x0: float = -WORLD_HALF + cx * CHUNK_SIZE
+	var z0: float = -WORLD_HALF + cz * CHUNK_SIZE
+	var near: PackedInt32Array = _segments_near(Rect2(x0, z0, CHUNK_SIZE, CHUNK_SIZE).grow(ROAD_BLEND))
+	var out: PackedFloat32Array = PackedFloat32Array()
+	out.resize((cells + 1) * (cells + 1))
+	for j in range(cells + 1):
+		for i in range(cells + 1):
+			out[j * (cells + 1) + i] = _raw_height(x0 + i * step, z0 + j * step, near)
+	return out
+
+
+# Tepi chunk halus yang bersebelahan dengan chunk kasar dibuat lurus agar tidak retak.
+func _stitch(cx: int, cz: int) -> void:
+	if _cells_for(cx, cz) != FINE_CELLS:
+		return
+	var h: PackedFloat32Array = _chunks[cz * CHUNKS + cx]
+	var n: int = FINE_CELLS + 1
+	var sides: Array = [
+		[Vector2i(0, -1), 0, 1],
+		[Vector2i(0, 1), FINE_CELLS * n, 1],
+		[Vector2i(-1, 0), 0, n],
+		[Vector2i(1, 0), FINE_CELLS, n],
+	]
+	for side: Array in sides:
+		var offset: Vector2i = side[0]
+		var nx: int = cx + offset.x
+		var nz: int = cz + offset.y
+		if nx < 0 or nz < 0 or nx >= CHUNKS or nz >= CHUNKS:
+			continue
+		if _cells_for(nx, nz) != COARSE_CELLS:
+			continue
+		var start: int = side[1]
+		var stride: int = side[2]
+		for i in range(1, FINE_CELLS, 2):
+			var k: int = start + i * stride
+			h[k] = (h[k - stride] + h[k + stride]) * 0.5
+	_chunks[cz * CHUNKS + cx] = h
+
+
+func _lookup(x: float, z: float) -> float:
+	var px: float = clampf(x + WORLD_HALF, 0.0, WORLD_HALF * 2.0 - 0.001)
+	var pz: float = clampf(z + WORLD_HALF, 0.0, WORLD_HALF * 2.0 - 0.001)
+	var cx: int = int(px / CHUNK_SIZE)
+	var cz: int = int(pz / CHUNK_SIZE)
+	var cells: int = _cells_for(cx, cz)
+	var step: float = CHUNK_SIZE / float(cells)
+	var gx: float = (px - cx * CHUNK_SIZE) / step
+	var gz: float = (pz - cz * CHUNK_SIZE) / step
+	var ix: int = mini(int(gx), cells - 1)
+	var iz: int = mini(int(gz), cells - 1)
+	var fx: float = gx - float(ix)
+	var fz: float = gz - float(iz)
+	var index: int = cz * CHUNKS + cx
+	var a: int = iz * (cells + 1) + ix
+	var c: int = a + cells + 1
+	if fx + fz <= 1.0:
+		var h00: float = _chunks[index][a]
+		return h00 + (_chunks[index][a + 1] - h00) * fx + (_chunks[index][c] - h00) * fz
+	var h11: float = _chunks[index][c + 1]
+	return h11 + (_chunks[index][c] - h11) * (1.0 - fx) + (_chunks[index][a + 1] - h11) * (1.0 - fz)
+
+
+func _rect_distance(x: float, z: float, r: Rect2) -> float:
+	var dx: float = maxf(maxf(r.position.x - x, x - r.end.x), 0.0)
+	var dz: float = maxf(maxf(r.position.y - z, z - r.end.y), 0.0)
 	return Vector2(dx, dz).length()
 
 
+func _city_distance(x: float, z: float) -> float:
+	var box: float = _rect_distance(x, z, Rect2(-268.0, -268.0, 536.0, 536.0))
+	var ring: float = maxf(Vector2(x, z).distance_to(Layout.CITY_CENTER) - Layout.CITY_MID_RADIUS, 0.0)
+	return minf(box, ring)
+
+
 func _dune_height(x: float, z: float) -> float:
-	var warp: float = _base_noise.get_noise_2d(x, z) * 28.0
-	var wave: float = 1.0 - absf(sin((x * 0.8 + z * 0.5 + warp) / 26.0))
+	var warp: float = _base_noise.get_noise_2d(x, z) * 34.0
+	var wave: float = 1.0 - absf(sin((x * 0.8 + z * 0.5 + warp) / 34.0))
 	var swell: float = _hill_noise.get_noise_2d(x * 1.5, z * 1.5) * 0.5 + 0.5
-	var h: float = 4.0 + wave * wave * 9.0 + swell * 7.0
+	var h: float = 4.0 + wave * wave * 9.0 + swell * 8.0
 	# Lapangan rata untuk tenda dan target latihan
 	var camp_d: float = Vector2(x, z).distance_to(DESERT_CAMP)
-	return lerpf(7.0, h, smoothstep(55.0, 95.0, camp_d))
+	return lerpf(7.0, h, smoothstep(70.0, 130.0, camp_d))
 
 
-func _raw_height(x: float, z: float) -> float:
+# Tinggi dasar sebelum jalan, danau, dan sungai.
+func _base_height(x: float, z: float) -> float:
 	var h: float = maxf(3.0 + _base_noise.get_noise_2d(x, z) * 3.0, 0.8)
 
-	# Perbukitan utara dan barat
-	var hill_mask: float = maxf(smoothstep(270.0, 420.0, -z), smoothstep(280.0, 440.0, -x))
-	var hill: float = 5.0 + (_hill_noise.get_noise_2d(x, z) * 0.5 + 0.5) * 36.0
-	h = lerpf(h, hill, hill_mask)
+	var hill_mask: float = maxf(smoothstep(460.0, 720.0, -z), smoothstep(480.0, 760.0, -x))
+	if hill_mask > 0.0:
+		var hill: float = 5.0 + (_hill_noise.get_noise_2d(x, z) * 0.5 + 0.5) * 40.0
+		h = lerpf(h, hill, hill_mask)
 
-	# Pegunungan di utara
-	var mountain_mask: float = smoothstep(350.0, 680.0, -z)
+	var mountain_mask: float = smoothstep(650.0, 1200.0, -z)
 	if mountain_mask > 0.0:
 		var ridge: float = 1.0 - absf(_peak_noise.get_noise_2d(x, z))
-		h = minf(h + pow(ridge, 3.0) * 115.0 * mountain_mask, 140.0)
+		h = minf(h + pow(ridge, 3.0) * 120.0 * mountain_mask, 150.0)
 
-	# Gurun menimpa pegunungan, dengan tepi transisi 70 m
-	var desert_d: float = _rect_distance(x, z, DESERT_RECT.position.x, DESERT_RECT.end.x, DESERT_RECT.position.y, DESERT_RECT.end.y)
-	if desert_d < 70.0:
-		h = lerpf(_dune_height(x, z), h, smoothstep(0.0, 70.0, desert_d))
+	var desert_d: float = _rect_distance(x, z, DESERT_RECT)
+	if desert_d < 140.0:
+		h = lerpf(_dune_height(x, z), h, smoothstep(0.0, 140.0, desert_d))
 
-	# Plateau kota dan base militer
-	var city_d: float = _rect_distance(x, z, -268.0, 268.0, -268.0, 268.0)
-	h = lerpf(CITY_HEIGHT, h, smoothstep(0.0, 90.0, city_d))
-	var mil_d: float = _rect_distance(x, z, 292.0, 668.0, 152.0, 528.0)
-	h = lerpf(MILITARY_HEIGHT, h, smoothstep(0.0, 80.0, mil_d))
+	h = lerpf(CITY_HEIGHT, h, smoothstep(0.0, 140.0, _city_distance(x, z)))
+	var mil_d: float = _rect_distance(x, z, Layout.MILITARY_RECT.grow(8.0))
+	return lerpf(MILITARY_HEIGHT, h, smoothstep(0.0, 110.0, mil_d))
 
-	# Lembah sungai ke selatan
+
+func _raw_height(x: float, z: float, near: PackedInt32Array) -> float:
+	var h: float = _base_height(x, z)
+
+	# Ratakan koridor jalan mengikuti profil yang sudah dihaluskan
+	if not near.is_empty():
+		var p: Vector2 = Vector2(x, z)
+		var total: float = 0.0
+		var summed: float = 0.0
+		var strongest: float = 0.0
+		for s: int in near:
+			var a: Vector2 = _seg_a[s]
+			var ab: Vector2 = _seg_b[s] - a
+			var t: float = clampf((p - a).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+			var d: float = p.distance_to(a + ab * t)
+			if d >= ROAD_BLEND:
+				continue
+			var w: float = 1.0 - smoothstep(ROAD_FLAT, ROAD_BLEND, d)
+			var weight: float = w * w / (1.0 + d * 0.1)
+			total += weight
+			summed += weight * lerpf(_seg_ha[s], _seg_hb[s], t)
+			strongest = maxf(strongest, w)
+		if total > 0.00001:
+			h = lerpf(h, summed / total, strongest)
+
 	var rd: float = river_distance(x, z)
-	if rd < 110.0:
-		h = lerpf(minf(h, 3.0), h, smoothstep(30.0, 110.0, rd))
+	if rd < 130.0:
+		h = lerpf(minf(h, 3.0), h, smoothstep(34.0, 130.0, rd))
 
-	# Cekungan danau: dasar -8 m, tepi sedikit di atas air
-	var d: float = Vector2(x, z).distance_to(LAKE_CENTER)
-	if d < 196.0:
-		h = lerpf(-8.0, 0.6, smoothstep(155.0, 196.0, d))
-	elif d < 320.0:
-		h = lerpf(0.6, h, smoothstep(196.0, 320.0, d))
+	# Danau: dasar -8 m, shelf dangkal melandai, lalu pantai
+	var t_lake: float = Vector2(x, z).distance_to(LAKE_CENTER) / maxf(LAKE_RADIUS, 1.0)
+	if t_lake < 0.62:
+		h = -8.0
+	elif t_lake < 0.90:
+		h = lerpf(-8.0, -1.2, smoothstep(0.62, 0.90, t_lake))
+	elif t_lake < 1.10:
+		h = lerpf(-1.2, 0.7, smoothstep(0.90, 1.10, t_lake))
+	elif t_lake < 1.80:
+		h = lerpf(0.7, h, smoothstep(1.10, 1.80, t_lake))
 
 	if rd < 34.0:
 		h = minf(h, lerpf(-4.0, h, smoothstep(10.0, 34.0, rd)))
 
-	# Kunci ulang plateau kota setelah blending tepi danau
+	var city_d: float = _city_distance(x, z)
 	if city_d < 24.0:
 		h = lerpf(CITY_HEIGHT, h, smoothstep(0.0, 24.0, city_d))
 	return h
 
 
+func _build_roads() -> void:
+	_seg_a.clear()
+	_seg_b.clear()
+	_seg_ha.clear()
+	_seg_hb.clear()
+	_collect_roads(Layout.get_highways())
+
+
+# Menerima polyline Vector2/Vector3, array bersarang, atau Dictionary.
+func _collect_roads(item: Variant) -> void:
+	if item is Dictionary:
+		var d: Dictionary = item
+		if d.has("points"):
+			_collect_roads(d["points"])
+			return
+		for keys: Array in [["from", "to"], ["a", "b"], ["start", "end"]]:
+			if d.has(keys[0]) and d.has(keys[1]):
+				_collect_roads([d[keys[0]], d[keys[1]]])
+				return
+		return
+	if not (item is Array or item is PackedVector2Array or item is PackedVector3Array):
+		return
+	var points: PackedVector2Array = PackedVector2Array()
+	for element: Variant in item:
+		if element is Vector2:
+			points.append(element)
+		elif element is Vector3:
+			points.append(Vector2(element.x, element.z))
+		else:
+			_collect_roads(element)
+	if points.size() >= 2:
+		_add_road(points)
+
+
+func _add_road(points: PackedVector2Array) -> void:
+	var dense: PackedVector2Array = PackedVector2Array([points[0]])
+	for i in range(points.size() - 1):
+		var count: int = maxi(1, ceili(points[i].distance_to(points[i + 1]) / ROAD_SAMPLE))
+		for k in range(1, count + 1):
+			dense.append(points[i].lerp(points[i + 1], float(k) / float(count)))
+	var raw: PackedFloat32Array = PackedFloat32Array()
+	for p: Vector2 in dense:
+		raw.append(maxf(_base_height(p.x, p.y), 1.2))
+	var smooth: PackedFloat32Array = PackedFloat32Array()
+	for i in range(dense.size()):
+		var reach: int = mini(4, mini(i, dense.size() - 1 - i))
+		var total: float = 0.0
+		for k in range(i - reach, i + reach + 1):
+			total += raw[k]
+		smooth.append(total / float(reach * 2 + 1))
+	for i in range(dense.size() - 1):
+		_seg_a.append(dense[i])
+		_seg_b.append(dense[i + 1])
+		_seg_ha.append(smooth[i])
+		_seg_hb.append(smooth[i + 1])
+
+
+func _segments_near(area: Rect2) -> PackedInt32Array:
+	var out: PackedInt32Array = PackedInt32Array()
+	for i in range(_seg_a.size()):
+		var box: Rect2 = Rect2(_seg_a[i], Vector2.ZERO).expand(_seg_b[i]).grow(0.5)
+		if area.intersects(box):
+			out.append(i)
+	return out
+
+
 func _color_for(x: float, z: float, h: float, n: Vector3) -> Color:
-	if h < -0.5:
-		return Color(0.45, 0.40, 0.28)
-	if h < 1.2:
-		return Color(0.82, 0.74, 0.50)
-	var shade: float = _hill_noise.get_noise_2d(x * 3.0, z * 3.0) * 0.05
-	if DESERT_RECT.grow(35.0).has_point(Vector2(x, z)):
-		var light: float = clampf((h - 4.0) / 18.0, 0.0, 1.0)
-		var patch: float = clampf(_hill_noise.get_noise_2d(x * 9.0, z * 9.0) + 0.5, 0.0, 1.0)
-		return Color(0.56, 0.39, 0.22).lerp(Color(0.74, 0.54, 0.31), light * 0.6 + patch * 0.4)
-	if h > 100.0 and n.y > 0.55:
-		return Color(0.94, 0.95, 0.98)
-	if n.y < 0.78 or h > 90.0:
-		return Color(0.45, 0.44, 0.43)
-	if absf(x) <= 268.0 and absf(z) <= 268.0:
-		return Color(0.38, 0.46, 0.34)
-	if z < -300.0 or x < -300.0:
-		return Color(0.17 + shade, 0.36 + shade, 0.15)
-	return Color(0.33 + shade, 0.52 + shade, 0.22)
+	var weights: Dictionary = Layout.get_weights(x, z)
+	var color: Color = Color(0.0, 0.0, 0.0)
+	var total: float = 0.0
+	for key: String in PALETTE:
+		var w: float = maxf(float(weights.get(key, 0.0)), 0.0)
+		var tint: Color = PALETTE[key]
+		color.r += tint.r * w
+		color.g += tint.g * w
+		color.b += tint.b * w
+		total += w
+	if total > 0.001:
+		color = Color(color.r / total, color.g / total, color.b / total)
+	else:
+		color = PALETTE["rural"]
+
+	var road: float = clampf(float(Layout.get_road_factor(x, z)), 0.0, 1.0)
+	color = color.lerp(Color(0.23, 0.23, 0.23), road * 0.85)
+
+	var near_water: bool = Vector2(x, z).distance_to(LAKE_CENTER) < LAKE_RADIUS * 1.8 or river_distance(x, z) < 110.0
+	if near_water:
+		color = color.lerp(Color(0.66, 0.58, 0.39), 1.0 - smoothstep(0.6, 1.9, h))
+		color = color.lerp(Color(0.33, 0.29, 0.19), 1.0 - smoothstep(-2.5, 0.0, h))
+
+	color = color.lerp(Color(0.45, 0.44, 0.42), (1.0 - smoothstep(0.72, 0.88, n.y)) * (1.0 - _sand_weight(x, z, h) * 0.7))
+	color = color.lerp(Color(0.92, 0.93, 0.96), smoothstep(96.0, 122.0, h) * smoothstep(0.50, 0.68, n.y))
+
+	var broad: float = _hill_noise.get_noise_2d(x * 2.3, z * 2.3) * 0.11
+	var fine: float = _base_noise.get_noise_2d(x * 9.0, z * 9.0) * 0.07
+	var shade: float = 1.0 + broad + fine
+	return Color(clampf(color.r * shade, 0.0, 1.0), clampf(color.g * shade, 0.0, 1.0), clampf(color.b * shade, 0.0, 1.0))
 
 
 func _sand_weight(x: float, z: float, h: float) -> float:
-	if h < 1.2:
-		return 0.0
-	var d: float = _rect_distance(x, z, DESERT_RECT.position.x, DESERT_RECT.end.x, DESERT_RECT.position.y, DESERT_RECT.end.y)
-	return 1.0 - smoothstep(20.0, 35.0, d)
+	var d: float = _rect_distance(x, z, DESERT_RECT)
+	return (1.0 - smoothstep(0.0, 110.0, d)) * smoothstep(0.6, 1.6, h)
 
 
 func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
-	var cells: int = 32
+	var cells: int = _cells_for(cx, cz)
+	var step: float = CHUNK_SIZE / float(cells)
+	var center: Vector2 = _chunk_center(cx, cz)
+	var heights: PackedFloat32Array = _chunks[cz * CHUNKS + cx]
 	var verts: PackedVector3Array = PackedVector3Array()
 	var normals: PackedVector3Array = PackedVector3Array()
 	var colors: PackedColorArray = PackedColorArray()
@@ -280,15 +500,14 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 	var high: float = -1.0e9
 	for j in range(cells + 1):
 		for i in range(cells + 1):
-			var ix: int = cx * cells + i
-			var iz: int = cz * cells + j
-			var x: float = -WORLD_HALF + ix * CELL
-			var z: float = -WORLD_HALF + iz * CELL
-			var h: float = _grid_h(ix, iz)
-			var n: Vector3 = Vector3(_grid_h(ix - 1, iz) - _grid_h(ix + 1, iz), 2.0 * CELL, _grid_h(ix, iz - 1) - _grid_h(ix, iz + 1)).normalized()
+			var x: float = -WORLD_HALF + cx * CHUNK_SIZE + i * step
+			var z: float = -WORLD_HALF + cz * CHUNK_SIZE + j * step
+			var h: float = heights[j * (cells + 1) + i]
+			var e: float = NORMAL_STEP
+			var n: Vector3 = Vector3(_lookup(x - e, z) - _lookup(x + e, z), 2.0 * e, _lookup(x, z - e) - _lookup(x, z + e)).normalized()
 			low = minf(low, h)
 			high = maxf(high, h)
-			verts.append(Vector3(x, h, z))
+			verts.append(Vector3(x - center.x, h, z - center.y))
 			normals.append(n)
 			var color: Color = _color_for(x, z, h, n)
 			color.a = _sand_weight(x, z, h)
@@ -316,12 +535,15 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 
 	var body: StaticBody3D = StaticBody3D.new()
 	body.name = "Chunk_%d_%d" % [cx, cz]
+	body.position = Vector3(center.x, 0.0, center.y)
 	body.collision_layer = 1
 	body.collision_mask = 0
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = mesh
-	# Chunk yang nyaris rata tidak perlu ikut pass bayangan.
-	if high - low < 8.0:
+	mi.visibility_range_end = VISIBLE_END
+	mi.visibility_range_end_margin = 100.0
+	# Chunk ring luar atau nyaris rata tidak perlu ikut pass bayangan.
+	if cells == COARSE_CELLS or high - low < 8.0:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var shape: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
