@@ -13,8 +13,11 @@ func _run() -> void:
         _smoke()
         _test_contract()
         _test_v2()
+        _test_v25()
+        _test_terrain_heights()
         _test_hud()
         await _test_flight()
+        await _test_floor_guard()
     for e in errors:
         printerr("FAIL: " + e)
     for s in skips:
@@ -309,6 +312,30 @@ func _test_flight() -> void:
     drone.free()
     floor_body.free()
 
+# Drone diteleport ke bawah "terrain" harus terangkat lalu diam tanpa memantul.
+func _test_floor_guard() -> void:
+    var chunk := StaticBody3D.new()
+    chunk.name = "Chunk_test"
+    var shape := CollisionShape3D.new()
+    var box := BoxShape3D.new()
+    box.size = Vector3(20, 1, 20)
+    shape.shape = box
+    chunk.add_child(shape)
+    chunk.position = Vector3(1000, -300.5, 1000)
+    root.add_child(chunk)
+    await physics_frame
+
+    var drone = load("res://scripts/physics/drone_physics_body.gd").new()
+    drone.position = Vector3(1000, -305, 1000)
+    root.add_child(drone)
+    for i in 120:
+        await physics_frame
+    var y: float = drone.global_position.y
+    if y < -300.05 or y > -299.8:
+        errors.append("Pengaman tanah gagal: y=%.3f (harap sekitar -300)" % y)
+    drone.free()
+    chunk.free()
+
 # Hanya mencetak keadaan; tidak memengaruhi hasil lulus/gagal.
 func _diag_pitch(label: String, drone, fc) -> void:
     var b: Basis = drone.global_transform.basis.orthonormalized()
@@ -335,7 +362,9 @@ func _test_v2() -> void:
     var found := {}
     _index_scripts("res://scripts", found)
     var wanted := {
-        "biome_layout": ["warp_noise", "get_city_density", "get_weights", "get_zone_name", "get_road_factor", "get_highways"],
+        "biome_layout": ["warp_noise", "get_city_density", "get_weights", "get_zone_name", "get_road_factor", "get_highways", "get_road_info"],
+        "city_parks_props": ["build_park_decor"],
+        "camera_rig": ["add_shake", "set_blast_focus", "is_in_forward_cone", "get_cam_pos"],
         "explosion_fx": ["spawn_target_blast", "spawn_scorch_decal", "spawn_smoke_column"],
         "impact_damage_system": ["trigger_payload_blast"],
         "tank_actor": ["on_blast_hit"], "destructible_building": ["on_blast_hit"], "vehicle_actor": ["on_blast_hit"],
@@ -343,7 +372,7 @@ func _test_v2() -> void:
         "drone_mesh_builder": ["update_visuals"],
         "city_builder": [], "forest_water_builder": [], "desert_zone_builder": [], "terrain_chunk_builder": [],
         "world_manager": [], "procedural_audio": [], "flight_world_main": [],
-        "drone_physics_body": ["detonate_reset", "restore_from_wreck"], "controller_hud": ["update_telemetry"],
+        "drone_physics_body": ["detonate_reset", "restore_from_wreck", "set_terrain_sampler"], "controller_hud": ["update_telemetry"],
     }
     for file_name: String in wanted:
         if not found.has(file_name):
@@ -362,6 +391,66 @@ func _test_v2() -> void:
                 if m.is_empty() or not (int(m.flags) & METHOD_FLAG_STATIC):
                     errors.append("ExplosionFx: static %s hilang" % method_name)
         print("INFO: %s: load OK" % file_name)
+
+# Uji perilaku kontrak V2.5: jalan, landmark, dan helper ExplosionFx.
+func _test_v25() -> void:
+    var layout: Script = _get_script("res://scripts/world/biome_layout.gd")
+    if layout != null:
+        var roads: Variant = layout.call("get_highways")
+        if not (roads is Array) or roads.is_empty():
+            errors.append("BiomeLayout: get_highways kosong")
+        if _method(layout, "get_road_info").is_empty():
+            print("WARN: BiomeLayout.get_road_info belum ada")
+        else:
+            for at in [Vector2.ZERO, Vector2(-240, 0), Vector2(1500, 1500)]:
+                var info: Variant = layout.call("get_road_info", at.x, at.y)
+                if not (info is Dictionary) or not info.has_all(["factor", "width", "is_highway", "is_dirt", "dir"]):
+                    errors.append("BiomeLayout: get_road_info tidak lengkap di %s" % str(at))
+                    continue
+                var factor: float = float(info["factor"])
+                if not is_finite(factor) or factor < 0.0 or factor > 1.0 or not (info["dir"] is Vector2):
+                    errors.append("BiomeLayout: nilai get_road_info salah di %s" % str(at))
+        var consts: Dictionary = layout.get_script_constant_map()
+        for key in ["PYRAMID_CENTER", "OASIS_CENTER", "CANDI_CENTER", "MILITARY_GATE", "LAKE_BEACH"]:
+            if not consts.has(key):
+                print("WARN: BiomeLayout belum punya " + key)
+                continue
+            var p: Variant = consts[key]
+            if not (p is Vector2) or not p.is_finite() or maxf(absf(p.x), absf(p.y)) > 1800.0:
+                errors.append("BiomeLayout: landmark %s tidak valid" % key)
+
+    var fx: Script = _get_script("res://scripts/combat/explosion_fx.gd")
+    if fx == null:
+        return
+    var mat: Variant = fx.call("make_mat", Color(1, 0.5, 0.1), false, false)
+    if not (mat is StandardMaterial3D):
+        errors.append("ExplosionFx: make_mat tidak mengembalikan StandardMaterial3D")
+    var particles: Variant = fx.call("make_particles", 4, 0.5, 0.1, Color.WHITE, false)
+    if not (particles is CPUParticles3D):
+        errors.append("ExplosionFx: make_particles tidak mengembalikan CPUParticles3D")
+    if particles is Node:
+        particles.free()
+
+# Hanya data tinggi (tanpa membangun mesh).
+func _test_terrain_heights() -> void:
+    var tb: Script = _get_script("res://scripts/world/terrain_chunk_builder.gd")
+    var wm: Script = _get_script("res://scripts/world/world_manager.gd")
+    if tb == null or wm == null or not wm.can_instantiate():
+        return
+    var m := _method(tb, "sample_height")
+    if m.is_empty() or m.args.size() != 3:
+        errors.append("TerrainChunkBuilder: signature sample_height berubah")
+        return
+    var terrain = tb.new()
+    var world = wm.new()
+    for zone in ["forest", "desert", "lake", "military"]:
+        var at: Vector3 = world.get_spawn_transform(zone).origin
+        var h: float = terrain.sample_height(at.x, at.z, 1337)
+        if not is_finite(h):
+            errors.append("Terrain: sample_height tidak valid di spawn " + zone)
+        else:
+            print("INFO: tinggi %s = %.2f (spawn y=%.2f)" % [zone, h, at.y])
+    world.free()
 
 func _test_hud() -> void:
     var hud = load("res://scripts/android/controller_hud.gd").new()

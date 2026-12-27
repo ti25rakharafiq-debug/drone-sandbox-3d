@@ -13,6 +13,17 @@ const QUAD_DRAG_START_MS: float = 15.0 # di bawah ini drag tambahan nol
 const HARD_IMPACT_SPEED: float = 7.0
 const ENTITY_GROUPS: Array[String] = ["damageable", "vehicle", "tank", "npc", "animal", "building"]
 
+# Pengaman anti-tembus tanah (lapis kedua setelah collision dan CCD).
+# Pemicu sedikit di BAWAH permukaan: drone yang parkir hanya ~0.035 m di atas tanah,
+# jadi ambang di atas permukaan akan membuatnya memantul terus.
+const FLOOR_TRIGGER_M: float = -0.02
+const FLOOR_REST_M: float = 0.35
+const FLOOR_SNAP_DEPTH_M: float = 1.5
+const FLOOR_LIFT_SPEED_MS: float = 12.0
+const FLOOR_RAY_TOP: float = 600.0
+const FLOOR_RAY_BOTTOM: float = -1000.0
+const GROUND_EFFECT_MAX_AGL: float = 30.0
+
 const PropulsionScript = preload("res://scripts/physics/propulsion_solver.gd")
 const BatteryScript = preload("res://scripts/physics/battery_thermal_sim.gd")
 const DamageScript = preload("res://scripts/physics/damage_model.gd")
@@ -52,6 +63,8 @@ var _home: Vector3 = Vector3.ZERO
 var _home_set: bool = false
 var _wrecked: bool = false
 var _mesh_ref: Node = null
+var _terrain_sampler: Object = null
+var _terrain_seed: int = 0
 
 func _init() -> void:
     add_to_group("drone")
@@ -88,6 +101,12 @@ func apply_config(drone_config: Dictionary) -> void:
 func set_home_position(pos: Vector3) -> void:
     _home = pos
     _home_set = true
+
+## Opsional: sumber tinggi terrain dengan sample_height(x, z) atau (x, z, seed).
+## Tanpa ini, tinggi tanah dibaca dari collision chunk terrain.
+func set_terrain_sampler(sampler: Object, world_seed: int = 0) -> void:
+    _terrain_sampler = sampler if sampler != null and sampler.has_method("sample_height") else null
+    _terrain_seed = world_seed
 
 func _has_fc() -> bool:
     return flight_controller != null and is_instance_valid(flight_controller) and flight_controller.has_method("compute_motor_outputs")
@@ -360,11 +379,13 @@ func step_physics_manual(delta: float) -> void:
     var prop_health: Array = []
     var ground: Array = []
     var ground_len: float = propulsion.prop_diameter * 1.5
+    # Raycast ground-effect per motor hanya saat armed dan cukup rendah.
+    var need_ground: bool = _armed and _agl < GROUND_EFFECT_MAX_AGL
     for i in range(_motor_pos.size()):
         motor_health.append(damage_model.get_motor_health(i) * damage_model.get_component("esc"))
         prop_health.append(damage_model.get_prop_health(i))
         var lp: Vector3 = _motor_pos[i]
-        ground.append(_ray_distance(xf.origin + basis_w * lp, ground_len, 1 | 4 | 8 | 16))
+        ground.append(_ray_distance(xf.origin + basis_w * lp, ground_len, 1 | 4 | 8 | 16) if need_ground else -1.0)
 
     var wind_now: Vector3 = propulsion.wind_at(_wind, _agl, dt)
     var outputs: Array = _motor_commands(dt, basis_w)
@@ -498,6 +519,58 @@ func _motor_commands(dt: float, basis_w: Basis) -> Array:
         out.append(clampf(v, 0.0, 1.0))
     return out
 
+# ---------- pengaman tanah ----------
+## Tinggi terrain di (x, z); NAN bila tidak diketahui.
+func _ground_height(space: PhysicsDirectSpaceState3D, x: float, z: float) -> float:
+    if _terrain_sampler != null and is_instance_valid(_terrain_sampler):
+        var argc: int = 0
+        for m in _terrain_sampler.get_method_list():
+            if m["name"] == "sample_height":
+                argc = (m["args"] as Array).size()
+                break
+        var v: Variant = null
+        if argc == 3:
+            v = _terrain_sampler.call("sample_height", x, z, _terrain_seed)
+        elif argc == 2:
+            v = _terrain_sampler.call("sample_height", x, z)
+        if v is float and is_finite(v):
+            return v
+
+    var exclude: Array[RID] = [get_rid()]
+    var query := PhysicsRayQueryParameters3D.create(
+        Vector3(x, FLOOR_RAY_TOP, z), Vector3(x, FLOOR_RAY_BOTTOM, z), 1, exclude)
+    # Lewati atap dan benda lain sampai ketemu chunk terrain.
+    for i in 8:
+        var hit: Dictionary = space.intersect_ray(query)
+        if hit.is_empty():
+            break
+        var node: Node = hit["collider"] as Node
+        if node != null and (node.is_in_group("terrain") or String(node.name).begins_with("Chunk_")):
+            var point: Vector3 = hit["position"]
+            return point.y
+        exclude.append(hit["rid"])
+        query.exclude = exclude
+    return NAN
+
+func _apply_floor_guard(state: PhysicsDirectBodyState3D) -> void:
+    if _wrecked:
+        return
+    var xf: Transform3D = state.transform
+    if not xf.origin.is_finite():
+        return
+    var ground_y: float = _ground_height(state.get_space_state(), xf.origin.x, xf.origin.z)
+    if not is_finite(ground_y) or xf.origin.y >= ground_y + FLOOR_TRIGGER_M:
+        return
+    var target: float = ground_y + FLOOR_REST_M
+    if target - xf.origin.y > FLOOR_SNAP_DEPTH_M:
+        xf.origin.y = target
+    else:
+        xf.origin.y = move_toward(xf.origin.y, target, FLOOR_LIFT_SPEED_MS * state.step)
+    state.transform = xf
+    var vel: Vector3 = state.linear_velocity
+    vel.y = maxf(vel.y, 0.0)
+    state.linear_velocity = vel
+
 # ---------- tabrakan ----------
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
     if not state.linear_velocity.is_finite():
@@ -526,6 +599,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
         var local_hit: Vector3 = state.transform.affine_inverse() * hit
         # Ditunda agar tidak mengubah scene di dalam callback fisika
         _handle_impact.call_deferred(id, local_hit, hit, rel, speed)
+
+    _apply_floor_guard(state)
 
 func _handle_impact(collider_id: int, local_hit: Vector3, hit: Vector3, rel: Vector3, speed: float) -> void:
     # Jatuh dari titik spawn sebelum pernah arm bukan tabrakan.
