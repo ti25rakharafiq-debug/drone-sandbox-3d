@@ -4,6 +4,13 @@ extends RigidBody3D
 
 signal impact_occurred(info: Dictionary)
 signal payload_detonated(world_pos: Vector3, blast_radius: float, damage: float)
+signal impact_entity_hit(collider: Node, hit_pos: Vector3, speed: float)
+
+# Drag kuadratik tambahan (percepatan = k * v^2) dan batas kecepatan mutlak.
+const QUAD_DRAG_K: float = 0.016
+const MAX_SPEED_MS: float = 61.0 # +- 220 km/h
+const HARD_IMPACT_SPEED: float = 7.0
+const ENTITY_GROUPS: Array[String] = ["damageable", "vehicle", "tank", "npc", "animal", "building"]
 
 const PropulsionScript = preload("res://scripts/physics/propulsion_solver.gd")
 const BatteryScript = preload("res://scripts/physics/battery_thermal_sim.gd")
@@ -42,6 +49,8 @@ var _block_reason: String = "Belum arm"
 var _prev_arm_switch: bool = false
 var _home: Vector3 = Vector3.ZERO
 var _home_set: bool = false
+var _wrecked: bool = false
+var _mesh_ref: Node = null
 
 func _init() -> void:
     add_to_group("drone")
@@ -391,6 +400,12 @@ func step_physics_manual(delta: float) -> void:
     var drag: Vector3 = propulsion.body_drag(basis_w, linear_velocity, wind_now, xf.origin.y)
     if drag.is_finite():
         apply_central_force(drag.limit_length(max_force))
+    var air_vel: Vector3 = linear_velocity - wind_now
+    var air_speed: float = air_vel.length()
+    if air_speed > 0.1:
+        # Dibatasi agar drag tidak pernah membalik arah gerak dalam satu langkah.
+        var decel: float = minf(QUAD_DRAG_K * air_speed * air_speed, air_speed * 0.5 / dt)
+        apply_central_force(-air_vel / air_speed * decel * mass)
     var damp: Vector3 = -angular_velocity * inertia.y * 0.6
     apply_torque(damp.limit_length(max_torque))
 
@@ -407,10 +422,20 @@ func step_physics_manual(delta: float) -> void:
 
 ## Baling-baling dan LED DroneMeshBuilder digerakkan dengan RPM asli.
 func _animate_visual(dt: float) -> void:
+    var mesh: Node = _mesh_builder()
+    if mesh != null:
+        mesh.call("update_visuals", _rpms, dt, _armed,
+            damage_model.get_overall_integrity(), battery.esc_temp_c)
+
+func _mesh_builder() -> Node:
+    if _mesh_ref != null and is_instance_valid(_mesh_ref) and _mesh_ref.get_parent() == self:
+        return _mesh_ref
+    _mesh_ref = null
     for child in get_children():
         if child.has_method("get_prop_nodes") and child.has_method("update_visuals"):
-            child.call("update_visuals", _rpms, dt, _armed,
-                damage_model.get_overall_integrity(), battery.esc_temp_c)
+            _mesh_ref = child
+            break
+    return _mesh_ref
 
 func _motor_commands(dt: float, basis_w: Basis) -> Array:
     var n: int = _motor_pos.size()
@@ -478,7 +503,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
         state.linear_velocity = Vector3.ZERO
     if not state.angular_velocity.is_finite():
         state.angular_velocity = Vector3.ZERO
-    state.linear_velocity = state.linear_velocity.limit_length(150.0)
+    state.linear_velocity = state.linear_velocity.limit_length(MAX_SPEED_MS)
     state.angular_velocity = state.angular_velocity.limit_length(60.0)
 
     for i in range(state.get_contact_count()):
@@ -511,6 +536,10 @@ func _handle_impact(collider_id: int, local_hit: Vector3, hit: Vector3, rel: Vec
     info["local_pos"] = local_hit
     info["source_type"] = "drone_kinetic"
     var node: Node = instance_from_id(collider_id) as Node if is_instance_id_valid(collider_id) else null
+    if speed >= HARD_IMPACT_SPEED:
+        var entity: Node = _find_entity(node)
+        if entity != null:
+            impact_entity_hit.emit(entity, hit, speed)
     while node != null and not node.is_in_group("damageable"):
         node = node.get_parent()
     if node != null and node != self and node.has_method("apply_drone_impact"):
@@ -520,6 +549,17 @@ func _handle_impact(collider_id: int, local_hit: Vector3, hit: Vector3, rel: Vec
     impact_occurred.emit(info)
     if float(info["severity"]) > 0.0:
         _emit_bus_damaged(info)
+
+## Naik ke induk sampai menemukan aktor yang bisa dihantam; medan biasa diabaikan.
+func _find_entity(node: Node) -> Node:
+    while node != null and node != self:
+        if node.has_method("on_blast_hit") or node.has_method("apply_drone_impact"):
+            return node
+        for group in ENTITY_GROUPS:
+            if node.is_in_group(group):
+                return node
+        node = node.get_parent()
+    return null
 
 ## Menyesuaikan argumen dengan deklarasi signal EventBus.drone_damaged
 func _emit_bus_damaged(info: Dictionary) -> void:
@@ -567,7 +607,7 @@ func apply_explosion(world_pos: Vector3, energy_j: float) -> Dictionary:
 # ---------- payload ----------
 ## Mengembalikan false bila kosong (agar HUD menampilkan "Payload kosong"), selain itu Dictionary.
 func trigger_payload() -> Variant:
-    if _payload_id == "" or _ammo <= 0 or not is_inside_tree():
+    if _wrecked or _payload_id == "" or _ammo <= 0 or not is_inside_tree():
         return false
     var spec: Dictionary = PAYLOADS[_payload_id]
     var pos: Vector3 = global_position
@@ -598,8 +638,46 @@ func _detonate(pos: Vector3, radius: float, dmg: float, id: String = "warhead") 
     if impact != null and impact.has_method("trigger_explosion"):
         impact.call("trigger_explosion", impact.get_parent(), pos, radius, dmg, id)
 
+# ---------- wreck ----------
+## Putus thrust dan bekukan bangkai di tempat.
+func detonate_reset() -> void:
+    _wrecked = true
+    _armed = false
+    _block_reason = "Drone hancur, lakukan respawn"
+    if _has_fc() and flight_controller.has_method("force_disarm"):
+        flight_controller.call("force_disarm", _block_reason)
+    _input = {}
+    _rpms.fill(0.0)
+    linear_velocity = Vector3.ZERO
+    angular_velocity = Vector3.ZERO
+    _prev_vel = Vector3.ZERO
+    _prev_ang = Vector3.ZERO
+    _accel_local = Vector3.ZERO
+    freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+    freeze = true
+    var mesh: Node = _mesh_builder()
+    if mesh != null and mesh.has_method("set_destroyed_visual"):
+        mesh.call("set_destroyed_visual", true)
+
+## Pulihkan fisik, baterai, kerusakan, dan ammo (dipakai saat RESPAWN).
+func restore_from_wreck() -> void:
+    _wrecked = false
+    freeze = false
+    sleeping = false
+    linear_velocity = Vector3.ZERO
+    angular_velocity = Vector3.ZERO
+    if _payload_id != "":
+        _ammo = int(PAYLOADS[_payload_id]["ammo"])
+    _reset_systems()
+    _recompute_mass()
+    var mesh: Node = _mesh_builder()
+    if mesh != null and mesh.has_method("set_destroyed_visual"):
+        mesh.call("set_destroyed_visual", false)
+
 # ---------- reset & telemetri ----------
 func repair_and_reset(spawn_pos: Vector3, spawn_yaw: float = 0.0) -> void:
+    if _wrecked:
+        restore_from_wreck()
     var xf := Transform3D(Basis(Vector3.UP, spawn_yaw), spawn_pos)
     global_transform = xf
     linear_velocity = Vector3.ZERO
@@ -647,6 +725,9 @@ func get_telemetry() -> Dictionary:
         "roll_rad": -asin(clampf(b.x.y, -1.0, 1.0)),
         "pitch_rad": asin(clampf(-b.z.y, -1.0, 1.0))
     }, true)
+    t["destroyed"] = _wrecked or damage_model.is_destroyed()
+    if t["destroyed"]:
+        t["integrity"] = 0.0
     return t
 
 func get_motor_rpms() -> Array:

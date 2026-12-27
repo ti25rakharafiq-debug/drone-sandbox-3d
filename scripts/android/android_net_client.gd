@@ -51,6 +51,8 @@ var _got_wait := false
 var _sweep: PackedStringArray = PackedStringArray()
 var _sweep_i := 0
 var _ctrl_logged := 0
+var _prev_trg := false
+var _prev_rsp := false
 var bind_report := ""
 
 
@@ -272,6 +274,13 @@ func _send_ctrl(neutral: bool = false) -> void:
 		"cam_next": cam, "cam": cam,
 		"respawn": rsp, "rsp": rsp,
 	})
+	# Catat sekali per tekan agar mudah dilacak di log HP.
+	if trg and not _prev_trg:
+		_log("Tx PAYLOAD seq=%d (%s)" % [_seq, _ok(e)])
+	if rsp and not _prev_rsp:
+		_log("Tx RESPAWN seq=%d (%s)" % [_seq, _ok(e)])
+	_prev_trg = trg
+	_prev_rsp = rsp
 	_ctrl_logged += 1
 	if _ctrl_logged % 200 == 0:
 		_log("Tx CTRL seq=%d (%s) ping=%dms" % [_seq, _ok(e), _ping])

@@ -12,6 +12,8 @@ func _run() -> void:
     if errors.is_empty():
         _smoke()
         _test_contract()
+        _test_v2()
+        _test_hud()
         await _test_flight()
     for e in errors:
         printerr("FAIL: " + e)
@@ -301,5 +303,77 @@ func _test_flight() -> void:
     await _fly(drone, {"throttle": 0.5, "yaw": 0.5, "arm": true, "mode": 0}, 30)
     if wrapf(drone.global_rotation.y - heading, -PI, PI) > -0.1:
         errors.append("Yaw positif tidak berputar ke kanan")
+    await _test_wreck(drone)
     drone.free()
     floor_body.free()
+
+func _index_scripts(dir_path: String, out: Dictionary) -> void:
+    var dir := DirAccess.open(dir_path)
+    if dir == null:
+        return
+    for f in dir.get_files():
+        if f.ends_with(".gd"):
+            out[f.get_basename()] = dir_path.path_join(f)
+    for d in dir.get_directories():
+        if not d.begins_with(".") and d != "build":
+            _index_scripts(dir_path.path_join(d), out)
+
+# File/method akun lain yang belum ter-push hanya WARN; parse gagal tetap FAIL.
+func _test_v2() -> void:
+    var found := {}
+    _index_scripts("res://scripts", found)
+    var wanted := {
+        "biome_layout": ["warp_noise", "get_city_density", "get_weights", "get_zone_name", "get_road_factor", "get_highways"],
+        "explosion_fx": ["spawn_target_blast", "spawn_scorch_decal", "spawn_smoke_column"],
+        "impact_damage_system": ["trigger_payload_blast"],
+        "tank_actor": ["on_blast_hit"], "destructible_building": ["on_blast_hit"], "vehicle_actor": ["on_blast_hit"],
+        "npc_crowd_manager": ["trigger_blast_in_radius"], "wildlife_fish_manager": ["trigger_blast_in_radius"],
+        "drone_mesh_builder": ["update_visuals"],
+        "city_builder": [], "forest_water_builder": [], "desert_zone_builder": [], "terrain_chunk_builder": [],
+        "world_manager": [], "procedural_audio": [], "flight_world_main": [],
+        "drone_physics_body": ["detonate_reset", "restore_from_wreck"], "controller_hud": ["update_telemetry"],
+    }
+    for file_name: String in wanted:
+        if not found.has(file_name):
+            print("WARN: script belum ada: " + file_name)
+            continue
+        var s: Script = load(found[file_name])
+        if s == null or not s.can_instantiate():
+            errors.append("Parse/load gagal: " + str(found[file_name]))
+            continue
+        for method_name: String in wanted[file_name]:
+            if _method(s, method_name).is_empty():
+                print("WARN: %s belum punya %s" % [file_name, method_name])
+        if file_name == "explosion_fx":
+            for method_name in ["make_mat", "make_particles"]:
+                var m := _method(s, method_name)
+                if m.is_empty() or not (int(m.flags) & METHOD_FLAG_STATIC):
+                    errors.append("ExplosionFx: static %s hilang" % method_name)
+        print("INFO: %s: load OK" % file_name)
+
+func _test_hud() -> void:
+    var hud = load("res://scripts/android/controller_hud.gd").new()
+    root.add_child(hud)
+    hud.update_telemetry({"integrity": 0.0, "ammo": 1})
+    if not hud._destroyed:
+        errors.append("HUD: integrity 0 tidak dianggap hancur")
+    hud.update_telemetry({"integrity": 100.0, "ammo": 1})
+    if hud._destroyed:
+        errors.append("HUD: status hancur tidak pulih setelah respawn")
+    hud.free()
+
+func _test_wreck(drone) -> void:
+    if not drone.has_signal("impact_entity_hit"):
+        errors.append("Drone: signal impact_entity_hit hilang")
+    drone.linear_velocity = Vector3(140, 0, 0)
+    for i in 5:
+        await physics_frame
+    if drone.linear_velocity.length() > 62.0:
+        errors.append("Kecepatan melewati batas: %.0f m/s" % drone.linear_velocity.length())
+    drone.detonate_reset()
+    var t: Dictionary = drone.get_telemetry()
+    if not drone.freeze or t.armed or float(t.integrity) > 0.0:
+        errors.append("detonate_reset tidak membekukan wreck")
+    drone.restore_from_wreck()
+    if drone.freeze or bool(drone.get_telemetry().destroyed):
+        errors.append("restore_from_wreck tidak memulihkan drone")

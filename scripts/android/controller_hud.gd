@@ -9,6 +9,10 @@ signal disconnect_pressed()
 const PULSE_MS := 250
 const ARM_THR_MAX := 0.12
 const MSG_MS := 3000
+const FLASH_MS := 700
+const VIBRATE_MS := 180
+const INFO_FONT_MAX := 22
+const INFO_FONT_MIN := 13
 const RED := Color(0.82, 0.12, 0.12)
 const GREEN := Color(0.08, 0.62, 0.22)
 const ORANGE := Color(0.85, 0.48, 0.05)
@@ -90,6 +94,11 @@ var _arm := TouchBtn.new()
 var _arm_style := StyleBoxFlat.new()
 var _rth: TouchBtn
 var _gyro: TouchBtn
+var _pay: TouchBtn
+var _respawn: TouchBtn
+var _destroyed := false
+var _flash_until := 0
+var _info_font := INFO_FONT_MAX
 var _spring: TouchBtn
 var _mode_btns: Dictionary = {}
 var _pulse_until: Dictionary = {}
@@ -143,9 +152,9 @@ func _ready() -> void:
 	var grid := GridContainer.new()
 	grid.columns = 3
 	_place(grid, 0.5, 1.0, 0.5, 1.0, Rect2(-216, -268, 432, 260))
-	var pay := _btn(grid, "PAYLOAD")
-	pay.modulate = Color(1.0, 0.5, 0.4)
-	pay.tapped.connect(_pulse.bind("trigger_payload"))
+	_pay = _btn(grid, "PAYLOAD")
+	_pay.modulate = Color(1.0, 0.5, 0.4)
+	_pay.tapped.connect(_on_payload_tap)
 	_btn(grid, "CAM").tapped.connect(_pulse.bind("cam_next"))
 	for m: String in ["ANGLE", "HORIZON", "ACRO"]:
 		var b := _btn(grid, m)
@@ -153,7 +162,8 @@ func _ready() -> void:
 		_mode_btns[m] = b
 	_rth = _btn(grid, "RTH OFF")
 	_rth.tapped.connect(func() -> void: _set_rth(not rth_on))
-	_btn(grid, "RESPAWN").tapped.connect(_pulse.bind("respawn"))
+	_respawn = _btn(grid, "RESPAWN")
+	_respawn.tapped.connect(_pulse.bind("respawn"))
 	_gyro = _btn(grid, "GYRO OFF")
 	_gyro.tapped.connect(_toggle_gyro)
 	_spring = _btn(grid, "SPRING OFF")
@@ -199,6 +209,68 @@ func _on_arm_tap() -> void:
 		_show_msg("Turunkan stik THR ke 0% dulu!")
 		return
 	set_armed(true)
+
+
+func _on_payload_tap() -> void:
+	if _destroyed:
+		_show_msg("Drone hancur. TAP RESPAWN")
+		return
+	_flash_until = Time.get_ticks_msec() + FLASH_MS
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(VIBRATE_MS)
+	_pulse("trigger_payload")
+	_refresh()
+
+
+func _update_destroyed(t: Dictionary) -> void:
+	var dead := false
+	if t.has("destroyed"):
+		dead = NetProtocol.read_bool(t["destroyed"])
+	elif t.has("integrity"):
+		dead = float(t["integrity"]) <= 0.0
+	if dead and not _destroyed:
+		_destroyed = true
+		_flash_until = 0
+		if armed:
+			set_armed(false)
+	else:
+		_destroyed = dead
+
+
+func _refresh_payload(now: int) -> void:
+	if _pay == null or _respawn == null:
+		return
+	if _destroyed:
+		_pay.text = "DESTROYED"
+		_pay.modulate = Color(0.45, 0.45, 0.45)
+		_respawn.text = "TAP RESPAWN"
+		_respawn.modulate = YELLOW if (now / 350) % 2 == 0 else Color.WHITE
+		return
+	_respawn.text = "RESPAWN"
+	_respawn.modulate = Color.WHITE
+	var ammo := int(_num(["ammo", "payload_ammo"], -1.0))
+	if now < _flash_until:
+		_pay.text = "FLASH!"
+		_pay.modulate = YELLOW
+	elif ammo == 0:
+		_pay.text = "KOSONG"
+		_pay.modulate = Color(0.6, 0.6, 0.6)
+	else:
+		_pay.text = "PAYLOAD x%d" % ammo if ammo > 0 else "PAYLOAD"
+		_pay.modulate = Color(1.0, 0.5, 0.4)
+
+
+## Kecilkan huruf bar telemetri agar muat di layar sempit.
+func _fit_info(plain: String) -> void:
+	var avail := _info.size.x - 8.0
+	if avail <= 0.0:
+		return
+	var font := _info.get_theme_font("normal_font")
+	var width := font.get_string_size(plain, HORIZONTAL_ALIGNMENT_LEFT, -1, INFO_FONT_MAX).x
+	var fit := clampi(floori(INFO_FONT_MAX * avail / maxf(width, 1.0)), INFO_FONT_MIN, INFO_FONT_MAX)
+	if fit != _info_font:
+		_info_font = fit
+		_info.add_theme_font_size_override("normal_font_size", fit)
 
 
 func _show_msg(text: String) -> void:
@@ -263,6 +335,8 @@ func reset_controls() -> void:
 	_set_rth(false)
 	_set_spring(false)
 	_pulse_until.clear()
+	_destroyed = false
+	_flash_until = 0
 	left.reset()
 	right.reset()
 	_telem = {}
@@ -274,6 +348,7 @@ func reset_controls() -> void:
 func update_telemetry(t: Dictionary) -> void:
 	_telem = t
 	_last_rx = Time.get_ticks_msec()
+	_update_destroyed(t)
 	if armed and t.has("armed"):
 		if NetProtocol.read_bool(t["armed"]):
 			_pc_was_armed = true
@@ -347,13 +422,18 @@ func _refresh() -> void:
 		var slow := age > 1000 or _ping > 100
 		dot = "#ffd830" if slow else "#40e060"
 		link = ("LINK LEMAH" if slow else "LINK OK") + (" (%d ms)" % _ping if _ping >= 0 else "")
-	_info.text = "[center][color=%s]●[/color] %s | %s | %.1fV | %d%% | ALT %.1fm | %.0fkm/h | %s[/center]" % [
-		dot, status, flight_mode,
+	var body := "%s | %s | %.1fV | %d%% | ALT %.0fm | %.0fkm/h | %s" % [
+		status, flight_mode,
 		_num(["voltage", "battery_v"], 0.0), int(_num(["percent", "battery_pct"], 0.0)),
 		_num(["altitude", "alt"], 0.0), _num(["speed_kmh"], 0.0), link]
+	_fit_info("● " + body)
+	_info.text = "[center][color=%s]●[/color] %s[/center]" % [dot, body]
+	_refresh_payload(now)
 
 	var reason := ""
-	if now < _msg_until:
+	if _destroyed:
+		reason = "DRONE HANCUR: TAP RESPAWN"
+	elif now < _msg_until:
 		reason = _msg
 	elif _waiting_pc():
 		reason = str(_telem.get("arm_block_reason", ""))
