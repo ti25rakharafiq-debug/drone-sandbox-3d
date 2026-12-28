@@ -137,6 +137,28 @@ var _guards_pending := false
 # True bila DronePhysicsBody sendiri yang menggerakkan baling-baling.
 var _drone_drives_props := false
 
+# v3.7
+const V37_SPAWN_GRACE_FRAMES := 90
+const V37_AIRBORNE_AGL := 1.0
+const V37_HOVER_THR := 0.5
+const V37_K_VOLTAGE := ["battery_voltage", "voltage", "vbat"]
+const V37_K_PERCENT := ["battery_percent", "battery_pct"]
+const V37_K_CURRENT := ["current_a", "battery_current", "amps"]
+const V37_K_ESC_TEMP := ["esc_temp", "esc_temp_c"]
+const V37_K_INTEGRITY := ["integrity", "integrity_pct", "health"]
+const V37_K_AMMO := ["payload_ammo", "ammo"]
+const V37_K_ARMED := ["armed", "is_armed"]
+const V37_PACKET_KEYS := ["voltage", "percent", "current", "esc_temp", "integrity", "ammo",
+    "armed", "mode", "altitude", "speed_kmh", "home_distance",
+    "throttle", "roll_rad", "pitch_rad", "arm_block_reason"]
+var _v37_grace_frames := 0
+var _v37_was_net := false
+var _v37_last_armed := false
+var _v37_agl := 0.0
+var _v37_failsafe_on := false
+var _v37_data := {}
+var _v37_no_telemetry := {}
+
 
 func _ready() -> void:
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -590,6 +612,7 @@ func _finish_spawn() -> void:
     if body != null:
         body.freeze = false
     _spawn_ms = Time.get_ticks_msec()
+    _v37_grace_frames = V37_SPAWN_GRACE_FRAMES
 
 
 # Jaring pengaman: trimesh terrain satu sisi, jadi drone yang lolos diangkat lagi.
@@ -801,6 +824,11 @@ func _spawn_drone(at: Vector3) -> void:
 
     _cache_drone_methods()
     _smooth.clear()
+    _v37_grace_frames = V37_SPAWN_GRACE_FRAMES
+    _v37_was_net = false
+    _v37_last_armed = false
+    _v37_failsafe_on = false
+    _v37_agl = 0.0
     _last_pos = at
     _speed = 0.0
     _arm_fail_time = 0.0
@@ -849,7 +877,9 @@ func _fire_payload() -> void:
 
 
 func _on_impact_entity_hit(_collider: Node, hit_pos: Vector3, speed: float) -> void:
-    if speed < FAST_IMPACT_SPEED or Time.get_ticks_msec() - _spawn_ms < SPAWN_GRACE_MS:
+    # Grace dihitung per frame fisika juga, supaya load yang macet tidak menghabiskannya.
+    if speed < FAST_IMPACT_SPEED or _v37_grace_frames > 0 \
+            or Time.get_ticks_msec() - _spawn_ms < SPAWN_GRACE_MS:
         return
     _start_detonation("collision", hit_pos)
 
@@ -982,7 +1012,9 @@ func _cache_fx() -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
     var key := event as InputEventKey
     if key != null and key.pressed and not key.echo \
-            and (key.physical_keycode == KEY_B or key.physical_keycode == KEY_G):
+            and not (key.ctrl_pressed or key.alt_pressed or key.meta_pressed) \
+            and (key.physical_keycode == KEY_B or key.physical_keycode == KEY_G) \
+            and _keyboard.v37_accepts_detonate():
         _on_action("trigger_payload")
 
 
@@ -1087,7 +1119,9 @@ func _gather_input(delta: float, connected: bool) -> Dictionary:
             _on_net_input(pulled)
     if not connected or _net_input.is_empty() or not _net_fresh():
         _smooth.clear()
-        return keys
+        var lost := _v37_was_net
+        _v37_was_net = false
+        return _v37_link_failsafe(keys, lost)
 
     var out := _net_input.duplicate()
     out["source"] = "android"
@@ -1100,11 +1134,60 @@ func _gather_input(delta: float, connected: bool) -> Dictionary:
     out["throttle"] = clampf(float(out.get("throttle", 0.0)), 0.0, 1.0)
     for action in ACTIONS:
         out[action] = _truthy(out.get(action, false)) or _truthy(keys.get(action, false))
+    # Tombol yang sudah tertahan saat link baru tersambung tidak dianggap tekanan baru.
+    if not _v37_was_net:
+        for action in ACTIONS:
+            _prev_actions[action] = out[action]
+    if _v37_failsafe_on:
+        # HP tersambung lagi tetapi belum arm: tetap turun terkendali sampai pilot arm.
+        if not armed and _v37_last_armed:
+            _keyboard.disarm()
+            _v37_was_net = true
+            var hold := _v37_failsafe_control(keys)
+            for action in ACTIONS:
+                hold[action] = out[action]
+            return hold
+        _v37_failsafe_on = false
+    _v37_was_net = true
     if SMOOTH_NET_INPUT:
         _smooth_input(out, armed, delta)
     # Saat HP memegang kendali, keyboard tetap disarm agar tidak "melompat" bila HP putus.
     _keyboard.disarm()
     return out
+
+
+# Link HP putus saat drone armed di udara: jangan potong motor. signal_lost mengaktifkan
+# failsafe FlightController (default LAND). Z di keyboard mengambil alih.
+func _v37_link_failsafe(keys: Dictionary, lost: bool) -> Dictionary:
+    if not _v37_failsafe_on:
+        if not (lost and _v37_last_armed and _v37_agl > V37_AIRBORNE_AGL and not _wrecked):
+            return keys
+        _v37_failsafe_on = true
+        _hud.notify_event("NO LINK - mendarat otomatis (Z: ambil alih)")
+        return _v37_failsafe_control(keys)
+    if not _v37_last_armed:
+        _v37_failsafe_on = false
+        return keys
+    if _truthy(keys.get("arm", false)):
+        _v37_failsafe_on = false
+        _keyboard.throttle = V37_HOVER_THR
+        keys["throttle"] = V37_HOVER_THR
+        return keys
+    return _v37_failsafe_control(keys)
+
+
+func _v37_failsafe_control(control: Dictionary) -> Dictionary:
+    control["arm"] = true
+    control["armed"] = true
+    control["throttle"] = V37_HOVER_THR
+    control["roll"] = 0.0
+    control["pitch"] = 0.0
+    control["yaw"] = 0.0
+    control["rth"] = false
+    control["mode"] = "ANGLE"
+    control["flight_mode"] = "ANGLE"
+    control["signal_lost"] = true
+    return control
 
 
 # Low-pass ringan agar burst Wi-Fi tidak menyentak. Saat disarm nilai mentah dipakai,
@@ -1216,7 +1299,7 @@ func _update_stats() -> void:
 
 func _actual_armed() -> Variant:
     for target in [_fc, _drone]:
-        var value: Variant = _prop(target, ["armed", "is_armed"])
+        var value: Variant = _prop(target, V37_K_ARMED)
         if value is bool:
             return value
     return null
@@ -1250,11 +1333,13 @@ func _update_arm_block(delta: float, requested: bool, actual: Variant, throttle:
 func _physics_process(delta: float) -> void:
     if _drone == null or not is_instance_valid(_drone):
         return
+    delta = clampf(delta, 0.0001, 0.1)
     if _settle_frames > 0:
         _settle_frames -= 1
         if _settle_frames == 0:
             _finish_spawn()
         return
+    _v37_grace_frames = maxi(_v37_grace_frames - 1, 0)
     _guard_fall_through()
     _payload_cooldown = maxf(_payload_cooldown - delta, 0.0)
     var connected := _is_connected()
@@ -1300,6 +1385,8 @@ func _physics_process(delta: float) -> void:
         _drone.position += _drone.basis * move * 12.0 * delta
         _drone.position.y = maxf(_drone.position.y + (throttle - 0.5) * 10.0 * delta, 0.2)
 
+    # Status arm asli drone; "armed" di atas bisa hanya permintaan arm.
+    _v37_last_armed = bool(_drone.call("get_is_armed")) if _drone.has_method("get_is_armed") else armed
     var motor := throttle if armed else 0.0
     var pos := _drone.global_position
     _speed = lerpf(_speed, pos.distance_to(_last_pos) / delta, 0.2)
@@ -1318,9 +1405,7 @@ func _physics_process(delta: float) -> void:
     if _telemetry_timer >= 1.0 / 15.0:
         _telemetry_timer = fmod(_telemetry_timer, 1.0 / 15.0)
         var packet := {}
-        for key in ["voltage", "percent", "current", "esc_temp", "integrity", "ammo",
-                "armed", "mode", "altitude", "speed_kmh", "home_distance",
-                "throttle", "roll_rad", "pitch_rad", "arm_block_reason"]:
+        for key in V37_PACKET_KEYS:
             packet[key] = data[key]
         _server_call("send_telemetry", [packet])
 
@@ -1346,12 +1431,9 @@ func _update_drone_fx(delta: float, armed: bool, motor: float, data: Dictionary)
 
 func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3) -> Dictionary:
     var raw: Variant = _invoke(_cb_telemetry)
-    var telemetry: Dictionary = raw if raw is Dictionary else {}
-    var read := func(keys: Array) -> Variant:
-        for key in keys:
-            if telemetry.has(key):
-                return telemetry[key]
-        return _prop(_drone, keys)
+    var telemetry: Dictionary = raw if raw is Dictionary else _v37_no_telemetry
+    var agl: Variant = telemetry.get("agl_m", pos.y)
+    _v37_agl = float(agl) if (agl is float or agl is int) else pos.y
 
     var source := "KEYBOARD"
     if str(control.get("source", "keyboard")).to_lower() != "keyboard":
@@ -1367,31 +1449,39 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
     var basis_now := _drone.global_transform.basis.orthonormalized()
     var forward := -basis_now.z
 
-    return {
-        "voltage": read.call(["battery_voltage", "voltage", "vbat"]),
-        "percent": read.call(["battery_percent", "battery_pct"]),
-        "current": read.call(["current_a", "battery_current", "amps"]),
-        "esc_temp": read.call(["esc_temp", "esc_temp_c"]),
-        "integrity": read.call(["integrity", "integrity_pct", "health"]),
-        "ammo": read.call(["payload_ammo", "ammo"]),
-        "armed": armed,
-        "arm_block_reason": _arm_block_reason,
-        "throttle": float(control.get("throttle", 0.0)),
-        "mode": _mode_name(control.get("flight_mode", control.get("mode", "ANGLE"))),
-        "rth": _truthy(control.get("rth", false)),
-        "camera": _camera.get_mode(),
-        "source_text": source,
-        "connected": connected,
-        "pairing_id": str(pairing),
-        "altitude": pos.y,
-        "speed_kmh": _speed * 3.6,
-        "home_distance": Vector2(pos.x - _home.x, pos.z - _home.z).length(),
-        "stats": _stats,
-        "position": pos,
-        "forward": forward,
-        "home": _home,
-        "roll_rad": atan2(-basis_now.x.y, basis_now.y.y),
-        "pitch_rad": asin(clampf(forward.y, -1.0, 1.0)),
-        "range_m": _vtx_range_m,
-        "analog": _is_analog,
-    }
+    # Dictionary dipakai ulang tiap tick; semua key selalu ditimpa.
+    var data := _v37_data
+    data["voltage"] = _v37_read(telemetry, V37_K_VOLTAGE)
+    data["percent"] = _v37_read(telemetry, V37_K_PERCENT)
+    data["current"] = _v37_read(telemetry, V37_K_CURRENT)
+    data["esc_temp"] = _v37_read(telemetry, V37_K_ESC_TEMP)
+    data["integrity"] = _v37_read(telemetry, V37_K_INTEGRITY)
+    data["ammo"] = _v37_read(telemetry, V37_K_AMMO)
+    data["armed"] = armed
+    data["arm_block_reason"] = _arm_block_reason
+    data["throttle"] = float(control.get("throttle", 0.0))
+    data["mode"] = _mode_name(control.get("flight_mode", control.get("mode", "ANGLE")))
+    data["rth"] = _truthy(control.get("rth", false))
+    data["camera"] = _camera.get_mode()
+    data["source_text"] = source
+    data["connected"] = connected
+    data["pairing_id"] = str(pairing)
+    data["altitude"] = pos.y
+    data["speed_kmh"] = _speed * 3.6
+    data["home_distance"] = Vector2(pos.x - _home.x, pos.z - _home.z).length()
+    data["stats"] = _stats
+    data["position"] = pos
+    data["forward"] = forward
+    data["home"] = _home
+    data["roll_rad"] = atan2(-basis_now.x.y, basis_now.y.y)
+    data["pitch_rad"] = asin(clampf(forward.y, -1.0, 1.0))
+    data["range_m"] = _vtx_range_m
+    data["analog"] = _is_analog
+    return data
+
+
+func _v37_read(telemetry: Dictionary, keys: Array) -> Variant:
+    for key in keys:
+        if telemetry.has(key):
+            return telemetry[key]
+    return _prop(_drone, keys)

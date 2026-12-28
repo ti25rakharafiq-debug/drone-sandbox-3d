@@ -32,6 +32,7 @@ const TEX_SIZE := 64
 static var _soft_tex: ImageTexture
 static var _soft_mats: Dictionary = {}
 static var _soft_quad: QuadMesh
+static var _v37_quads: Dictionary = {}
 static var _scorch_mesh: PlaneMesh
 static var _scorch_mat: StandardMaterial3D
 static var _ring_mesh: TorusMesh
@@ -53,7 +54,7 @@ static func spawn(parent: Node, pos: Vector3, radius: float = 4.0, is_cookoff: b
 static func spawn_smoke_puff(parent: Node, pos: Vector3, color: Color) -> void:
 	if not is_instance_valid(parent) or not parent.is_inside_tree():
 		return
-	var p := make_particles(14, 1.6, 0.45, color, false)
+	var p := make_particles(14, 1.6, 0.45, color, false, false)
 	p.one_shot = true
 	p.explosiveness = 0.85
 	p.direction = Vector3.UP
@@ -102,18 +103,19 @@ static func _particle_mat(emissive: bool) -> StandardMaterial3D:
 	return mat
 
 
-static func make_particles(amount: int, lifetime: float, size: float, color: Color, emissive: bool) -> CPUParticles3D:
+static func make_particles(amount: int, lifetime: float, size: float, color: Color, emissive: bool, with_mesh: bool = true) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.emitting = false
 	p.amount = amount
 	p.lifetime = lifetime
-	var mesh := SphereMesh.new()
-	mesh.radius = size
-	mesh.height = size * 2.0
-	mesh.radial_segments = 6
-	mesh.rings = 3
-	mesh.material = _particle_mat(emissive)
-	p.mesh = mesh
+	if with_mesh:
+		var mesh := SphereMesh.new()
+		mesh.radius = size
+		mesh.height = size * 2.0
+		mesh.radial_segments = 6
+		mesh.rings = 3
+		mesh.material = _particle_mat(emissive)
+		p.mesh = mesh
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var grad := Gradient.new()
 	grad.set_color(0, color)
@@ -170,12 +172,23 @@ static func _soft_mat(mode: int) -> StandardMaterial3D:
 
 ## Ubah partikel dari make_particles (bola segi-6) menjadi billboard lembut.
 static func soften(p: CPUParticles3D, size: float, emissive: bool) -> void:
-	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE * size * 2.6
-	quad.material = _soft_mat(1 if emissive else 0)
-	p.mesh = quad
+	p.mesh = _v37_quad(size, emissive)
 	p.angle_min = 0.0
 	p.angle_max = 360.0
+
+
+## Quad dibagi pakai per ukuran (dibulatkan 0.01) dan jenis. Jangan diubah langsung.
+static func _v37_quad(size: float, emissive: bool) -> QuadMesh:
+	var step: int = maxi(roundi(size * 100.0), 1)
+	var key: int = step * 2 + int(emissive)
+	if _v37_quads.has(key):
+		return _v37_quads[key]
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE * (float(step) * 0.01) * 2.6
+	quad.material = _soft_mat(1 if emissive else 0)
+	if _v37_quads.size() < 128:
+		_v37_quads[key] = quad
+	return quad
 
 
 static func _billboard(parent: Node3D, mode: int, color: Color, at: Vector3) -> MeshInstance3D:
@@ -276,7 +289,7 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	_core_ball(holder, radius * 0.55, Color(1.0, 0.93, 0.62, 1.0), 0.25)
 	_core_ball(holder, radius * 0.95, Color(fire_color.r, fire_color.g, fire_color.b, 0.85), 0.55)
 
-	var embers := make_particles(int(cfg["embers"]), 1.1, clampf(radius * 0.025, 0.04, 0.16), fire_color, true)
+	var embers := make_particles(int(cfg["embers"]), 1.1, clampf(radius * 0.025, 0.04, 0.16), fire_color, true, false)
 	embers.one_shot = true
 	embers.explosiveness = 1.0
 	embers.direction = Vector3.UP
@@ -289,7 +302,7 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	embers.emitting = true
 
 	var gray := dark + 0.12
-	var smoke := make_particles(int(cfg.get("puffs", 16)), 3.2, radius * 0.16, Color(gray, gray, gray, 0.75), false)
+	var smoke := make_particles(int(cfg.get("puffs", 16)), 3.2, radius * 0.16, Color(gray, gray, gray, 0.75), false, false)
 	soften(smoke, radius * 0.2, false)
 	smoke.one_shot = true
 	smoke.explosiveness = 0.7
@@ -336,7 +349,7 @@ static func spawn_smoke_column(parent: Node, pos: Vector3, duration: float = 6.0
 		return
 	_trim_group(parent.get_tree(), "smoke_columns", MAX_SMOKE_COLUMNS)
 	var s := clampf(scale_f, 0.3, 3.0)
-	var p := make_particles(22, 4.0, 0.45 * s, Color(0.16, 0.15, 0.145, 0.8), false)
+	var p := make_particles(22, 4.0, 0.45 * s, Color(0.16, 0.15, 0.145, 0.8), false, false)
 	soften(p, 0.6 * s, false)
 	p.add_to_group("smoke_columns")
 	p.direction = Vector3.UP
@@ -469,7 +482,7 @@ func _flash() -> void:
 
 
 func _particles() -> void:
-	var fire := make_particles(24, 0.7, blast_radius * 0.09, Color(1.0, 0.5, 0.05), true)
+	var fire := make_particles(24, 0.7, blast_radius * 0.09, Color(1.0, 0.5, 0.05), true, false)
 	fire.one_shot = true
 	fire.explosiveness = 1.0
 	fire.spread = 180.0
@@ -482,7 +495,7 @@ func _particles() -> void:
 	fire.emitting = true
 
 	var dark := 0.2 if cookoff else 0.46
-	var smoke := make_particles(22, 4.0, blast_radius * 0.14, Color(dark, dark, dark, 0.8), false)
+	var smoke := make_particles(22, 4.0, blast_radius * 0.14, Color(dark, dark, dark, 0.8), false, false)
 	smoke.one_shot = true
 	smoke.explosiveness = 0.55
 	smoke.direction = Vector3.UP

@@ -68,6 +68,8 @@ var _wrecked: bool = false
 var _mesh_ref: Node = null
 var _terrain_sampler: Object = null
 var _terrain_seed: int = 0
+var _v37_tel: Dictionary = {}
+var _v37_rpm_view: Array = []
 
 func _init() -> void:
     add_to_group("drone")
@@ -813,41 +815,42 @@ func repair_and_reset(spawn_pos: Vector3, spawn_yaw: float = 0.0) -> void:
     _reset_systems()
     _recompute_mass()
 
+## Dictionary dan array "rpms" dipakai ulang tiap panggilan; duplicate() bila perlu disimpan.
 func get_telemetry() -> Dictionary:
-    var t: Dictionary = battery.get_state()
+    var t: Dictionary = _v37_tel
+    battery.v37_fill_state(t)
+    _v37_rpm_view.assign(_rpms)
     var b: Basis = global_transform.basis.orthonormalized()
-    t.merge({
-        "armed": _armed,
-        "battery_v": battery.v_loaded,
-        "battery_pct": battery.soc * 100.0,
-        "altitude_m": global_position.y,
-        "agl_m": _agl,
-        "speed_ms": linear_velocity.length(),
-        "vertical_speed_ms": linear_velocity.y,
-        "position": global_position,
-        "velocity": linear_velocity,
-        "heading_deg": fposmod(-rad_to_deg(b.get_euler().y), 360.0),
-        "pitch_deg": rad_to_deg(asin(clampf(-b.z.y, -1.0, 1.0))),
-        "roll_deg": rad_to_deg(-asin(clampf(b.x.y, -1.0, 1.0))),
-        "g_force": _accel_local.length() / 9.81,
-        "rpms": get_motor_rpms(),
-        "integrity": damage_model.get_overall_integrity(),
-        "mass_kg": mass,
-        "payload_type": _payload_id,
-        "ammo": _ammo,
-        "flight_time_s": _flight_time,
-        "voltage": battery.v_loaded,
-        "percent": battery.soc * 100.0,
-        "current": battery.current_a,
-        "esc_temp": battery.esc_temp_c,
-        "arm_block_reason": "" if _armed else _block_reason,
-        "mode": str(flight_controller.call("get_active_mode")) if _has_fc() and flight_controller.has_method("get_active_mode") else "ANGLE",
-        "altitude": global_position.y,
-        "speed_kmh": linear_velocity.length() * 3.6,
-        "home_distance": Vector2(global_position.x - _home.x, global_position.z - _home.z).length() if _home_set else 0.0,
-        "roll_rad": -asin(clampf(b.x.y, -1.0, 1.0)),
-        "pitch_rad": asin(clampf(-b.z.y, -1.0, 1.0))
-    }, true)
+    t["armed"] = _armed
+    t["battery_v"] = battery.v_loaded
+    t["battery_pct"] = battery.soc * 100.0
+    t["altitude_m"] = global_position.y
+    t["agl_m"] = _agl
+    t["speed_ms"] = linear_velocity.length()
+    t["vertical_speed_ms"] = linear_velocity.y
+    t["position"] = global_position
+    t["velocity"] = linear_velocity
+    t["heading_deg"] = fposmod(-rad_to_deg(b.get_euler().y), 360.0)
+    t["pitch_deg"] = rad_to_deg(asin(clampf(-b.z.y, -1.0, 1.0)))
+    t["roll_deg"] = rad_to_deg(-asin(clampf(b.x.y, -1.0, 1.0)))
+    t["g_force"] = _accel_local.length() / 9.81
+    t["rpms"] = _v37_rpm_view
+    t["integrity"] = damage_model.get_overall_integrity()
+    t["mass_kg"] = mass
+    t["payload_type"] = _payload_id
+    t["ammo"] = _ammo
+    t["flight_time_s"] = _flight_time
+    t["voltage"] = battery.v_loaded
+    t["percent"] = battery.soc * 100.0
+    t["current"] = battery.current_a
+    t["esc_temp"] = battery.esc_temp_c
+    t["arm_block_reason"] = "" if _armed else _block_reason
+    t["mode"] = str(flight_controller.call("get_active_mode")) if _has_fc() and flight_controller.has_method("get_active_mode") else "ANGLE"
+    t["altitude"] = global_position.y
+    t["speed_kmh"] = linear_velocity.length() * 3.6
+    t["home_distance"] = Vector2(global_position.x - _home.x, global_position.z - _home.z).length() if _home_set else 0.0
+    t["roll_rad"] = -asin(clampf(b.x.y, -1.0, 1.0))
+    t["pitch_rad"] = asin(clampf(-b.z.y, -1.0, 1.0))
     t["destroyed"] = _wrecked or damage_model.is_destroyed()
     if t["destroyed"]:
         t["integrity"] = 0.0

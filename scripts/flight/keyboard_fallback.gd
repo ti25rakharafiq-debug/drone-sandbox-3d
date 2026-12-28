@@ -17,6 +17,30 @@ var _pulses := {}
 var _press_pos := Vector2.ZERO
 var _pressing := false
 
+const V37_REFOCUS_MS := 400
+var _v37_focused := true
+var _v37_focus_ms := -V37_REFOCUS_MS
+
+
+func _notification(what: int) -> void:
+    if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+        # arm dan throttle sengaja dipertahankan: memotong motor di udara = jatuh.
+        _v37_focused = false
+        _roll = 0.0
+        _pitch = 0.0
+        _yaw = 0.0
+        _pulses.clear()
+        _pressing = false
+    elif what == NOTIFICATION_APPLICATION_FOCUS_IN or what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+        _v37_focused = true
+        _v37_focus_ms = Time.get_ticks_msec()
+        _pressing = false
+
+
+## Klik/tombol ledak diabaikan saat tidak fokus dan sesaat setelah fokus kembali.
+func v37_accepts_detonate() -> bool:
+    return _v37_focused and Time.get_ticks_msec() - _v37_focus_ms >= V37_REFOCUS_MS
+
 
 func _unhandled_input(event: InputEvent) -> void:
     if event is InputEventKey and event.pressed and not event.echo:
@@ -33,7 +57,9 @@ func _unhandled_input(event: InputEvent) -> void:
             KEY_H:
                 rth = not rth
             KEY_F:
-                _pulses["trigger_payload"] = true
+                if not (event.ctrl_pressed or event.alt_pressed or event.meta_pressed) \
+                        and v37_accepts_detonate():
+                    _pulses["trigger_payload"] = true
             KEY_C:
                 _pulses["cam_next"] = true
             KEY_R:
@@ -46,15 +72,17 @@ func _unhandled_input(event: InputEvent) -> void:
         # Klik = serang. Drag = putar kamera orbit (tidak menyerang).
         if event.pressed:
             _press_pos = event.position
-            _pressing = true
+            _pressing = v37_accepts_detonate()
         elif _pressing:
             _pressing = false
-            if event.position.distance_to(_press_pos) < CLICK_SLOP:
+            # Klik hanya meledakkan bila sudah arm, bukan klik untuk memfokuskan jendela.
+            if armed and v37_accepts_detonate() \
+                    and event.position.distance_to(_press_pos) < CLICK_SLOP:
                 _pulses["trigger_payload"] = true
 
 
 func _key(code: Key) -> bool:
-    return Input.is_physical_key_pressed(code)
+    return _v37_focused and Input.is_physical_key_pressed(code)
 
 
 func _axis(neg: Key, pos: Key) -> float:

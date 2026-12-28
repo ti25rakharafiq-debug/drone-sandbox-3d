@@ -96,21 +96,24 @@ func get_throttle_limit() -> float:
 	return limit
 
 func get_state() -> Dictionary:
+	var out: Dictionary = {}
+	v37_fill_state(out)
+	return out
+
+func v37_fill_state(out: Dictionary) -> void:
 	var per_cell: float = v_loaded / float(cells)
-	return {
-		"soc": soc,
-		"cells": cells,
-		"v_ocv": v_ocv,
-		"v_loaded": v_loaded,
-		"cell_v": per_cell,
-		"current_a": current_a,
-		"mah_used": mah_used,
-		"esc_temp_c": esc_temp_c,
-		"motor_temp_c": motor_temp_c,
-		"esc_burned": esc_burned,
-		"low_voltage": per_cell < 3.3,
-		"cutoff": per_cell < 3.0,
-		"thermal_throttle": esc_temp_c > 100.0,
-		"battery_warning": health < 0.4,
-		"battery_smoking": health < 0.2
-	}
+	out["soc"] = soc
+	out["cells"] = cells
+	out["v_ocv"] = v_ocv
+	out["v_loaded"] = v_loaded
+	out["cell_v"] = per_cell
+	out["current_a"] = current_a
+	out["mah_used"] = mah_used
+	out["esc_temp_c"] = esc_temp_c
+	out["motor_temp_c"] = motor_temp_c
+	out["esc_burned"] = esc_burned
+	out["low_voltage"] = per_cell < 3.3
+	out["cutoff"] = per_cell < 3.0
+	out["thermal_throttle"] = esc_temp_c > 100.0
+	out["battery_warning"] = health < 0.4
+	out["battery_smoking"] = health < 0.2

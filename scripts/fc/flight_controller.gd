@@ -314,14 +314,17 @@ func compute_motor_outputs(sensors: Dictionary, cmd: Dictionary, dt: float) -> A
             target_roll = clampf(accel_cmd.dot(right) / 9.81, -0.35, 0.35)
         sp_roll = _level_rate(target_roll, roll, "roll")
         sp_pitch = _level_rate(target_pitch, pitch, "pitch")
-        if _mode == "RTH" or altitude_ok:
+        # Failsafe selalu memakai kontrol laju turun, juga tanpa baro, agar tidak menghantam tanah.
+        if _mode == "RTH" or altitude_ok or failsafe != "":
             thr = _climb_throttle(vz_target, vz, tilt_cos, dt)
         else:
             thr = float(_tuning["hover_throttle"]) * 0.9
         if landing:
             _landing_time += dt
             var height: float = pos.y - _home.y if _mode == "RTH" else agl
-            if (height < 0.2 and absf(vz) < 0.3) or _landing_time > 60.0:
+            # Batas waktu tidak boleh mematikan motor saat masih tinggi.
+            if (height < 0.2 and absf(vz) < 0.3) or (_landing_time > 60.0 and height < 1.5) \
+                    or _landing_time > 300.0:
                 _disarm("Mendarat otomatis (%s)" % _mode)
                 return idle
         _alt_hold = false
