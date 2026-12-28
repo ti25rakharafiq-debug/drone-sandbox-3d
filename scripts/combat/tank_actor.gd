@@ -9,7 +9,7 @@ const DETECT_RANGE := 120.0
 const MOVE_SPEED := 3.2
 const RESPAWN_TIME := 25.0
 const POINTS := 500
-const VIS_RANGE := 360.0
+const VIS_RANGE := 240.0
 const VIS_MARGIN := 30.0
 const BEEP_GAP_MS := 2500
 const DUST_RANGE := 130.0
@@ -313,6 +313,7 @@ func _build_visual() -> void:
 	_dust.gravity = Vector3(0, 0.3, 0)
 	_dust.emission_sphere_radius = 1.2
 	_dust.visibility_range_end = DUST_RANGE
+	_dust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_visual.add_child(_dust)
 
 
@@ -323,17 +324,50 @@ func _v39_camera() -> Camera3D:
 		_v39_cam = get_viewport().get_camera_3d()
 	return _v39_cam
 
-func _physics_process(delta: float) -> void:
-	if destroyed:
+var _sleep: bool = false
+var _sleep_check: float = 0.0
+var _cam_d2: float = 0.0
+static var _perf_frame: int = -1
+static var _perf_us: int = 0
+
+func _update_sleep() -> void:
+	var cam: Camera3D = _v39_camera()
+	var sleeping: bool = false
+	_cam_d2 = 0.0
+	if cam != null:
+		var off: Vector3 = global_position - cam.global_position
+		_cam_d2 = off.length_squared()
+		sleeping = _cam_d2 > 220.0 * 220.0 or (_cam_d2 > 150.0 * 150.0 and off.normalized().dot(-cam.global_transform.basis.z) < 0.35)
+	_sleep_check = 0.5 if sleeping else 0.2
+	if sleeping == _sleep:
 		return
-	# Jauh dari kamera: update tiap ~0,2 dtk (mesh tetap tampil, tidak disembunyikan)
-	var cam := _v39_camera()
-	var cam_d2: float = cam.global_position.distance_squared_to(global_position) if cam != null else 0.0
-	if cam_d2 > 480.0 * 480.0:
+	_sleep = sleeping
+	visible = not sleeping
+	if sleeping:
 		_far_accum = 0.0
+		_lock_time = 0.0
+		_locked = false
 		_dust.emitting = false
-		_warn_light.visible = false
+
+func _physics_process(delta: float) -> void:
+	var t0: int = Time.get_ticks_usec()
+	_tick(delta)
+	var frame: int = Engine.get_physics_frames()
+	if frame != _perf_frame:
+		_perf_frame = frame
+		_perf_us = 0
+	_perf_us += Time.get_ticks_usec() - t0
+	var perf: Dictionary = Engine.get_meta("perf_ms", {})
+	perf["tank"] = float(_perf_us) / 1000.0
+	Engine.set_meta("perf_ms", perf)
+
+func _tick(delta: float) -> void:
+	_sleep_check -= delta
+	if _sleep_check <= 0.0:
+		_update_sleep()
+	if _sleep or destroyed:
 		return
+	var cam_d2: float = _cam_d2
 	_far_accum += delta
 	if cam_d2 > 160.0 * 160.0 and _far_accum < 0.3:
 		return
@@ -561,6 +595,7 @@ func _start_fire() -> void:
 	fire.emission_sphere_radius = 0.9
 	FX.soften(fire, 0.55, true)
 	fire.visibility_range_end = FIRE_VIEW_RANGE
+	fire.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	fire.position.y = 1.6
 	_visual.add_child(fire)
 	fire.emitting = true
@@ -573,6 +608,7 @@ func _start_fire() -> void:
 	smoke.position.y = 2.4
 	FX.soften(smoke, 0.9, false)
 	smoke.visibility_range_end = FIRE_VIEW_RANGE
+	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_visual.add_child(smoke)
 	smoke.emitting = true
 	var glow := OmniLight3D.new()

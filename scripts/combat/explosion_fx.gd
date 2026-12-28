@@ -4,12 +4,12 @@ extends Node3D
 
 const SELF_PATH := "res://scripts/combat/explosion_fx.gd"
 const LAYER_DEBRIS := 64
-const MAX_DEBRIS := 24
+const MAX_DEBRIS := 14
 const COLOR_STEP := 1.0 / 32.0
 const MAX_TARGET_BLASTS := 5
 const MAX_FLASHES := 1
-const MAX_DECALS := 16
-const MAX_SMOKE_COLUMNS := 5
+const MAX_DECALS := 8
+const MAX_SMOKE_COLUMNS := 3
 const DECAL_LIFETIME := 60.0
 ## radius, warna api, kegelapan asap, jumlah bara
 const BLAST_KINDS := {
@@ -74,6 +74,13 @@ static func spawn_smoke_puff(parent: Node, pos: Vector3, color: Color) -> void:
 	parent.add_child(p)
 	p.emitting = true
 	parent.get_tree().create_timer(2.2).timeout.connect(p.queue_free)
+
+
+static func _v40_flash_ok(node: Node, pos: Vector3) -> bool:
+	if not node.is_inside_tree():
+		return false
+	var cam: Camera3D = node.get_viewport().get_camera_3d()
+	return cam != null and cam.global_position.distance_squared_to(pos) <= 60.0 * 60.0
 
 
 static func make_mat(color: Color, emissive: bool = false, transparent: bool = false) -> StandardMaterial3D:
@@ -289,7 +296,7 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	parent.add_child(holder)
 
 	# Kilat: dibatasi agar rentetan ledakan tidak membebani iGPU / HP
-	if tree.get_nodes_in_group("blast_flash").size() < MAX_FLASHES and _v39_near(parent, pos):
+	if tree.get_nodes_in_group("blast_flash").size() < MAX_FLASHES and _v39_near(parent, pos) and _v40_flash_ok(parent, pos):
 		var light := OmniLight3D.new()
 		light.add_to_group("blast_flash")
 		light.light_color = Color(1.0, 0.7, 0.35)
@@ -488,7 +495,7 @@ func _shockwave() -> void:
 
 
 func _flash() -> void:
-	if get_tree().get_nodes_in_group("blast_flash").size() >= MAX_FLASHES or not _v39_near(self, global_position):
+	if get_tree().get_nodes_in_group("blast_flash").size() >= MAX_FLASHES or not _v39_near(self, global_position) or not _v40_flash_ok(self, global_position):
 		return
 	var light := OmniLight3D.new()
 	light.add_to_group("blast_flash")

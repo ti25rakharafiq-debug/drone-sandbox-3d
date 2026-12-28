@@ -12,8 +12,8 @@ const SHUTTLE_X: float = 210.0
 const SPEED: float = 8.5
 const CAR_SPACING: float = 8.0
 const TRAM_HALF_LEN: float = 7.75
-const STATIC_RANGE: float = 360.0
-const TRAM_RANGE: float = 360.0
+const STATIC_RANGE: float = 280.0
+const TRAM_RANGE: float = 220.0
 const CHUNK: float = 80.0
 
 class TramCar extends AnimatableBody3D:
@@ -198,6 +198,7 @@ func _build_halt(title: String, pos: Vector3, yaw: float) -> void:
 	label.outline_size = 0
 	label.position = Vector3(0.0, 2.55, 1.05)
 	label.visibility_range_end = STATIC_RANGE
+	label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	halt.add_child(label)
 	var basis_yaw: Basis = Basis(Vector3.UP, yaw)
 	_collider(pos + Vector3(0.0, 2.9, 0.0), Vector3(7.2, 0.25, 2.4), basis_yaw)
@@ -230,6 +231,7 @@ func _make_tram(tram_name: String, car_mesh: ArrayMesh, is_shuttle: bool, distan
 		var visual: MeshInstance3D = MeshInstance3D.new()
 		visual.mesh = car_mesh
 		visual.visibility_range_end = TRAM_RANGE
+		visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		car.add_child(visual)
 		var shape: CollisionShape3D = CollisionShape3D.new()
 		var box: BoxShape3D = BoxShape3D.new()
@@ -243,6 +245,7 @@ func _make_tram(tram_name: String, car_mesh: ArrayMesh, is_shuttle: bool, distan
 		lamp.mesh = _make_lamp_mesh()
 		lamp.position = Vector3(0.0, 0.0, end_z)
 		lamp.visibility_range_end = TRAM_RANGE
+		lamp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		car.add_child(lamp)
 		cars.append(car)
 		lamps.append(lamp)
@@ -324,6 +327,13 @@ func _v39_camera() -> Camera3D:
 	return _v39_cam
 
 func _physics_process(delta: float) -> void:
+	var t0: int = Time.get_ticks_usec()
+	_tick(delta)
+	var perf: Dictionary = Engine.get_meta("perf_ms", {})
+	perf["tram"] = float(Time.get_ticks_usec() - t0) / 1000.0
+	Engine.set_meta("perf_ms", perf)
+
+func _tick(delta: float) -> void:
 	var cam: Camera3D = _v39_camera()
 	for tram: Dictionary in _trams:
 		var distance: float = tram["distance"]
@@ -347,16 +357,20 @@ func _physics_process(delta: float) -> void:
 				factor = minf(factor, lerpf(0.35, 1.0, smoothstep(0.0, 22.0, gap)))
 			distance = fposmod(distance + SPEED * factor * delta, _loop_length)
 		tram["distance"] = distance
+		var culled: bool = false
 		if cam != null:
-			var off: Vector3 = tram["cars"][0].global_position - cam.global_position
+			# posisi logis dari jarak tempuh, bukan posisi node yang mungkin basi
+			var at: Vector3 = Vector3(distance - SHUTTLE_X, RAIL_Y, SHUTTLE_Z) if is_shuttle else _sample_loop(float(tram["distance"]))
+			var off: Vector3 = to_global(at) - cam.global_position
 			var d2: float = off.length_squared()
-			if d2 > 320.0 * 320.0 or (d2 > 60.0 * 60.0 and off.dot(cam.global_transform.basis.z) > 0.0):
-				# di luar pandangan: cukup segarkan posisi 1x per detik
-				tram["idle"] = float(tram.get("idle", 0.0)) + delta
-				if tram["idle"] < 1.0:
-					continue
-		tram["idle"] = 0.0
-		_place_tram(tram)
+			culled = d2 > TRAM_RANGE * TRAM_RANGE or (d2 > 50.0 * 50.0 and off.dot(cam.global_transform.basis.z) > 0.0)
+		if culled != bool(tram.get("culled", false)):
+			tram["culled"] = culled
+			for car: TramCar in tram["cars"]:
+				car.visible = not culled
+				car.collision_layer = 0 if culled else 8
+		if not culled:
+			_place_tram(tram)
 
 
 func _place_tram(tram: Dictionary) -> void:

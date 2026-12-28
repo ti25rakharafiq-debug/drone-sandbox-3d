@@ -23,8 +23,8 @@ const CAR_LENGTH: float = 8.0
 const CAR_SPACING: float = 8.8
 const CARS_PER_TRAIN: int = 4
 const BOGIE_HALF: float = 2.8
-const BUILD_RANGE: float = 420.0
-const TRAIN_RANGE: float = 360.0
+const BUILD_RANGE: float = 280.0
+const TRAIN_RANGE: float = 220.0
 const CHUNK_SIZE: float = 80.0
 
 
@@ -77,29 +77,30 @@ func _v39_camera() -> Camera3D:
 		_v39_cam = get_viewport().get_camera_3d()
 	return _v39_cam
 
-var _v39_idle := 0.0
-
-func _v39_train_visible() -> bool:
-	var cam := _v39_camera()
-	if cam == null:
-		return true
-	for i in range(0, _cars.size(), CARS_PER_TRAIN):
-		var off: Vector3 = to_global(_sample(_head + _car_offsets[i])) - cam.global_position
-		var d2: float = off.length_squared()
-		if d2 < 80.0 * 80.0 or (d2 < 340.0 * 340.0 and off.dot(cam.global_transform.basis.z) < 0.0):
-			return true
-	return false
-
 func _physics_process(delta: float) -> void:
+	var t0: int = Time.get_ticks_usec()
+	_tick(delta)
+	var perf: Dictionary = Engine.get_meta("perf_ms", {})
+	perf["mono"] = float(Time.get_ticks_usec() - t0) / 1000.0
+	Engine.set_meta("perf_ms", perf)
+
+func _tick(delta: float) -> void:
 	if _total <= 0.0:
 		return
 	_head = fposmod(_head + TRAIN_SPEED * delta, _total)
-	# di luar jarak pandang posisi badan tidak perlu diperbarui
-	_v39_idle += delta
-	if _v39_idle < 1.0 and not _v39_train_visible():
-		return
-	_v39_idle = 0.0
-	_place_cars()
+	var cam: Camera3D = _v39_camera()
+	for i: int in range(_cars.size()):
+		var car: MonoCar = _cars[i]
+		var culled: bool = false
+		if cam != null:
+			var off: Vector3 = to_global(_sample(_head + _car_offsets[i])) - cam.global_position
+			var d2: float = off.length_squared()
+			culled = d2 > TRAIN_RANGE * TRAIN_RANGE or (d2 > 50.0 * 50.0 and off.dot(cam.global_transform.basis.z) > 0.0)
+		if car.visible == culled:
+			car.visible = not culled
+			car.collision_layer = 0 if culled else 8
+		if not culled:
+			_place_car(i)
 
 
 # ---------- Jalur ----------
@@ -193,7 +194,7 @@ func _commit_batches() -> void:
 		mmi.material_override = batch["mat"]
 		mmi.position = center
 		# jarak diukur ke pusat chunk, jadi ditambah radiusnya
-		mmi.visibility_range_end = float(batch["far"]) + spread
+		mmi.visibility_range_end = minf(float(batch["far"]), BUILD_RANGE) + spread
 		if not batch["shadow"]:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var parent: Node3D = batch["parent"]
@@ -406,6 +407,7 @@ func _build_station(parent: Node3D, flat: Vector3, along: Vector3, cross: Vector
 	sign_label.modulate = Color(0.1, 0.25, 0.4)
 	sign_label.transform = Transform3D(_heading(-cross), flat + cross * 6.9 + Vector3(0.0, 26.0, 0.0))
 	sign_label.visibility_range_end = 200.0
+	sign_label.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(sign_label)
 
 
@@ -468,7 +470,11 @@ func _dress_car(car: Node3D, nose: int) -> void:
 
 func _place_cars() -> void:
 	for i: int in range(_cars.size()):
-		var s: float = _head + _car_offsets[i]
-		var front: Vector3 = _sample(s + BOGIE_HALF)
-		var back: Vector3 = _sample(s - BOGIE_HALF)
-		_cars[i].transform = Transform3D(_heading(front - back), (front + back) * 0.5)
+		_place_car(i)
+
+
+func _place_car(i: int) -> void:
+	var s: float = _head + _car_offsets[i]
+	var front: Vector3 = _sample(s + BOGIE_HALF)
+	var back: Vector3 = _sample(s - BOGIE_HALF)
+	_cars[i].transform = Transform3D(_heading(front - back), (front + back) * 0.5)

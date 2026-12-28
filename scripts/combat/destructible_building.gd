@@ -4,9 +4,9 @@ extends StaticBody3D
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
 const POINTS := 300
-const SEG_RANGE := 400.0
+const SEG_RANGE := 210.0
 const SEG_MARGIN := 35.0
-const DETAIL_RANGE := 200.0
+const DETAIL_RANGE := 110.0
 const DETAIL_MARGIN := 25.0
 const MAX_CRACKS := 12
 
