@@ -4,12 +4,12 @@ extends Node3D
 
 const SELF_PATH := "res://scripts/combat/explosion_fx.gd"
 const LAYER_DEBRIS := 64
-const MAX_DEBRIS := 14
+const MAX_DEBRIS := 12
 const COLOR_STEP := 1.0 / 32.0
 const MAX_TARGET_BLASTS := 5
 const MAX_FLASHES := 1
-const MAX_DECALS := 8
-const MAX_SMOKE_COLUMNS := 3
+const MAX_DECALS := 6
+const MAX_SMOKE_COLUMNS := 2
 const DECAL_LIFETIME := 60.0
 ## radius, warna api, kegelapan asap, jumlah bara
 const BLAST_KINDS := {
@@ -80,7 +80,7 @@ static func _v40_flash_ok(node: Node, pos: Vector3) -> bool:
 	if not node.is_inside_tree():
 		return false
 	var cam: Camera3D = node.get_viewport().get_camera_3d()
-	return cam != null and cam.global_position.distance_squared_to(pos) <= 60.0 * 60.0
+	return cam != null and cam.global_position.distance_squared_to(pos) <= 55.0 * 55.0
 
 
 static func make_mat(color: Color, emissive: bool = false, transparent: bool = false) -> StandardMaterial3D:
@@ -346,7 +346,7 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 
 static func _v39_near(from: Node, pos: Vector3) -> bool:
 	var cam := from.get_viewport().get_camera_3d()
-	return cam != null and cam.global_position.distance_squared_to(pos) <= 70.0 * 70.0
+	return cam != null and cam.global_position.distance_squared_to(pos) <= 55.0 * 55.0
 
 
 static func spawn_scorch_decal(parent: Node, pos: Vector3, radius: float = 3.0) -> void:
@@ -542,7 +542,7 @@ func _throw_debris() -> void:
 	var count := 16 if cookoff else clampi(int(blast_radius * 2.0), 4, 12)
 	if get_tree().get_nodes_in_group("combat_debris").size() >= 12:
 		count = mini(count, 4)
-	for i in count:
+	for i in mini(count, MAX_DEBRIS):
 		var dir := Vector3(randf_range(-1, 1), randf_range(0.4, 1.4), randf_range(-1, 1)).normalized()
 		var sz := Vector3(randf_range(0.08, 0.45), randf_range(0.05, 0.18), randf_range(0.08, 0.3))
 		var col := Color(0.12, 0.11, 0.1).lerp(Color(0.35, 0.36, 0.3), randf())

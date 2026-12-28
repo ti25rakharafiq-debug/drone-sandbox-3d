@@ -9,14 +9,14 @@ const DETECT_RANGE := 120.0
 const MOVE_SPEED := 3.2
 const RESPAWN_TIME := 25.0
 const POINTS := 500
-const VIS_RANGE := 240.0
-const VIS_MARGIN := 30.0
+const VIS_RANGE := 190.0
+const VIS_MARGIN := 10.0
 const BEEP_GAP_MS := 2500
 const DUST_RANGE := 130.0
 const FAR_RANGE := 260.0
 const RAM_MIN_DAMAGE := 12.0
 const RAM_MIN_IMPULSE := 3.0
-const FIRE_VIEW_RANGE := 280.0
+const FIRE_VIEW_RANGE := 200.0
 
 static var _mesh_cache: Dictionary = {}
 static var _vcol_mat: StandardMaterial3D
@@ -35,7 +35,6 @@ var _visual: Node3D
 var _turret: Node3D
 var _gun: Node3D
 var _warn_mat: StandardMaterial3D
-var _warn_light: OmniLight3D
 var _turret_shape: CollisionShape3D
 var _lock_time: float = 0.0
 var _tracer_cd: float = 0.0
@@ -293,12 +292,6 @@ func _build_visual() -> void:
 		_warn_mat = FX.make_mat(Color(0.25, 0.02, 0.02)).duplicate() as StandardMaterial3D
 		_warn_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_box(_turret, Vector3(0.16, 0.16, 0.16), Vector3(-0.5, 0.85, -0.5), _warn_mat)
-	_warn_light = OmniLight3D.new()
-	_warn_light.light_color = Color(1, 0.05, 0.02)
-	_warn_light.omni_range = 5.0
-	_warn_light.position = Vector3(-0.5, 1.1, -0.5)
-	_warn_light.visible = false
-	_turret.add_child(_warn_light)
 
 	# Lampu patroli kecil: emisif tanpa cahaya dinamis
 	_beacon = _box(_turret, Vector3(0.12, 0.1, 0.12), Vector3(0.75, 0.82, 0.75), FX.make_mat(Color(1.0, 0.65, 0.05), true))
@@ -318,6 +311,7 @@ func _build_visual() -> void:
 
 
 var _v39_cam: Camera3D
+var _rig: Node
 
 func _v39_camera() -> Camera3D:
 	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
@@ -335,10 +329,17 @@ func _update_sleep() -> void:
 	var sleeping: bool = false
 	_cam_d2 = 0.0
 	if cam != null:
-		var off: Vector3 = global_position - cam.global_position
+		var eye: Vector3 = cam.global_position
+		var fwd: Vector3 = -cam.global_transform.basis.z
+		if not is_instance_valid(_rig):
+			_rig = get_tree().get_first_node_in_group("camera_rig")
+		if is_instance_valid(_rig) and _rig.has_method("get_cam_pos") and _rig.has_method("get_cam_forward"):
+			eye = _rig.call("get_cam_pos")
+			fwd = _rig.call("get_cam_forward")
+		var off: Vector3 = global_position - eye
 		_cam_d2 = off.length_squared()
-		sleeping = _cam_d2 > 220.0 * 220.0 or (_cam_d2 > 150.0 * 150.0 and off.normalized().dot(-cam.global_transform.basis.z) < 0.35)
-	_sleep_check = 0.5 if sleeping else 0.2
+		sleeping = _cam_d2 > 185.0 * 185.0 or (_cam_d2 > 120.0 * 120.0 and off.normalized().dot(fwd) < 0.35)
+	_sleep_check = 0.5 if _cam_d2 > 185.0 * 185.0 else 0.2
 	if sleeping == _sleep:
 		return
 	_sleep = sleeping
@@ -531,7 +532,6 @@ func _take_damage(damage: float, zone: String, impulse: Vector3) -> bool:
 
 
 func _cook_off(impulse: Vector3) -> void:
-	_warn_light.visible = false
 	_beacon.visible = false
 	_dust.emitting = false
 	_locked = false
@@ -611,13 +611,6 @@ func _start_fire() -> void:
 	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_visual.add_child(smoke)
 	smoke.emitting = true
-	var glow := OmniLight3D.new()
-	glow.light_color = Color(1.0, 0.45, 0.1)
-	glow.light_energy = 2.5
-	glow.omni_range = 7.0
-	glow.position.y = 2.2
-	glow.visible = false
-	_visual.add_child(glow)
 
 
 func _respawn() -> void:

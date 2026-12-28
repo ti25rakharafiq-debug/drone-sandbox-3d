@@ -23,8 +23,8 @@ const CAR_LENGTH: float = 8.0
 const CAR_SPACING: float = 8.8
 const CARS_PER_TRAIN: int = 4
 const BOGIE_HALF: float = 2.8
-const BUILD_RANGE: float = 280.0
-const TRAIN_RANGE: float = 220.0
+const BUILD_RANGE: float = 200.0
+const TRAIN_RANGE: float = 170.0
 const CHUNK_SIZE: float = 80.0
 
 
@@ -71,6 +71,7 @@ func build(_world_seed: int, _terrain: Object) -> Node3D:
 
 
 var _v39_cam: Camera3D
+var _rig: Node
 
 func _v39_camera() -> Camera3D:
 	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
@@ -89,13 +90,23 @@ func _tick(delta: float) -> void:
 		return
 	_head = fposmod(_head + TRAIN_SPEED * delta, _total)
 	var cam: Camera3D = _v39_camera()
+	var eye: Vector3 = Vector3.ZERO
+	var fwd: Vector3 = Vector3.FORWARD
+	if cam != null:
+		eye = cam.global_position
+		fwd = -cam.global_transform.basis.z
+		if not is_instance_valid(_rig):
+			_rig = get_tree().get_first_node_in_group("camera_rig")
+		if is_instance_valid(_rig) and _rig.has_method("get_cam_pos") and _rig.has_method("get_cam_forward"):
+			eye = _rig.call("get_cam_pos")
+			fwd = _rig.call("get_cam_forward")
 	for i: int in range(_cars.size()):
 		var car: MonoCar = _cars[i]
 		var culled: bool = false
 		if cam != null:
-			var off: Vector3 = to_global(_sample(_head + _car_offsets[i])) - cam.global_position
+			var off: Vector3 = to_global(_sample(_head + _car_offsets[i])) - eye
 			var d2: float = off.length_squared()
-			culled = d2 > TRAIN_RANGE * TRAIN_RANGE or (d2 > 50.0 * 50.0 and off.dot(cam.global_transform.basis.z) > 0.0)
+			culled = d2 > TRAIN_RANGE * TRAIN_RANGE or (d2 > 35.0 * 35.0 and off.dot(fwd) < 0.0)
 		if car.visible == culled:
 			car.visible = not culled
 			car.collision_layer = 0 if culled else 8
@@ -183,18 +194,16 @@ func _commit_batches() -> void:
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.mesh = _unit_box
 		mm.instance_count = list.size()
-		var spread: float = 0.0
 		for i: int in range(list.size()):
 			var xf: Transform3D = list[i]
 			xf.origin -= center
-			spread = maxf(spread, xf.origin.length())
 			mm.set_instance_transform(i, xf)
 		var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.material_override = batch["mat"]
 		mmi.position = center
-		# jarak diukur ke pusat chunk, jadi ditambah radiusnya
-		mmi.visibility_range_end = minf(float(batch["far"]), BUILD_RANGE) + spread
+		# jarak diukur ke pusat chunk
+		mmi.visibility_range_end = minf(float(batch["far"]), BUILD_RANGE)
 		if not batch["shadow"]:
 			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var parent: Node3D = batch["parent"]
@@ -233,10 +242,15 @@ func _build_viaduct() -> void:
 		var rot: Basis = _heading(b - a)
 		var mid: Vector3 = (a + b) * 0.5
 		var beam_pos: Vector3 = mid + Vector3(0.0, -0.7, 0.0)
-		_box(body, Vector3(2.4, 1.4, length), beam_pos, concrete, rot)
 		_collider(body, Vector3(2.4, 1.4, length), beam_pos, rot)
-		for side: float in [-1.15, 1.15]:
-			_box(body, Vector3(0.1, 0.35, length), mid + rot.x * side + Vector3(0.0, 0.17, 0.0), rail, rot, 420.0)
+		# Visual dipecah <= 24 m agar balok jauh benar-benar ter-cull
+		var pieces: int = maxi(1, ceili(length / 24.0))
+		var piece_len: float = length / float(pieces)
+		for k: int in range(pieces):
+			var shift: Vector3 = rot.z * (piece_len * (float(k) + 0.5) - length * 0.5)
+			_box(body, Vector3(2.4, 1.4, piece_len), beam_pos + shift, concrete, rot)
+			for side: float in [-1.15, 1.15]:
+				_box(body, Vector3(0.1, 0.35, piece_len), mid + shift + rot.x * side + Vector3(0.0, 0.17, 0.0), rail, rot)
 
 
 func _inside_building(p: Vector3, margin: float) -> bool:

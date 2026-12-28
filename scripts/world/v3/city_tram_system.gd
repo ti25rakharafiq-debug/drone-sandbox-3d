@@ -12,8 +12,8 @@ const SHUTTLE_X: float = 210.0
 const SPEED: float = 8.5
 const CAR_SPACING: float = 8.0
 const TRAM_HALF_LEN: float = 7.75
-const STATIC_RANGE: float = 280.0
-const TRAM_RANGE: float = 220.0
+const STATIC_RANGE: float = 200.0
+const TRAM_RANGE: float = 170.0
 const CHUNK: float = 80.0
 
 class TramCar extends AnimatableBody3D:
@@ -320,6 +320,7 @@ func _set_lamps(tram: Dictionary) -> void:
 
 
 var _v39_cam: Camera3D
+var _rig: Node
 
 func _v39_camera() -> Camera3D:
 	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
@@ -335,6 +336,16 @@ func _physics_process(delta: float) -> void:
 
 func _tick(delta: float) -> void:
 	var cam: Camera3D = _v39_camera()
+	var eye: Vector3 = Vector3.ZERO
+	var fwd: Vector3 = Vector3.FORWARD
+	if cam != null:
+		eye = cam.global_position
+		fwd = -cam.global_transform.basis.z
+		if not is_instance_valid(_rig):
+			_rig = get_tree().get_first_node_in_group("camera_rig")
+		if is_instance_valid(_rig) and _rig.has_method("get_cam_pos") and _rig.has_method("get_cam_forward"):
+			eye = _rig.call("get_cam_pos")
+			fwd = _rig.call("get_cam_forward")
 	for tram: Dictionary in _trams:
 		var distance: float = tram["distance"]
 		var direction: float = tram["direction"]
@@ -361,9 +372,9 @@ func _tick(delta: float) -> void:
 		if cam != null:
 			# posisi logis dari jarak tempuh, bukan posisi node yang mungkin basi
 			var at: Vector3 = Vector3(distance - SHUTTLE_X, RAIL_Y, SHUTTLE_Z) if is_shuttle else _sample_loop(float(tram["distance"]))
-			var off: Vector3 = to_global(at) - cam.global_position
+			var off: Vector3 = to_global(at) - eye
 			var d2: float = off.length_squared()
-			culled = d2 > TRAM_RANGE * TRAM_RANGE or (d2 > 50.0 * 50.0 and off.dot(cam.global_transform.basis.z) > 0.0)
+			culled = d2 > TRAM_RANGE * TRAM_RANGE or (d2 > 35.0 * 35.0 and off.dot(fwd) < 0.0)
 		if culled != bool(tram.get("culled", false)):
 			tram["culled"] = culled
 			for car: TramCar in tram["cars"]:
