@@ -129,7 +129,7 @@ class Land:
 
 	## Laut selatan, kolam curug, dan lereng curam gunung terlarang untuk satwa darat.
 	static func forbidden(p: Vector2) -> bool:
-		return p.y > SEA_LIMIT_Z or p.distance_to(POOL_CENTER) < POOL_CLEAR_RADIUS or p.distance_to(MOUNTAIN_CENTER) < MOUNTAIN_STEEP_RADIUS
+		return p.y > SEA_LIMIT_Z or p.distance_squared_to(POOL_CENTER) < (POOL_CLEAR_RADIUS * POOL_CLEAR_RADIUS) or p.distance_squared_to(MOUNTAIN_CENTER) < (MOUNTAIN_STEEP_RADIUS * MOUNTAIN_STEEP_RADIUS)
 
 	static func clear(p: Vector2) -> bool:
 		if forbidden(p):
@@ -593,19 +593,19 @@ class Fish extends Kit.Creature:
 		rotation = Vector3.ZERO
 		super()
 
-@export var beast_count := 8
-@export var bird_count := 14
-@export var fish_count := 32
-@export var camel_count := 7
-@export var eagle_count := 4
-@export var rabbit_count := 9
-@export var cat_count := 5
-@export var snake_count := 5
-@export var elephant_count := 3
-@export var giraffe_count := 3
-@export var lion_count := 3
-@export var tiger_count := 3
-@export var wolf_count := 5
+@export var beast_count := 4
+@export var bird_count := 8
+@export var fish_count := 16
+@export var camel_count := 4
+@export var eagle_count := 2
+@export var rabbit_count := 5
+@export var cat_count := 3
+@export var snake_count := 3
+@export var elephant_count := 2
+@export var giraffe_count := 2
+@export var lion_count := 2
+@export var tiger_count := 2
+@export var wolf_count := 3
 
 var _animals: Array = []
 var _fish: Array = []
@@ -772,7 +772,18 @@ func trigger_blast_in_radius(blast_origin: Vector3, radius: float, force: float 
 			count += 1
 	return count
 
+var _scan_acc: float = 0.0
+
 func _physics_process(delta: float) -> void:
+	_scan_acc += delta
+	if _scan_acc < 0.27:
+		return
+	var step := _scan_acc
+	_scan_acc = 0.0
+	_scan_step(step)
+
+
+func _scan_step(delta: float) -> void:
 	var drone := _drone_cache.fetch(self)
 	var cam := get_viewport().get_camera_3d()
 	_scan += delta
@@ -806,7 +817,7 @@ func _boids(delta: float, drone: Node3D) -> void:
 	_fish_acc = 0.0
 	for s in _schools.size():
 		var anchor := _anchors[s]
-		if drone and drone.global_position.distance_to(anchor) > FISH_SLEEP_DISTANCE:
+		if drone and drone.global_position.distance_squared_to(anchor) > (FISH_SLEEP_DISTANCE * FISH_SLEEP_DISTANCE):
 			continue
 		var school: Array = _schools[s]
 		for f in school:
@@ -835,7 +846,7 @@ func _boids(delta: float, drone: Node3D) -> void:
 			from_anchor.y = 0.0
 			if from_anchor.length() > 22.0:
 				acc -= from_anchor.normalized() * 4.0
-			if drone and f.position.distance_to(drone.global_position) < 8.0:
+			if drone and f.position.distance_squared_to(drone.global_position) < (8.0 * 8.0):
 				acc += (f.position - drone.global_position).normalized() * 8.0
 			acc += Vector3(randf_range(-1, 1), 0, randf_range(-1, 1))
 			acc.y = 0.0

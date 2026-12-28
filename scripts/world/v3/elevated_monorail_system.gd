@@ -23,8 +23,8 @@ const CAR_LENGTH: float = 8.0
 const CAR_SPACING: float = 8.8
 const CARS_PER_TRAIN: int = 4
 const BOGIE_HALF: float = 2.8
-const BUILD_RANGE: float = 700.0
-const TRAIN_RANGE: float = 520.0
+const BUILD_RANGE: float = 420.0
+const TRAIN_RANGE: float = 360.0
 const CHUNK_SIZE: float = 80.0
 
 
@@ -76,7 +76,7 @@ func _physics_process(delta: float) -> void:
 	_head = fposmod(_head + TRAIN_SPEED * delta, _total)
 	# di luar jarak pandang posisi badan tidak perlu diperbarui
 	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam != null and cam.global_position.distance_to(global_position) > TRAIN_RANGE + LOOP_HALF * 2.0:
+	if cam != null and cam.global_position.distance_squared_to(global_position) > 420.0 * 420.0:
 		return
 	_place_cars()
 
@@ -306,7 +306,7 @@ func _build_hollow_building(index: int) -> void:
 func _wall(parent: Node3D, wall_name: String, wall_size: Vector3, pos: Vector3, mat: Material) -> void:
 	var body: StaticBody3D = _static_body(parent, wall_name)
 	body.position = pos
-	_box(parent, wall_size, pos, mat, Basis.IDENTITY, BUILD_RANGE, true)
+	_box(parent, wall_size, pos, mat, Basis.IDENTITY, BUILD_RANGE, false)
 	_collider(body, wall_size, Vector3.ZERO)
 
 

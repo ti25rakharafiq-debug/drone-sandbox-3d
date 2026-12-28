@@ -18,8 +18,8 @@ var _ramp_cache: Dictionary = {}
 
 
 class Vessel extends StaticBody3D:
-	const VIEW_SMALL: float = 500.0
-	const VIEW_BIG: float = 1300.0
+	const VIEW_SMALL: float = 340.0
+	const VIEW_BIG: float = 580.0
 
 	var hp: float = 60.0
 	var max_hp: float = 60.0
@@ -261,8 +261,9 @@ func _update_all(delta: float, snap: bool) -> void:
 		var step: float = delta
 		if cam != null:
 			var dist: float = cam.global_position.distance_to(v.global_position)
-			var view: float = Vessel.VIEW_BIG if v.vehicle_type == "ferry_cargo" else Vessel.VIEW_SMALL
-			var interval: float = 0.5 if dist > view + 60.0 else (0.05 if dist > 350.0 else 0.0)
+			if dist > 680.0:
+				continue
+			var interval: float = 0.25 if dist > 420.0 else (0.05 if dist > 350.0 else 0.0)
 			v.idle_t += delta
 			if v.idle_t < interval:
 				continue

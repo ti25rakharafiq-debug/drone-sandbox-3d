@@ -10,13 +10,13 @@ const STREAM_INTERVAL := 0.5
 const MOVES_PER_STREAM := 6
 const SAMPLE_STEP := 25.0
 
-@export var car_count := 38
-@export var motorcycle_count := 30
-@export var bus_count := 7
-@export var military_truck_count := 3
-@export var military_jeep_count := 3
+@export var car_count := 18
+@export var motorcycle_count := 14
+@export var bus_count := 4
+@export var military_truck_count := 2
+@export var military_jeep_count := 2
 ## Bagian dari car_count yang diprioritaskan di jalan penghubung.
-@export var highway_car_count := 16
+@export var highway_car_count := 8
 
 var _vehicles: Array = []
 var _civilians: Array = []

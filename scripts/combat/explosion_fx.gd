@@ -4,12 +4,12 @@ extends Node3D
 
 const SELF_PATH := "res://scripts/combat/explosion_fx.gd"
 const LAYER_DEBRIS := 64
-const MAX_DEBRIS := 48
+const MAX_DEBRIS := 24
 const COLOR_STEP := 1.0 / 32.0
-const MAX_TARGET_BLASTS := 8
-const MAX_FLASHES := 4
-const MAX_DECALS := 24
-const MAX_SMOKE_COLUMNS := 8
+const MAX_TARGET_BLASTS := 5
+const MAX_FLASHES := 2
+const MAX_DECALS := 16
+const MAX_SMOKE_COLUMNS := 5
 const DECAL_LIFETIME := 60.0
 ## radius, warna api, kegelapan asap, jumlah bara
 const BLAST_KINDS := {
@@ -36,13 +36,19 @@ static var _v37_quads: Dictionary = {}
 static var _scorch_mesh: PlaneMesh
 static var _scorch_mat: StandardMaterial3D
 static var _ring_mesh: TorusMesh
+static var _self_script: Script
+static var _grad_cache: Dictionary = {}
+static var _debris_mesh: BoxMesh
+static var _debris_shapes: Dictionary = {}
 
 var blast_radius: float = 4.0
 var cookoff: bool = false
 
 
 static func spawn(parent: Node, pos: Vector3, radius: float = 4.0, is_cookoff: bool = false) -> Node3D:
-	var fx: Node3D = load(SELF_PATH).new()
+	if _self_script == null:
+		_self_script = load(SELF_PATH)
+	var fx: Node3D = _self_script.new()
 	fx.set("blast_radius", radius)
 	fx.set("cookoff", is_cookoff)
 	fx.top_level = true
@@ -117,10 +123,14 @@ static func make_particles(amount: int, lifetime: float, size: float, color: Col
 		mesh.material = _particle_mat(emissive)
 		p.mesh = mesh
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var grad := Gradient.new()
-	grad.set_color(0, color)
-	grad.set_color(1, Color(color.r, color.g, color.b, 0.0))
-	p.color_ramp = grad
+	var q := Color(snappedf(color.r, COLOR_STEP), snappedf(color.g, COLOR_STEP), snappedf(color.b, COLOR_STEP), snappedf(color.a, COLOR_STEP))
+	var gkey := q.to_html(true)
+	if not _grad_cache.has(gkey):
+		var grad := Gradient.new()
+		grad.set_color(0, q)
+		grad.set_color(1, Color(q.r, q.g, q.b, 0.0))
+		_grad_cache[gkey] = grad
+	p.color_ramp = _grad_cache[gkey]
 	p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
 	p.emission_sphere_radius = size
 	p.scale_amount_min = 0.6
@@ -236,15 +246,21 @@ static func spawn_debris(parent: Node, pos: Vector3, size: Vector3, color: Color
 	body.mass = maxf(0.2, size.x * size.y * size.z)
 	body.add_to_group("combat_debris")
 	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mi.mesh = bm
+	if _debris_mesh == null:
+		_debris_mesh = BoxMesh.new()
+	mi.mesh = _debris_mesh
+	mi.scale = size
 	mi.material_override = make_mat(color)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var cs := CollisionShape3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = size
+	var skey := size.snapped(Vector3.ONE * 0.1).max(Vector3.ONE * 0.1)
+	var shape: BoxShape3D = _debris_shapes.get(skey)
+	if shape == null:
+		shape = BoxShape3D.new()
+		shape.size = skey
+		if _debris_shapes.size() < 256:
+			_debris_shapes[skey] = shape
 	cs.shape = shape
 	body.add_child(cs)
 	body.top_level = true

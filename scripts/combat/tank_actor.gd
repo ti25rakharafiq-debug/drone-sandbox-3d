@@ -9,17 +9,19 @@ const DETECT_RANGE := 120.0
 const MOVE_SPEED := 3.2
 const RESPAWN_TIME := 25.0
 const POINTS := 500
-const VIS_RANGE := 520.0
+const VIS_RANGE := 360.0
 const VIS_MARGIN := 30.0
 const BEEP_GAP_MS := 2500
-const DUST_RANGE := 220.0
-const FAR_RANGE := 600.0
+const DUST_RANGE := 130.0
+const FAR_RANGE := 260.0
 const RAM_MIN_DAMAGE := 12.0
 const RAM_MIN_IMPULSE := 3.0
-const FIRE_VIEW_RANGE := 450.0
+const FIRE_VIEW_RANGE := 280.0
 
 static var _mesh_cache: Dictionary = {}
 static var _vcol_mat: StandardMaterial3D
+static var _burnt_mat: StandardMaterial3D
+static var _tracer_mesh: BoxMesh
 static var _last_beep_ms: int = -BEEP_GAP_MS
 const ARMOR := {"front": 0.45, "side": 0.95, "top": 2.2, "rear": 2.2}
 
@@ -272,22 +274,23 @@ func _build_visual() -> void:
 	_build_mesh_cache()
 	_visual = Node3D.new()
 	add_child(_visual)
-	_part(_visual, "hull", true)
+	_part(_visual, "hull", false)
 	_part(_visual, "hull_detail", false)
 
 	_turret = Node3D.new()
 	_turret.position = Vector3(0, 1.6, 0.2)
 	_visual.add_child(_turret)
-	_part(_turret, "turret", true)
+	_part(_turret, "turret", false)
 	_part(_turret, "turret_detail", false)
 
 	_gun = Node3D.new()
 	_gun.position = Vector3(0, 0.4, -1.25)
 	_turret.add_child(_gun)
-	_part(_gun, "gun", true)
+	_part(_gun, "gun", false)
 
 	# Lampu peringatan berkedip, jadi materialnya lokal per tank
-	_warn_mat = FX.make_mat(Color(0.25, 0.02, 0.02)).duplicate() as StandardMaterial3D
+	if _warn_mat == null:
+		_warn_mat = FX.make_mat(Color(0.25, 0.02, 0.02)).duplicate() as StandardMaterial3D
 	_box(_turret, Vector3(0.16, 0.16, 0.16), Vector3(-0.5, 0.85, -0.5), _warn_mat)
 	_warn_light = OmniLight3D.new()
 	_warn_light.light_color = Color(1, 0.05, 0.02)
@@ -317,15 +320,20 @@ func _physics_process(delta: float) -> void:
 		return
 	# Jauh dari kamera: update tiap ~0,2 dtk (mesh tetap tampil, tidak disembunyikan)
 	var cam := get_viewport().get_camera_3d()
-	var cam_d := cam.global_position.distance_to(global_position) if cam != null else 0.0
+	var cam_d2: float = cam.global_position.distance_squared_to(global_position) if cam != null else 0.0
+	if cam_d2 > 480.0 * 480.0:
+		_far_accum = 0.0
+		_dust.emitting = false
+		_warn_light.visible = false
+		return
 	_far_accum += delta
-	if cam_d > FAR_RANGE and _far_accum < 0.2:
+	if cam_d2 > FAR_RANGE * FAR_RANGE and _far_accum < 0.2:
 		return
 	var step := minf(_far_accum, 0.25)
 	_far_accum = 0.0
 	var before := global_position
 	_patrol(step)
-	var moving := before.distance_squared_to(global_position) > 0.0001 and cam_d < DUST_RANGE
+	var moving := before.distance_squared_to(global_position) > 0.0001 and cam_d2 < DUST_RANGE * DUST_RANGE
 	if _dust.emitting != moving:
 		_dust.emitting = moving
 	_beacon_t += step
@@ -408,7 +416,15 @@ func _fire_tracer(target: Vector3) -> void:
 	var start := _gun.to_global(Vector3(0, 0, -4.2))
 	var aim := target + Vector3(randf_range(-2.5, 2.5), randf_range(1.0, 2.5), randf_range(-2.5, 2.5))
 	var mat: StandardMaterial3D = FX.make_mat(Color(1.0, 0.75, 0.2), true)
-	var tracer := _box(self, Vector3(0.07, 0.07, 1.6), Vector3.ZERO, mat)
+	if _tracer_mesh == null:
+		_tracer_mesh = BoxMesh.new()
+		_tracer_mesh.size = Vector3(0.07, 0.07, 1.6)
+	var tracer := MeshInstance3D.new()
+	tracer.mesh = _tracer_mesh
+	tracer.material_override = mat
+	tracer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tracer.visibility_range_end = VIS_RANGE
+	add_child(tracer)
 	tracer.top_level = true
 	tracer.global_position = start
 	if start.distance_to(aim) > 0.5 and absf((aim - start).normalized().y) < 0.99:
@@ -478,11 +494,12 @@ func _cook_off(impulse: Vector3) -> void:
 	_beacon.visible = false
 	_dust.emitting = false
 	_locked = false
-	var burnt_mat := StandardMaterial3D.new()
-	burnt_mat.albedo_color = Color(0.035, 0.03, 0.028)
-	burnt_mat.roughness = 0.96
+	if _burnt_mat == null:
+		_burnt_mat = StandardMaterial3D.new()
+		_burnt_mat.albedo_color = Color(0.035, 0.03, 0.028)
+		_burnt_mat.roughness = 0.96
 	for mi in _visual.find_children("*", "MeshInstance3D", true, false):
-		(mi as MeshInstance3D).material_override = burnt_mat
+		(mi as MeshInstance3D).material_override = _burnt_mat
 	var ground_pos := _grounded(global_position)
 	FX.spawn_target_blast(get_parent(), global_position + Vector3.UP * 1.8, "tank", 1.25)
 	FX.play_sound(get_tree(), "large", 1.6)

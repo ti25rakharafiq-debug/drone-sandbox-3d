@@ -12,8 +12,8 @@ const SHUTTLE_X: float = 210.0
 const SPEED: float = 8.5
 const CAR_SPACING: float = 8.0
 const TRAM_HALF_LEN: float = 7.75
-const STATIC_RANGE: float = 420.0
-const TRAM_RANGE: float = 520.0
+const STATIC_RANGE: float = 360.0
+const TRAM_RANGE: float = 360.0
 const CHUNK: float = 80.0
 
 class TramCar extends AnimatableBody3D:
@@ -317,7 +317,10 @@ func _set_lamps(tram: Dictionary) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	var cam: Camera3D = get_viewport().get_camera_3d()
 	for tram: Dictionary in _trams:
+		if cam != null and cam.global_position.distance_squared_to(tram["cars"][0].global_position) > 360.0 * 360.0:
+			continue
 		var distance: float = tram["distance"]
 		var direction: float = tram["direction"]
 		var is_shuttle: bool = tram["shuttle"]

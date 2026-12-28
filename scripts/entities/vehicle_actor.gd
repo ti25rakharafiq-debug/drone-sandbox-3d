@@ -7,7 +7,7 @@ const LAYER_VEHICLE := 8
 const FX_SCRIPT = preload("res://scripts/combat/explosion_fx.gd")
 const RAM_MIN_DAMAGE := 8.0
 const RAM_MIN_IMPULSE := 1.5
-const SMOKE_VIEW_RANGE := 420.0
+const SMOKE_VIEW_RANGE := 180.0
 const LANE := 3.0
 const GRAVITY := 18.0
 const VIEW_RANGE := 260.0
@@ -1025,7 +1025,31 @@ func _is_far() -> bool:
 	return drone != null and global_position.distance_squared_to(drone.global_position) > FAR_DISTANCE * FAR_DISTANCE
 
 ## Di belakang kamera hanya tick AI/roda yang diturunkan (2.5 Hz), mesh tetap tampil.
+static var _lod_cam: Camera3D
+static var _lod_cam_msec: int = 0
+var _lod_acc: float = 0.0
+
 func _physics_process(delta: float) -> void:
+	if not is_destroyed:
+		var now := Time.get_ticks_msec()
+		if not is_instance_valid(_lod_cam) or now >= _lod_cam_msec:
+			_lod_cam_msec = now + 500
+			_lod_cam = get_viewport().get_camera_3d()
+		if is_instance_valid(_lod_cam):
+			var d2: float = _lod_cam.global_position.distance_squared_to(global_position)
+			if d2 > 380.0 * 380.0:
+				_lod_acc = 0.0
+				return
+			if d2 > 220.0 * 220.0:
+				_lod_acc += delta
+				if _lod_acc < 0.18:
+					return
+				delta = minf(_lod_acc, 0.2)
+	_lod_acc = 0.0
+	_physics_full(delta)
+
+
+func _physics_full(delta: float) -> void:
 	if is_destroyed:
 		_tumble(delta)
 		return

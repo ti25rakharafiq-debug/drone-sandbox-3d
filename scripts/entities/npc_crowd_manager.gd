@@ -447,8 +447,8 @@ class Pedestrian extends Kit.Creature:
 			body_mi.position.y = absf(cos(phase)) * 0.025
 
 
-@export var npc_count := 72
-@export var camel_count := 4
+@export var npc_count := 36
+@export var camel_count := 2
 
 var _npcs: Array = []
 var _scan := 0.0
@@ -789,7 +789,18 @@ func _update_rings() -> void:
 		else:
 			n.step_interval = 0.0
 
+var _scan_acc: float = 0.0
+
 func _physics_process(delta: float) -> void:
+	_scan_acc += delta
+	if _scan_acc < 0.25:
+		return
+	var step := _scan_acc
+	_scan_acc = 0.0
+	_scan_step(step)
+
+
+func _scan_step(delta: float) -> void:
 	_scan += delta
 	if _scan < 0.2:
 		return
