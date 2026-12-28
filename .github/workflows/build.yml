@@ -69,12 +69,17 @@ jobs:
           godot --headless --path . --export-debug "$(preset 'Android')" build/android/DroneController.apk
           test -s build/windows/DroneSandbox.exe
           test -s build/android/DroneController.apk
+          printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" DroneSandbox.exe --rendering-method mobile --rendering-driver vulkan\r\n' > build/windows/Jalankan_Vulkan_Mobile.bat
+          printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" DroneSandbox.exe --rendering-method gl_compatibility --rendering-driver opengl3\r\n' > build/windows/Jalankan_OpenGL_Compat.bat
       - uses: actions/upload-artifact@v4
         with:
-          name: DroneSandbox-build
-          path: |
-            build/windows/
-            build/android/DroneController.apk
+          name: DroneSandbox-windows
+          path: build/windows/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DroneSandbox-android
+          path: build/android/DroneController.apk
           if-no-files-found: error
       - name: GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -82,4 +87,6 @@ jobs:
         with:
           files: |
             build/windows/DroneSandbox.exe
+            build/windows/Jalankan_Vulkan_Mobile.bat
+            build/windows/Jalankan_OpenGL_Compat.bat
             build/android/DroneController.apk

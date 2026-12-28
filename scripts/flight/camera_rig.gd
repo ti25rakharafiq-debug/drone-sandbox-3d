@@ -30,6 +30,7 @@ var _blast_active := false
 var _blast_blend := 0.0
 var _blast_goal := Vector3.ZERO
 var _blast_pos := Vector3.ZERO
+var _cam_forward := Vector3.FORWARD
 
 
 func _ready() -> void:
@@ -37,7 +38,7 @@ func _ready() -> void:
     process_physics_priority = 100
     _camera = Camera3D.new()
     _camera.near = 0.25
-    _camera.far = 700.0
+    _camera.far = 620.0
     add_child(_camera)
     _camera.make_current()
 
@@ -87,6 +88,11 @@ func get_cam_pos() -> Vector3:
     if _camera != null and _camera.is_inside_tree():
         return _camera.global_position
     return global_position if is_inside_tree() else position
+
+
+## Arah pandang kamera, diperbarui tiap physics step.
+func get_cam_forward() -> Vector3:
+    return _cam_forward
 
 
 ## Untuk throttling AI/animasi saja. JANGAN dipakai menyembunyikan mesh.
@@ -139,6 +145,7 @@ func _physics_process(delta: float) -> void:
             _camera.fov = 70.0
     _snap = false
     _update_shake(delta)
+    _cam_forward = -_camera.global_transform.basis.z
 
 
 func _update_shake(delta: float) -> void:

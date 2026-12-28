@@ -68,19 +68,16 @@ void fragment() {
 	float shop = step(cell_pos.y, 1.0);
 	vec2 lo = vec2(0.18, mix(0.24, 0.09, shop));
 	vec2 hi = vec2(0.82, 0.80);
-	vec2 w = smoothstep(lo - aa, lo + aa, f) * (vec2(1.0) - smoothstep(hi - aa, hi + aa, f));
+	vec2 w = clamp((f - lo) / aa + 0.5, 0.0, 1.0) * clamp((hi - f) / aa + 0.5, 0.0, 1.0);
 	float win = w.x * w.y * side;
 	vec2 id = floor(cell_pos);
 	float rnd = fract(id.x * 0.381 + id.y * 0.627 + id.x * id.y * 0.173);
 	float lit = max(step(0.72, rnd), shop);
 	float band = (1.0 - step(0.07, f.y)) * side;
-	float awning = step(0.8, cell_pos.y) * step(cell_pos.y, 0.97) * side;
 	vec3 wall = facade * (1.0 - 0.3 * band) * mix(0.45, 1.0, side);
-	wall = mix(wall, facade.brg * 0.8, awning);
 	ALBEDO = mix(wall, glass + vec3(0.04, 0.07, 0.10) * f.y, win);
 	EMISSION = vec3(1.0, 0.82, 0.48) * (win * lit * mix(0.30, 0.18, shop));
 	ROUGHNESS = mix(0.9, 0.18, win);
-	METALLIC = 0.35 * win;
 }
 """
 
@@ -138,6 +135,7 @@ func build(world_seed: int, terrain: TerrainChunkBuilder = null) -> Dictionary:
 	_commit_roads(root)
 	_build_suburbs(root, rng)
 	_decorate_parks(root, parks)
+	_add_occluders(slots)
 	return {
 		"root": root,
 		"road_grid_coords": ROADS.filter(func(c: float) -> bool: return CORNER_CUT - absf(c) >= 240.0),
@@ -147,6 +145,33 @@ func build(world_seed: int, terrain: TerrainChunkBuilder = null) -> Dictionary:
 		"park_center": PARK_CENTER,
 		"city_spots": spots
 	}
+
+
+# Occluder hanya di menara kotak penuh (bukan L/chamfer/bolong), maksimal 28.
+func _add_occluders(slots: Array) -> void:
+	var picks: Array = []
+	for s: Dictionary in slots:
+		var size: Vector3 = s["size"]
+		var pos: Vector3 = s["pos"]
+		var hollow: bool = false
+		for site: Vector2 in HOLLOW_SITES:
+			hollow = hollow or site.distance_to(Vector2(pos.x, pos.z)) < HOLLOW_CLEAR
+		if size.y < 28.0 or hollow:
+			continue
+		for child: Node in (s["node"] as Node).get_children():
+			if child is CollisionShape3D:
+				var shape: Shape3D = (child as CollisionShape3D).shape
+				if shape is BoxShape3D and (shape as BoxShape3D).size.is_equal_approx(size):
+					picks.append(s)
+				break
+	picks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["size"].x * a["size"].y * a["size"].z > b["size"].x * b["size"].y * b["size"].z)
+	for s: Dictionary in picks.slice(0, 28):
+		var size: Vector3 = s["size"]
+		var box: BoxOccluder3D = BoxOccluder3D.new()
+		box.size = size * Vector3(0.8, 0.9, 0.8)
+		var occ: OccluderInstance3D = OccluderInstance3D.new()
+		occ.occluder = box
+		(s["node"] as Node).add_child(occ)
 
 
 # ---------- BiomeLayout ----------

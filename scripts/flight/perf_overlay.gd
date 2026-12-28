@@ -76,7 +76,16 @@ func _process(_delta: float) -> void:
     lines.append("Objects: %d" % int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)))
     lines.append("Physics: %.2f ms" % (Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0))
     lines.append("Process: %.2f ms" % (Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0))
+    var api := "OpenGL (Compatibility)" if RenderingServer.get_rendering_device() == null else "RenderingDevice (Vulkan/Mobile)"
+    lines.append("Renderer: %s %s" % [api, RenderingServer.get_video_adapter_api_version()])
     lines.append("GPU: %s" % RenderingServer.get_video_adapter_name())
+    var ram := Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0
+    lines.append("Static RAM: %s" % ("n/a (release)" if ram <= 0.0 else "%.0f MB" % ram))
+    lines.append("Video RAM: %.0f MB" % (Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0))
+    var hlod := get_tree().get_first_node_in_group("hlod_proxy_manager")
+    if hlod != null:
+        var st: Dictionary = hlod.call("get_stats")
+        lines.append("HLOD detail/proxy/culled: %d / %d / %d" % [st["detail_chunks"], st["proxy_chunks"], st["culled_chunks"]])
     _append_entities(lines)
     _append_zone(lines)
     _append_net(lines)

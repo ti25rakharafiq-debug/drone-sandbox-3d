@@ -10,7 +10,7 @@ const HARBOR: Vector2 = Vector2(-780.0, 1235.0)
 
 const SEA_SHADER: String = """
 shader_type spatial;
-render_mode blend_mix, cull_disabled;
+render_mode blend_mix, cull_back;
 varying vec3 wpos;
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -18,11 +18,11 @@ void vertex() {
 }
 void fragment() {
 	float a = cos(dot(wpos.xz, vec2(0.11, 0.07)) + TIME * 1.3);
-	float b = cos(dot(wpos.xz, vec2(-0.05, 0.16)) + TIME * 1.8);
+	float b = a * 0.5;
 	NORMAL = normalize((VIEW_MATRIX * vec4(normalize(vec3(a * 0.07, 1.0, b * 0.07)), 0.0)).xyz);
 	float deep = smoothstep(1260.0, 1360.0, wpos.z);
 	vec3 col = mix(vec3(0.10, 0.66, 0.64), vec3(0.02, 0.18, 0.40), deep);
-	float wobble = sin(wpos.x * 0.07 + TIME * 0.8) * 3.0 + sin(wpos.x * 0.023 - TIME * 0.5) * 4.0;
+	float wobble = sin(wpos.x * 0.023 - TIME * 0.5) * 6.0;
 	float foam_a = 1.0 - smoothstep(1.5, 5.0, abs(wpos.z - 1236.0 - wobble));
 	float foam_b = 1.0 - smoothstep(0.5, 2.5, abs(wpos.z - 1250.0 - wobble - sin(TIME * 0.9) * 6.0));
 	float foam = clamp(foam_a + foam_b * 0.6, 0.0, 1.0);

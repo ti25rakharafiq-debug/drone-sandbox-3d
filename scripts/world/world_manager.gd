@@ -26,15 +26,23 @@ const V3_BUILDERS: Array = [
 const V3_JET_PATH: String = "res://scripts/entities/v3/parked_fighter_jet.gd"
 const V3_WATERCRAFT_PATH: String = "res://scripts/entities/v3/watercraft_manager.gd"
 const COAST_Z: float = 1250.0
+const HLOD_PATH: String = "res://scripts/world/hlod_proxy_manager.gd"
+# Nama builder v3 -> perlu kotak proxy atau tidak.
+const HLOD_V3: Dictionary = {
+    "worship_buildings_builder.gd": true,
+    "rural_housing_builder.gd": true,
+    "rice_fields_builder.gd": false,
+    "micro_foliage_builder.gd": false,
+}
 const SEA_LEVEL: float = 0.0
 const SEA_HARBOR_CENTER: Vector2 = Vector2(-780.0, 1235.0)
 const SEA_SHIP_LANES: Array = [1380.0, 1520.0, 1660.0]
 const BASE_WORLD_SIZE: float = 2048.0
 const DESERT_MARGIN: float = 20.0
 # Satu warna untuk horizon langit, horizon tanah, dan kabut agar tidak ada garis potong.
-const HORIZON_COLOR: Color = Color(0.64, 0.74, 0.85)
-const FOG_BEGIN: float = 200.0
-const FOG_END: float = 640.0
+const HORIZON_COLOR: Color = Color(0.68, 0.77, 0.87)
+const FOG_BEGIN: float = 175.0
+const FOG_END: float = 560.0
 const MANAGERS: Dictionary = {
     "traffic": "res://scripts/entities/traffic_manager.gd",
     "npc": "res://scripts/entities/npc_crowd_manager.gd",
@@ -57,6 +65,7 @@ var _desert_filter: Rect2 = Rect2()
 var _v3_flags: Dictionary = {}
 # Menahan referensi builder v3 (RefCounted) selama dunia hidup.
 var _v3_builders: Array = []
+var _hlod_queue: Array = []
 
 
 func _ready() -> void:
@@ -99,6 +108,7 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     _root.add_child(DesertB.new().build(world_seed, _terrain))
     _wm_net_tick()
     _build_v3_modules()
+    _setup_hlod(city_data)
     _data = _make_world_data(city_data, forest)
     _spawn_fighter_jets()
     _spawn_managers()
@@ -119,6 +129,7 @@ func generate_world(seed_val: int = 20261226) -> void:
 func reset_world() -> void:
     _managers.clear()
     _v3_builders.clear()
+    _hlod_queue.clear()
     if is_instance_valid(_root):
         remove_child(_root)
         _root.queue_free()
@@ -423,8 +434,24 @@ func _build_v3_module(path: String) -> void:
         var node: Node3D = result as Node3D
         if node.get_parent() == null:
             _root.add_child(node)
+        for tag: String in HLOD_V3:
+            if path.ends_with(tag):
+                _hlod_queue.append([node, HLOD_V3[tag]])
     else:
         push_warning("[World] build() tidak mengembalikan Node3D: " + path)
+
+
+func _setup_hlod(city_data: Dictionary) -> void:
+    var hlod: Object = _instantiate(HLOD_PATH)
+    if not (hlod is Node3D):
+        return
+    _root.add_child(hlod as Node3D)
+    if city_data.get("root") is Node3D:
+        hlod.call("register_visuals", city_data["root"], false)
+    hlod.call("register_buildings", city_data.get("building_slots", []))
+    for entry: Array in _hlod_queue:
+        hlod.call("register_visuals", entry[0], entry[1])
+    hlod.call("finalize")
 
 
 func _spawn_fighter_jets() -> void:
@@ -515,13 +542,12 @@ func _resolve(param: Dictionary) -> Array:
 
 func _setup_environment() -> void:
     _setup_sun()
-    _setup_fill_light()
     var sky_mat: ProceduralSkyMaterial = ProceduralSkyMaterial.new()
     sky_mat.sky_top_color = Color(0.22, 0.45, 0.80)
     sky_mat.sky_horizon_color = HORIZON_COLOR
     sky_mat.sky_curve = 0.17
     sky_mat.ground_horizon_color = HORIZON_COLOR
-    sky_mat.ground_bottom_color = Color(0.40, 0.37, 0.31)
+    sky_mat.ground_bottom_color = Color(0.50, 0.55, 0.64)
     # Kurva landai: warna tanah tidak langsung muncul tepat di bawah horizon.
     sky_mat.ground_curve = 0.6
     # Cakram kecil bertepi lembut. light_angular_distance tetap 0 agar PCSS tidak aktif.
@@ -534,9 +560,9 @@ func _setup_environment() -> void:
     env.background_mode = Environment.BG_SKY
     env.sky = sky
     env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-    env.ambient_light_color = Color(0.64, 0.67, 0.74)
-    env.ambient_light_sky_contribution = 0.6
-    env.ambient_light_energy = 1.05
+    env.ambient_light_color = Color(0.62, 0.69, 0.82)
+    env.ambient_light_sky_contribution = 0.5
+    env.ambient_light_energy = 1.35
     env.tonemap_mode = Environment.TONE_MAPPER_ACES
     env.tonemap_exposure = 0.95
     env.tonemap_white = 6.0
@@ -552,10 +578,9 @@ func _setup_sun() -> void:
     sun.light_color = Color(1.0, 0.93, 0.82)
     sun.light_energy = 1.15
     sun.shadow_enabled = true
-    # Dua split lebih ringan di iGPU; split pertama (~23 m) menjaga bayangan drone tajam.
-    sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-    sun.directional_shadow_max_distance = 72.0
-    sun.directional_shadow_split_1 = 0.2
+    # Satu split: paling ringan di iGPU, jarak pendek menjaga bayangan drone tajam.
+    sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+    sun.directional_shadow_max_distance = 58.0
     sun.directional_shadow_fade_start = 0.85
     sun.shadow_bias = 0.05
     sun.shadow_normal_bias = 1.3
