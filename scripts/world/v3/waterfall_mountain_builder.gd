@@ -14,9 +14,9 @@ const CANDI: Vector2 = Vector2(-900.0, -850.0)
 const LAKE: Vector2 = Vector2(-816.0, 544.0)
 const CELL: float = 7.5
 const HALF_GRID: float = 435.0
-const RANGE_MOUNTAIN: float = 2200.0
-const RANGE_FALL: float = 1500.0
-const RANGE_BANK: float = 550.0
+const RANGE_MOUNTAIN: float = 0.0
+const RANGE_FALL: float = 720.0
+const RANGE_BANK: float = 270.0
 const STREAM: Array[Vector2] = [
 	Vector2(-1065, -975), Vector2(-1140, -760), Vector2(-1170, -480), Vector2(-1120, -180),
 	Vector2(-1030, 80), Vector2(-940, 290), Vector2(-880, 400)
@@ -451,7 +451,7 @@ func _build_mist(root: Node3D) -> void:
 	fx.color = Color(0.88, 0.95, 1.0, 0.45)
 	var w: Vector2 = _world(285.0, 0.0)
 	fx.position = Vector3(w.x, POOL_Y + 1.0, w.y)
-	fx.visibility_range_end = 420.0
+	fx.visibility_range_end = 240.0
 	fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(fx)
 
@@ -487,7 +487,7 @@ func _build_stream(root: Node3D) -> void:
 			along += len_ab
 			used += 1
 		if used > 0:
-			_add_mesh(root, "Stream%d" % chunk, st.commit(), mat, origin, 900.0)
+			_add_mesh(root, "Stream%d" % chunk, st.commit(), mat, origin, 500.0)
 		chunk += 1
 		i0 = i1
 
@@ -582,4 +582,4 @@ func _build_mountain_forest(root: Node3D) -> void:
 			continue
 		var h: float = _mountain_height(p.x, p.y)
 		trees.append(_xform(Vector3(p.x, h - 1.2, p.y) - origin, _rng.randf_range(0.8, 1.4)))
-	_add_multi(root, "MountainTrees", _tree_mesh(), trees, origin, 1600.0)
+	_add_multi(root, "MountainTrees", _tree_mesh(), trees, origin, 720.0)

@@ -15,9 +15,9 @@ const LAKE_CENTER: Vector3 = Vector3(-480.0, 0.0, 320.0)
 const LAKE_RADIUS: float = 170.0
 const WATER_RADIUS: float = 194.0
 const FRAME_BUDGET_USEC: int = 4000
-const WATER_RANGE: float = 950.0
-const BUILDING_RANGE: float = 900.0
-const TOWER_RANGE: float = 700.0
+const WATER_RANGE: float = 700.0
+const BUILDING_RANGE: float = 420.0
+const TOWER_RANGE: float = 400.0
 const SHORE_SEGMENTS: int = 128
 const CANDI_FALLBACK: Vector2 = Vector2(-560.0, -330.0)
 const CANDI_CLEAR_RADIUS: float = 56.0
@@ -628,7 +628,7 @@ func _scatter_multimesh(root: Node3D, mesh: Mesh, list: Array[Transform3D], cent
 	node.multimesh = mm
 	node.position = center
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_set_range(node, view_range)
+	_set_range(node, minf(view_range, 360.0))
 	root.add_child(node)
 
 
@@ -937,7 +937,7 @@ func _build_boats(root: Node3D) -> void:
 		boat.sync_to_physics = false
 		var mi: MeshInstance3D = MeshInstance3D.new()
 		mi.mesh = _boat_mesh(hulls[i], i % 2 == 0)
-		_set_range(mi, 650.0)
+		_set_range(mi, 360.0)
 		boat.add_child(mi)
 		var shape: BoxShape3D = BoxShape3D.new()
 		shape.size = Vector3(7.0, 1.2, 2.5)
@@ -1150,7 +1150,7 @@ func _build_military(root: Node3D) -> void:
 	_box(root, Vector3(r.position.x, _mil_y + 1.75, r.position.y + part * 0.5), Vector3(1.0, 3.5, part), wall)
 	_box(root, Vector3(r.position.x, _mil_y + 1.75, r.end.y - part * 0.5), Vector3(1.0, 3.5, part), wall)
 	for dz: float in [-16.0, 16.0]:
-		_box(root, Vector3(r.position.x, _mil_y + 3.0, mid.z + dz), Vector3(3.0, 6.0, 3.0), Color(0.85, 0.65, 0.10), true, 500.0)
+		_box(root, Vector3(r.position.x, _mil_y + 3.0, mid.z + dz), Vector3(3.0, 6.0, 3.0), Color(0.85, 0.65, 0.10), true, 400.0)
 	# Pos gerbang dan barikade zig-zag di luar
 	_box(root, Vector3(r.position.x + 6.0, _mil_y + 2.0, mid.z - 24.0), Vector3(8.0, 4.0, 8.0), concrete, true, TOWER_RANGE)
 	_box(root, Vector3(r.position.x + 6.0, _mil_y + 4.3, mid.z - 24.0), Vector3(10.0, 0.6, 10.0), dark, false, TOWER_RANGE)

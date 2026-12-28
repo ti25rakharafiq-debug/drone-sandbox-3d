@@ -33,8 +33,8 @@ const BASE_WORLD_SIZE: float = 2048.0
 const DESERT_MARGIN: float = 20.0
 # Satu warna untuk horizon langit, horizon tanah, dan kabut agar tidak ada garis potong.
 const HORIZON_COLOR: Color = Color(0.64, 0.74, 0.85)
-const FOG_BEGIN: float = 560.0
-const FOG_END: float = 1780.0
+const FOG_BEGIN: float = 200.0
+const FOG_END: float = 640.0
 const MANAGERS: Dictionary = {
     "traffic": "res://scripts/entities/traffic_manager.gd",
     "npc": "res://scripts/entities/npc_crowd_manager.gd",
@@ -554,10 +554,10 @@ func _setup_sun() -> void:
     sun.shadow_enabled = true
     # Dua split lebih ringan di iGPU; split pertama (~23 m) menjaga bayangan drone tajam.
     sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-    sun.directional_shadow_max_distance = 115.0
+    sun.directional_shadow_max_distance = 72.0
     sun.directional_shadow_split_1 = 0.2
     sun.directional_shadow_fade_start = 0.85
-    sun.shadow_bias = 0.04
+    sun.shadow_bias = 0.05
     sun.shadow_normal_bias = 1.3
     _root.add_child(sun)
 

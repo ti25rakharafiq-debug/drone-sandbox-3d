@@ -4,9 +4,9 @@ extends RefCounted
 
 const LAYOUT_PATH: String = "res://scripts/world/biome_layout.gd"
 const DEFAULT_GROUND: float = 2.0
-const SMALL_RANGE: float = 240.0
-const MID_RANGE: float = 300.0
-const BIG_RANGE: float = 360.0
+const SMALL_RANGE: float = 160.0
+const MID_RANGE: float = 220.0
+const BIG_RANGE: float = 280.0
 const FLOWER_COLORS: Array[Color] = [
 	Color(0.85, 0.12, 0.10), Color(0.96, 0.80, 0.12), Color(0.55, 0.22, 0.72), Color(0.93, 0.93, 0.90)
 ]

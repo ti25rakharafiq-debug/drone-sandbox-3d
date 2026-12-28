@@ -4,13 +4,14 @@ extends StaticBody3D
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
 const POINTS := 300
-const SEG_RANGE := 650.0
+const SEG_RANGE := 400.0
 const SEG_MARGIN := 35.0
-const DETAIL_RANGE := 350.0
+const DETAIL_RANGE := 200.0
 const DETAIL_MARGIN := 25.0
 const MAX_CRACKS := 12
 
 static var _glass_mat: StandardMaterial3D
+static var _box_cache: Dictionary = {}
 
 class Segment:
 	var node: MeshInstance3D
@@ -194,10 +195,14 @@ func _add_segment(kind: String, sz: Vector3, at: Vector3, color: Color, hit_poin
 	seg.hp = hit_points
 	seg.color = color
 	seg.node = MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = sz
+	var bm: BoxMesh = _box_cache.get(sz)
+	if bm == null:
+		bm = BoxMesh.new()
+		bm.size = sz
+		_box_cache[sz] = bm
 	seg.node.mesh = bm
 	seg.node.material_override = FX.make_mat(color)
+	seg.node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	seg.node.transform = Transform3D(basis_local, at)
 	_set_range(seg.node, SEG_RANGE, SEG_MARGIN)
 	add_child(seg.node)
@@ -246,6 +251,7 @@ func _build_window_mesh() -> void:
 		_windows_mm.set_instance_transform(i, _window_xforms[i])
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = _windows_mm
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_set_range(mmi, DETAIL_RANGE, DETAIL_MARGIN)
 	add_child(mmi)
 

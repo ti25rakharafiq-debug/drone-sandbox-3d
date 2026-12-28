@@ -101,7 +101,7 @@ func _collider(root: Node3D, shape: Shape3D, pos: Vector3) -> void:
 func _box(root: Node3D, size: Vector3, pos: Vector3, color: Color, solid: bool) -> void:
 	var mesh: BoxMesh = BoxMesh.new()
 	mesh.size = size
-	_mesh(root, mesh, _mat(color), pos, 900.0)
+	_mesh(root, mesh, _mat(color), pos, 420.0)
 	if solid:
 		var shape: BoxShape3D = BoxShape3D.new()
 		shape.size = size
@@ -127,7 +127,7 @@ func _build_sea(root: Node3D) -> void:
 	shader.code = SEA_SHADER
 	var mat: ShaderMaterial = ShaderMaterial.new()
 	mat.shader = shader
-	var sea: MeshInstance3D = _mesh(root, mesh, mat, Vector3(0.0, SEA_LEVEL, (Z_START + Z_END) * 0.5), 2400.0)
+	var sea: MeshInstance3D = _mesh(root, mesh, mat, Vector3(0.0, SEA_LEVEL, (Z_START + Z_END) * 0.5), 0.0)
 	sea.name = "Sea"
 
 
@@ -141,13 +141,13 @@ func _build_harbor(root: Node3D) -> void:
 	for i in range(9):
 		var z: float = 1218.0 + float(i) * 9.5
 		for side: float in [-4.2, 4.2]:
-			_cylinder(root, 0.45, 0.45, 6.0, Vector3(x + side, deck_y - 3.6, z), _mat(wood.darkened(0.35)), 500.0)
+			_cylinder(root, 0.45, 0.45, 6.0, Vector3(x + side, deck_y - 3.6, z), _mat(wood.darkened(0.35)), 280.0)
 	for i in range(6):
 		var bz: float = 1232.0 + float(i) * 12.0
 		for side: float in [-4.4, 4.4]:
-			_cylinder(root, 0.35, 0.45, 0.8, Vector3(x + side, deck_y + 0.4, bz), _mat(Color(0.12, 0.12, 0.13)), 400.0)
+			_cylinder(root, 0.35, 0.45, 0.8, Vector3(x + side, deck_y + 0.4, bz), _mat(Color(0.12, 0.12, 0.13)), 280.0)
 	for ex: float in [-16.0, -6.0, 6.0, 16.0]:
-		_cylinder(root, 0.4, 0.5, 1.0, Vector3(x + ex, deck_y + 0.5, 1301.5), _mat(Color(0.12, 0.12, 0.13)), 400.0)
+		_cylinder(root, 0.4, 0.5, 1.0, Vector3(x + ex, deck_y + 0.5, 1301.5), _mat(Color(0.12, 0.12, 0.13)), 280.0)
 
 	# Gudang di timur muara, di luar badan sungai.
 	var wx: float = -752.0
@@ -156,7 +156,7 @@ func _build_harbor(root: Node3D) -> void:
 	_box(root, Vector3(18.0, 7.0, 12.0), Vector3(wx, gy + 3.5, wz), Color(0.72, 0.66, 0.55), true)
 	var roof: PrismMesh = PrismMesh.new()
 	roof.size = Vector3(13.0, 3.5, 19.0)
-	var cap: MeshInstance3D = _mesh(root, roof, _mat(Color(0.55, 0.22, 0.16)), Vector3(wx, gy + 8.75, wz), 900.0)
+	var cap: MeshInstance3D = _mesh(root, roof, _mat(Color(0.55, 0.22, 0.16)), Vector3(wx, gy + 8.75, wz), 420.0)
 	cap.rotation.y = PI * 0.5
 	var roof_shape: BoxShape3D = BoxShape3D.new()
 	roof_shape.size = Vector3(19.0, 1.8, 9.0)
@@ -168,14 +168,14 @@ func _build_lighthouse(root: Node3D) -> void:
 	var x: float = -722.0
 	var z: float = 1226.0
 	var y: float = _ground(x, z)
-	_cylinder(root, 6.0, 5.5, 2.0, Vector3(x, y + 1.0, z), _mat(Color(0.52, 0.52, 0.50)), 1800.0)
+	_cylinder(root, 6.0, 5.5, 2.0, Vector3(x, y + 1.0, z), _mat(Color(0.52, 0.52, 0.50)), 700.0)
 	for i in range(5):
 		var color: Color = Color(0.82, 0.12, 0.10) if i % 2 == 0 else Color(0.94, 0.93, 0.89)
 		var r0: float = 3.8 - float(i) * 0.35
-		_cylinder(root, r0, r0 - 0.35, 5.0, Vector3(x, y + 4.5 + float(i) * 5.0, z), _mat(color), 1800.0)
-	_cylinder(root, 3.2, 3.2, 0.5, Vector3(x, y + 27.25, z), _mat(Color(0.15, 0.15, 0.16)), 1800.0)
-	_cylinder(root, 1.6, 1.6, 2.6, Vector3(x, y + 28.8, z), _mat(Color(1.0, 0.88, 0.45), 2.5), 2200.0)
-	_cylinder(root, 2.4, 0.2, 1.8, Vector3(x, y + 31.0, z), _mat(Color(0.72, 0.10, 0.09)), 1800.0)
+		_cylinder(root, r0, r0 - 0.35, 5.0, Vector3(x, y + 4.5 + float(i) * 5.0, z), _mat(color), 700.0)
+	_cylinder(root, 3.2, 3.2, 0.5, Vector3(x, y + 27.25, z), _mat(Color(0.15, 0.15, 0.16)), 700.0)
+	_cylinder(root, 1.6, 1.6, 2.6, Vector3(x, y + 28.8, z), _mat(Color(1.0, 0.88, 0.45), 2.5), 700.0)
+	_cylinder(root, 2.4, 0.2, 1.8, Vector3(x, y + 31.0, z), _mat(Color(0.72, 0.10, 0.09)), 700.0)
 	var shape: CylinderShape3D = CylinderShape3D.new()
 	shape.radius = 3.8
 	shape.height = 32.0
@@ -195,7 +195,7 @@ func _multi(root: Node3D, mesh: Mesh, mat: Material, items: Array[Transform3D], 
 	node.multimesh = mm
 	node.material_override = mat
 	node.position = origin
-	node.visibility_range_end = 900.0
+	node.visibility_range_end = 460.0
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(node)
 
