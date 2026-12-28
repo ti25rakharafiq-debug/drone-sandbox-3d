@@ -64,11 +64,10 @@ void vertex() {
 }
 void fragment() {
 	vec2 f = fract(cell_pos);
-	vec2 aa = clamp(fwidth(cell_pos), vec2(0.001), vec2(0.5));
-	float shop = step(cell_pos.y, 1.0);
+		float shop = step(cell_pos.y, 1.0);
 	vec2 lo = vec2(0.18, mix(0.24, 0.09, shop));
 	vec2 hi = vec2(0.82, 0.80);
-	vec2 w = clamp((f - lo) / aa + 0.5, 0.0, 1.0) * clamp((hi - f) / aa + 0.5, 0.0, 1.0);
+	vec2 w = step(lo, f) * step(f, hi);
 	float win = w.x * w.y * side;
 	vec2 id = floor(cell_pos);
 	float rnd = fract(id.x * 0.381 + id.y * 0.627 + id.x * id.y * 0.173);
@@ -165,7 +164,7 @@ func _add_occluders(slots: Array) -> void:
 					picks.append(s)
 				break
 	picks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["size"].x * a["size"].y * a["size"].z > b["size"].x * b["size"].y * b["size"].z)
-	for s: Dictionary in picks.slice(0, 28):
+	for s: Dictionary in picks.slice(0, 16):
 		var size: Vector3 = s["size"]
 		var box: BoxOccluder3D = BoxOccluder3D.new()
 		box.size = size * Vector3(0.8, 0.9, 0.8)

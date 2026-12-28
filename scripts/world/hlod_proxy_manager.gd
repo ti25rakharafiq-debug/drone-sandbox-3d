@@ -4,11 +4,11 @@ extends Node3D
 ## Hanya node visual yang disentuh; body dan collision tidak pernah diubah.
 
 const CELL: float = 100.0
-const NEAR: float = 110.0
-const CONE_FAR: float = 240.0
-const PLAIN_FAR: float = 380.0
-const PROXY_FAR: float = 650.0
-const BACK_FAR: float = 380.0
+const NEAR: float = 60.0
+const CONE_FAR: float = 155.0
+const CONE_DOT: float = 0.45
+const PROXY_FAR: float = 310.0
+const BACK_FAR: float = 175.0
 const DEFAULT_COLOR: Color = Color(0.55, 0.50, 0.45)
 const STYLE_COLORS: Dictionary = {
     "glass": Color(0.20, 0.34, 0.46), "concrete": Color(0.52, 0.52, 0.51),
@@ -153,7 +153,7 @@ func _process(delta: float) -> void:
     _timer += delta
     var pos: Vector3 = cam.global_position
     var fwd: Vector3 = -cam.global_transform.basis.z
-    if _timer < 0.1 and pos.distance_squared_to(_last_pos) < 36.0 and fwd.dot(_last_fwd) > 0.978:
+    if _timer < 0.25 and pos.distance_squared_to(_last_pos) < 16.0 and fwd.dot(_last_fwd) >= 0.985:
         return
     _timer = 0.0
     _last_pos = pos
@@ -167,11 +167,10 @@ func _process(delta: float) -> void:
         var edge: float = maxf(dist - float(c["radius"]), 0.0)
         var facing: float = flat.dot(off / dist) if dist > 0.001 else 1.0
         var has_proxy: bool = c["proxy"] != null
-        var far: float = CONE_FAR if has_proxy else PLAIN_FAR
         var state: int = 0
-        if edge <= NEAR or (edge <= far and facing >= 0.25):
+        if edge <= NEAR or (edge <= CONE_FAR and facing >= CONE_DOT):
             state = 1
-        elif has_proxy and edge <= PROXY_FAR and not (facing < -0.2 and edge > BACK_FAR):
+        elif has_proxy and edge <= PROXY_FAR and not (facing < 0.0 and edge > BACK_FAR):
             state = 2
         if state == int(c["state"]):
             continue

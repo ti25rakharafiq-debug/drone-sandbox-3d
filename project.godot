@@ -38,17 +38,18 @@ window/handheld/orientation=4
 
 [physics]
 
-common/max_physics_steps_per_frame=2
+common/max_physics_steps_per_frame=1
+common/physics_ticks_per_second=30
 
 [rendering]
 
 ; Desktop dan Android memakai renderer Compatibility (OpenGL) agar ringan di iGPU.
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-lights_and_shadows/directional_shadow/size=1024
-lights_and_shadows/directional_shadow/size.mobile=1024
+lights_and_shadows/directional_shadow/size=512
+lights_and_shadows/directional_shadow/size.mobile=512
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=0
 anti_aliasing/quality/msaa_3d=0
-scaling_3d/scale=0.85
+scaling_3d/scale=0.75
 occlusion_culling/use_occlusion_culling=true
 textures/vram_compression/import_etc2_astc=true

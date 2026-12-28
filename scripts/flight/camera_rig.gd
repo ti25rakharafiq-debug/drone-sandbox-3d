@@ -38,7 +38,7 @@ func _ready() -> void:
     process_physics_priority = 100
     _camera = Camera3D.new()
     _camera.near = 0.25
-    _camera.far = 620.0
+    _camera.far = 380.0
     add_child(_camera)
     _camera.make_current()
 

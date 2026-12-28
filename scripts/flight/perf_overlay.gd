@@ -27,7 +27,7 @@ func _ready() -> void:
 
     _label = Label.new()
     _label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    _label.add_theme_font_size_override("font_size", 14)
+    _label.add_theme_font_size_override("font_size", 12)
     panel.add_child(_label)
 
     # Daftar method script dipakai karena fungsi yang dicek bersifat static.
@@ -89,6 +89,7 @@ func _process(_delta: float) -> void:
     _append_entities(lines)
     _append_zone(lines)
     _append_net(lines)
+    _append_perf_ms(lines)
     _label.text = "\n".join(lines)
 
 
@@ -141,8 +142,10 @@ func _append_zone(lines: PackedStringArray) -> void:
 
 
 func _append_net(lines: PackedStringArray) -> void:
-    var server := get_tree().get_first_node_in_group("pc_net_server")
-    if server == null or not server.has_method("get_net_metrics"):
+    var server: Variant = PCNetServer.primary
+    if not is_instance_valid(server):
+        server = get_tree().get_first_node_in_group("pc_net_server")
+    if not is_instance_valid(server) or not server.has_method("get_net_metrics"):
         lines.append("Net: tidak tersedia")
         return
     var raw: Variant = server.call("get_net_metrics")
@@ -154,6 +157,19 @@ func _append_net(lines: PackedStringArray) -> void:
     lines.append("Jitter: %s ms" % _metric(m, ["jitter_ms"]))
     lines.append("Packet age: %s ms" % _metric(m, ["packet_age_ms", "age_ms"]))
     lines.append("Drop: %s" % _metric(m, ["drop_count", "drops", "dropped"]))
+
+
+func _append_perf_ms(lines: PackedStringArray) -> void:
+    if not Engine.has_meta("perf_ms"):
+        lines.append("PHY ms: belum ada data")
+        return
+    var raw: Variant = Engine.get_meta("perf_ms")
+    if not (raw is Dictionary):
+        return
+    var parts := PackedStringArray()
+    for k: String in ["drone", "traffic", "npc", "wild", "tank", "tram", "mono", "flight"]:
+        parts.append("%s=%s" % [k, _metric(raw, [k])])
+    lines.append("PHY ms: " + " ".join(parts))
 
 
 func _metric(m: Dictionary, keys: Array) -> String:

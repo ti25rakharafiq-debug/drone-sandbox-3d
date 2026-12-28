@@ -33,6 +33,8 @@ const HLOD_V3: Dictionary = {
     "rural_housing_builder.gd": true,
     "rice_fields_builder.gd": false,
     "micro_foliage_builder.gd": false,
+    "waterfall_mountain_builder.gd": false,
+    "coast_sea_builder.gd": false,
 }
 const SEA_LEVEL: float = 0.0
 const SEA_HARBOR_CENTER: Vector2 = Vector2(-780.0, 1235.0)
@@ -40,9 +42,9 @@ const SEA_SHIP_LANES: Array = [1380.0, 1520.0, 1660.0]
 const BASE_WORLD_SIZE: float = 2048.0
 const DESERT_MARGIN: float = 20.0
 # Satu warna untuk horizon langit, horizon tanah, dan kabut agar tidak ada garis potong.
-const HORIZON_COLOR: Color = Color(0.68, 0.77, 0.87)
-const FOG_BEGIN: float = 175.0
-const FOG_END: float = 560.0
+const HORIZON_COLOR: Color = Color(0.50, 0.56, 0.64)
+const FOG_BEGIN: float = 135.0
+const FOG_END: float = 340.0
 const MANAGERS: Dictionary = {
     "traffic": "res://scripts/entities/traffic_manager.gd",
     "npc": "res://scripts/entities/npc_crowd_manager.gd",
@@ -103,9 +105,12 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
         if forest_root is Node3D:
             _root.add_child(forest_root)
             _clear_desert_vegetation(forest_root)
+            _hlod_queue.append([forest_root, false])
 
     _wm_net_tick()
-    _root.add_child(DesertB.new().build(world_seed, _terrain))
+    var desert_root: Node = DesertB.new().build(world_seed, _terrain)
+    _root.add_child(desert_root)
+    _hlod_queue.append([desert_root, false])
     _wm_net_tick()
     _build_v3_modules()
     _setup_hlod(city_data)
@@ -547,7 +552,7 @@ func _setup_environment() -> void:
     sky_mat.sky_horizon_color = HORIZON_COLOR
     sky_mat.sky_curve = 0.17
     sky_mat.ground_horizon_color = HORIZON_COLOR
-    sky_mat.ground_bottom_color = Color(0.50, 0.55, 0.64)
+    sky_mat.ground_bottom_color = Color(0.24, 0.27, 0.31)
     # Kurva landai: warna tanah tidak langsung muncul tepat di bawah horizon.
     sky_mat.ground_curve = 0.6
     # Cakram kecil bertepi lembut. light_angular_distance tetap 0 agar PCSS tidak aktif.
@@ -561,10 +566,10 @@ func _setup_environment() -> void:
     env.sky = sky
     env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
     env.ambient_light_color = Color(0.62, 0.69, 0.82)
-    env.ambient_light_sky_contribution = 0.5
-    env.ambient_light_energy = 1.35
-    env.tonemap_mode = Environment.TONE_MAPPER_ACES
-    env.tonemap_exposure = 0.95
+    env.ambient_light_sky_contribution = 0.35
+    env.ambient_light_energy = 0.48
+    env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+    env.tonemap_exposure = 0.90
     env.tonemap_white = 6.0
     _setup_fog(env)
     var world_env: WorldEnvironment = WorldEnvironment.new()
@@ -576,13 +581,13 @@ func _setup_sun() -> void:
     var sun: DirectionalLight3D = DirectionalLight3D.new()
     sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
     sun.light_color = Color(1.0, 0.93, 0.82)
-    sun.light_energy = 1.15
+    sun.light_energy = 0.90
     sun.shadow_enabled = true
     # Satu split: paling ringan di iGPU, jarak pendek menjaga bayangan drone tajam.
     sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-    sun.directional_shadow_max_distance = 58.0
+    sun.directional_shadow_max_distance = 38.0
     sun.directional_shadow_fade_start = 0.85
-    sun.shadow_bias = 0.05
+    sun.shadow_bias = 0.06
     sun.shadow_normal_bias = 1.3
     _root.add_child(sun)
 
