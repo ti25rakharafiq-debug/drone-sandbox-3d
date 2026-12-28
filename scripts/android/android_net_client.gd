@@ -20,6 +20,9 @@ const PAIR_TIMEOUT_AFTER_WAIT := 30.0
 const CTRL_INTERVAL := 0.025 # 40 Hz
 const SWEEP_PER_FRAME := 8
 const HOST_TTL_MS := 15000
+const SOFT_SILENCE := 4.0
+const HARD_SILENCE := 15.0
+const PONG_MAX_AGE_MS := 5000
 
 var discovered_hosts: Dictionary = {} # ip -> info
 var state := "DISCONNECTED"
@@ -54,6 +57,8 @@ var _ctrl_logged := 0
 var _prev_trg := false
 var _prev_rsp := false
 var bind_report := ""
+var _link_epoch_ms := 0
+var _resync_t := 0.0
 
 
 func _ready() -> void:
@@ -219,6 +224,9 @@ func _start_pairing(detail: String) -> void:
 	_pair_t = 0.0
 	_req_count = 0
 	_got_wait = false
+	_ping = -1
+	_silence = 0.0
+	_resync_t = 0.0
 	_set_state("PAIRING_WAITING", detail)
 
 
@@ -231,9 +239,12 @@ func _send_pair_req() -> void:
 		"tel_port": _tel_port,
 		"token": _token,
 	}
-	var e1 := _send("PAIR_REQ", d, _ip, DISCOVERY_PORT)
 	var e2 := _send("PAIR_REQ", d, _ip, CONTROL_PORT)
-	_log("Tx PAIR_REQ #%d -> %s:47777 (%s), :47778 (%s)" % [_req_count, _ip, _ok(e1), _ok(e2)])
+	var e1: Error = OK
+	if _req_count % 2 == 1:
+		e1 = _send("PAIR_REQ", d, _ip, DISCOVERY_PORT)
+	if _req_count <= 2 or _req_count % 5 == 0:
+		_log("Tx PAIR_REQ #%d -> %s (47777 %s, 47778 %s)" % [_req_count, _ip, _ok(e1), _ok(e2)])
 
 
 func drop(detail: String = "Terputus") -> void:
@@ -319,8 +330,8 @@ func _physics_process(delta: float) -> void:
 				_log("Tidak ada balasan: cek server PC aktif, firewall UDP 47777/47778, AP isolation, VPN.")
 			_set_state("ERROR", "Laptop belum klik Percayai" if _got_wait else "Tidak ada balasan dari laptop")
 		elif _pair_t <= 0.0:
-			_pair_t = 1.0
 			_send_pair_req()
+			_pair_t = minf(pow(1.6, _req_count - 1), 4.0)
 	elif state == "CONNECTED":
 		_silence += delta
 		_ctrl_t += delta
@@ -331,9 +342,17 @@ func _physics_process(delta: float) -> void:
 		if _ping_t <= 0.0:
 			_ping_t = 1.0
 			_send_session("PING", {"ts": Time.get_ticks_msec()})
-		if _silence > 4.0:
-			_log("Tidak ada PONG/TEL 4 detik, menyambung ulang")
+		if _silence > HARD_SILENCE:
+			_log("Tidak ada PONG/TEL 15 detik, kembali ke pairing")
 			_start_pairing("Menyambung ulang...")
+		elif _silence > SOFT_SILENCE:
+			_resync_t -= delta
+			if _resync_t <= 0.0:
+				_resync_t = 3.0
+				_log("PONG/TEL tertunda, mencoba memulihkan sesi")
+				_send_pair_req()
+		else:
+			_resync_t = 0.0
 
 
 func _drain(peer: PacketPeerUDP) -> void:
@@ -385,6 +404,10 @@ func _handle(d: Dictionary, from: String, port: int, direct: bool) -> void:
 				_ctrl_t = 0.0
 				_ping_t = 0.0
 				_log("Rx PAIR_OK dari %s:%d" % [from, port])
+				_link_epoch_ms = Time.get_ticks_msec()
+				_ping = -1
+				_req_count = 0
+				_resync_t = 0.0
 				_set_state("CONNECTED", "Terhubung ke " + _ip)
 			"PAIR_DENY":
 				var reason := str(d.get("reason", "denied"))
@@ -399,10 +422,26 @@ func _handle(d: Dictionary, from: String, port: int, direct: bool) -> void:
 	if state != "CONNECTED" or from != _ip:
 		return
 	match type:
+		"PAIR_OK":
+			if direct and _silence > SOFT_SILENCE:
+				_token = str(d.get("token", d.get("tk", "")))
+				_port = port
+				_tokens[_ip] = _token
+				_save_prefs()
+				_silence = 0.0
+				_log("Sesi dipulihkan tanpa keluar dari HUD")
+		"PAIR_DENY":
+			if direct and _silence > SOFT_SILENCE:
+				_set_state("DENIED", "Laptop menolak sambungan ulang")
 		"PONG":
+			var ts := int(float(d.get("ts", 0)))
+			if ts < _link_epoch_ms:
+				return
 			_silence = 0.0
-			_ping = maxi(Time.get_ticks_msec() - int(float(d.get("ts", 0))), 0)
-			ping_updated.emit(_ping)
+			var age := maxi(Time.get_ticks_msec() - ts, 0)
+			if age <= PONG_MAX_AGE_MS:
+				_ping = age
+				ping_updated.emit(_ping)
 		"TEL":
 			_silence = 0.0
 			telemetry_received.emit(d)

@@ -50,6 +50,8 @@ var _ping_ms := -1
 var _seen: Dictionary = {}
 var _last_input: Dictionary = {}
 var _last_input_ms: int = 0
+var _last_proc_ms: int = 0
+var _last_pump_ms: int = 0
 
 
 ## Terima 0/1/2 atau String; selalu kembalikan nama mode huruf besar.
@@ -102,6 +104,7 @@ func start_server() -> bool:
     if str(GameState.session_pair_code).length() != NetProtocol.PAIR_ID_LEN:
         regenerate_pair_id()
     _beacon_timer = 0.0
+    _last_proc_ms = 0
     return true
 
 
@@ -282,14 +285,69 @@ func _process(delta: float) -> void:
     if _beacon_timer <= 0.0:
         _beacon_timer = BEACON_INTERVAL
         _broadcast_beacon()
-    _poll(discovery_udp)
-    _poll(control_udp)
+    var now := Time.get_ticks_msec()
+    var stalled := _last_proc_ms > 0 and now - _last_proc_ms > 1000
+    _last_proc_ms = now
+    if stalled:
+        _net_flush_backlog()
+    else:
+        _poll(discovery_udp)
+        _poll(control_udp)
     _check_timeouts()
     _rx_window += delta
     if _rx_window >= 1.0:
         _rx_hz = _rx_count / _rx_window
         _rx_count = 0
         _rx_window = 0.0
+
+
+## PAIR_OK ulang tidak dihitung sebagai tanda hidup; hanya CTRL/PING yang dihitung.
+func _net_resend_ok(ip: String, port: int, tel_port: int) -> void:
+    _client["ip"] = ip
+    _client["port"] = port
+    _client["tel_port"] = tel_port
+    _last_seq = -1
+    _reply(control_udp, ip, port, tel_port, "PAIR_OK",
+        {"token": _client.token, "tk": _client.token, "tel_port": tel_port})
+
+
+## Setelah main thread macet, CTRL/PING yang antre sudah basi dan dibuang.
+func _net_flush_backlog() -> void:
+    _net_drain_stale(discovery_udp, false)
+    _net_drain_stale(control_udp, false)
+    if _linked:
+        _last_rx_ms = Time.get_ticks_msec()
+
+
+func _net_drain_stale(udp: PacketPeerUDP, answer_ping: bool) -> void:
+    var seen := 0
+    while udp.is_bound() and udp.get_available_packet_count() > 0 and seen < 2048:
+        seen += 1
+        var msg := _decode(udp.get_packet())
+        var ip := udp.get_packet_ip()
+        var port := udp.get_packet_port()
+        if msg.is_empty() or not _is_session(msg, ip):
+            continue
+        var type := str(msg.get("t", ""))
+        if answer_ping and type == "PING":
+            _reply(udp, ip, port, _client.tel_port, "PONG",
+                {"ts": msg.get("ts", 0), "seq": msg.get("seq", 0)})
+        elif not answer_ping and type == "UNPAIR":
+            _end_session("unpair")
+
+
+## Dipanggil di sela pembangunan dunia (thread yang sama).
+func net_pump_loading() -> void:
+    if not _running or not _linked or _client.is_empty():
+        return
+    var now := Time.get_ticks_msec()
+    if now - _last_pump_ms < 200:
+        return
+    _last_pump_ms = now
+    _last_proc_ms = now
+    _last_rx_ms = now
+    _net_drain_stale(discovery_udp, true)
+    _net_drain_stale(control_udp, true)
 
 
 func _poll(udp: PacketPeerUDP) -> void:
@@ -340,7 +398,7 @@ func _on_pair_req(msg: Dictionary, ip: String, port: int) -> void:
     # Permintaan ulang dari sesi yang sama (PAIR_OK hilang).
     if not _client.is_empty() and _client.dev_id == dev_id:
         if token == _client.token or (code_ok and ip == _client.ip):
-            _accept(dev_id, dev_name, ip, port, tel_port, _client.token, false)
+            _net_resend_ok(ip, port, tel_port)
             return
 
     var saved := str(_trusted.get(dev_id, {}).get("token", ""))

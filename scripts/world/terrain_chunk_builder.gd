@@ -108,6 +108,13 @@ void fragment() {
 """
 
 static var _sand_tex: ImageTexture
+static var _terr_cache_ready: bool = false
+static var _terr_cache_seed: int = 0
+static var _terr_cache_shore: float = 0.0
+static var _terr_cache_cells: PackedInt32Array = PackedInt32Array()
+static var _terr_cache_chunks: Array[PackedFloat32Array] = []
+
+var load_tick: Callable
 
 var _seed: int = 0
 var _ready: bool = false
@@ -237,6 +244,7 @@ func build(world_seed: int) -> Node3D:
 	for cz in range(CHUNKS):
 		for cx in range(CHUNKS):
 			root.add_child(_build_chunk(cx, cz, mat))
+			_terr_tick()
 	return root
 
 
@@ -249,6 +257,12 @@ func _ensure(world_seed: int) -> void:
 	_peak_noise = _make_noise(world_seed + 29, 0.0016, 3)
 	_peak_noise.fractal_gain = 0.4
 	_read_layout()
+	if _terr_cache_ready and _terr_cache_seed == world_seed:
+		_stream_shore = _terr_cache_shore
+		_cell_counts = _terr_cache_cells.duplicate()
+		_chunks = _terr_cache_chunks.duplicate()
+		_ready = true
+		return
 	_stream_shore = _find_stream_shore()
 	_build_cell_counts()
 	_build_roads()
@@ -256,10 +270,21 @@ func _ensure(world_seed: int) -> void:
 	for cz in range(CHUNKS):
 		for cx in range(CHUNKS):
 			_chunks.append(_chunk_heights(cx, cz))
+			_terr_tick()
 	for cz in range(CHUNKS):
 		for cx in range(CHUNKS):
 			_stitch(cx, cz)
 	_ready = true
+	_terr_cache_seed = world_seed
+	_terr_cache_shore = _stream_shore
+	_terr_cache_cells = _cell_counts.duplicate()
+	_terr_cache_chunks = _chunks.duplicate()
+	_terr_cache_ready = true
+
+
+func _terr_tick() -> void:
+	if load_tick.is_valid():
+		load_tick.call()
 
 
 func _make_noise(s: int, freq: float, octaves: int) -> FastNoiseLite:
@@ -688,7 +713,7 @@ func _segments_near(area: Rect2) -> PackedInt32Array:
 	return out
 
 
-func _color_for(x: float, z: float, h: float, n: Vector3) -> Color:
+func _color_for(x: float, z: float, h: float, n: Vector3, road_data: Dictionary = {}) -> Color:
 	var weights: Dictionary = Layout.get_weights(x, z)
 	var color: Color = Color(0.0, 0.0, 0.0)
 	var total: float = 0.0
@@ -732,7 +757,7 @@ func _color_for(x: float, z: float, h: float, n: Vector3) -> Color:
 		color = color.lerp(sand, coast * (1.0 - smoothstep(2.5, 4.5, h)))
 
 	# Jalan diwarnai terakhir: aspal abu netral, hanya jalan tanah yang cokelat
-	var info: Dictionary = _road_info(x, z)
+	var info: Dictionary = road_data if not road_data.is_empty() else _road_info(x, z)
 	var road: float = clampf(float(info.get("factor", 0.0)), 0.0, 1.0)
 	if road > 0.0:
 		if bool(info.get("is_dirt", false)):
@@ -767,7 +792,10 @@ func _curug_color(x: float, z: float, h: float, n: Vector3, curug: float, base: 
 func _spot(x: float, z: float, center: Vector2, radius: float) -> float:
 	if not center.is_finite():
 		return 0.0
-	var d: float = Vector2(x, z).distance_to(center) + _base_noise.get_noise_2d(x * 5.0, z * 5.0) * radius * 0.2
+	var dist: float = Vector2(x, z).distance_to(center)
+	if dist >= radius * 1.3:
+		return 0.0
+	var d: float = dist + _base_noise.get_noise_2d(x * 5.0, z * 5.0) * radius * 0.2
 	return 1.0 - smoothstep(radius * 0.5, radius, d)
 
 
@@ -827,9 +855,10 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 			high = maxf(high, h)
 			verts.append(Vector3(x - center.x, h, z - center.y))
 			normals.append(n)
-			var color: Color = _color_for(x, z, h, n)
+			var road_info: Dictionary = _road_info(x, z)
+			var color: Color = _color_for(x, z, h, n, road_info)
 			var damp: float = _spot(x, z, _oasis, 95.0)
-			var paved: float = clampf(float(_road_info(x, z).get("factor", 0.0)), 0.0, 1.0)
+			var paved: float = clampf(float(road_info.get("factor", 0.0)), 0.0, 1.0)
 			var beach_sand: float = smoothstep(1190.0, 1210.0, z) * smoothstep(-1.0, 0.2, h) * 0.6
 			color.a = maxf(_sand_weight(x, z, h), beach_sand) * (1.0 - damp * 0.7) * (1.0 - paved)
 			colors.append(color)

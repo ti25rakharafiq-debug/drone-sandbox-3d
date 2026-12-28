@@ -75,7 +75,10 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     _load_layout()
     _load_v3_flags()
     _setup_environment()
+    _terrain.load_tick = _wm_net_tick
+    _wm_net_tick()
     _root.add_child(_terrain.build(world_seed))
+    _wm_net_tick()
 
     var city_data: Dictionary = {}
     var city: Object = _instantiate(CITY_PATH)
@@ -84,6 +87,7 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
         if city_data.get("root") is Node:
             _root.add_child(city_data["root"])
 
+    _wm_net_tick()
     var forest: Object = _instantiate(FOREST_PATH)
     if forest != null and forest.has_method("build"):
         var forest_root: Variant = forest.call("build", world_seed, _terrain)
@@ -91,7 +95,9 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
             _root.add_child(forest_root)
             _clear_desert_vegetation(forest_root)
 
+    _wm_net_tick()
     _root.add_child(DesertB.new().build(world_seed, _terrain))
+    _wm_net_tick()
     _build_v3_modules()
     _data = _make_world_data(city_data, forest)
     _spawn_fighter_jets()
@@ -99,6 +105,11 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     _spawn_watercraft()
     world_generated.emit(_data)
     return _data
+
+
+func _wm_net_tick() -> void:
+    if is_instance_valid(PCNetServer.primary):
+        PCNetServer.primary.net_pump_loading()
 
 
 func generate_world(seed_val: int = 20261226) -> void:
@@ -353,6 +364,7 @@ func _spawn_managers() -> void:
         instance.name = key.capitalize() + "Manager"
         _root.add_child(instance)
         _managers[key] = instance
+        _wm_net_tick()
         _invoke(instance, "setup")
         if key == "impact":
             _invoke(instance, "spawn_destructible_targets")
@@ -389,6 +401,7 @@ func _build_v3_modules() -> void:
         var flag: String = entry[1]
         if _v3_enabled(flag):
             _build_v3_module(path)
+            _wm_net_tick()
 
 
 func _build_v3_module(path: String) -> void:
