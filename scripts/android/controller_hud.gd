@@ -9,7 +9,7 @@ signal disconnect_pressed()
 const PULSE_MS := 250
 const ARM_THR_MAX := 0.12
 const MSG_MS := 3000
-const ARM_GRACE_MS := 1500
+const ARM_GRACE_MS := 2500
 const FLASH_MS := 700
 const VIBRATE_MS := 180
 const INFO_FONT_MAX := 22
@@ -360,13 +360,14 @@ func update_telemetry(t: Dictionary) -> void:
 		elif _pc_was_armed:
 			set_armed(false)
 			_show_msg("PC melakukan DISARM. " + str(t.get("arm_block_reason", "")))
-	_refresh()
+			_refresh()
+	_refresh_soft()
 
 
 func update_ping(ms: int) -> void:
 	_ping = ms
 	_last_rx = Time.get_ticks_msec()
-	_refresh()
+	_refresh_soft()
 
 
 func _num(keys: Array, fallback: float) -> float:
@@ -407,8 +408,12 @@ func _process(delta: float) -> void:
 	_horizon.roll = rad_to_deg(lerp_angle(deg_to_rad(_horizon.roll), deg_to_rad(roll), w))
 	_horizon.pitch = lerpf(_horizon.pitch, pitch, w)
 	_horizon.queue_redraw()
+	_refresh_soft()
+
+
+func _refresh_soft() -> void:
 	if Time.get_ticks_msec() >= _next_refresh:
-		_next_refresh = Time.get_ticks_msec() + 100
+		_next_refresh = Time.get_ticks_msec() + 125
 		_refresh()
 
 

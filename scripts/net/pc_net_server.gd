@@ -17,7 +17,7 @@ const PENDING_TTL_MS := 30000
 const DENY_COOLDOWN_MS := 10000
 const MAX_PENDING := 4
 const MAX_PER_FRAME := 64
-const TEL_INTERVAL_MS := 65
+const TEL_INTERVAL_MS := 90
 const RELAYED_SIGNALS: Array[String] = [
     "client_connected", "client_disconnected", "pending_cancelled",
     "pairing_requested", "status_changed", "control_received",
@@ -322,6 +322,8 @@ func _net_flush_backlog() -> void:
 
 func _net_drain_stale(udp: PacketPeerUDP, answer_ping: bool) -> void:
     var seen := 0
+    var last_ctrl: Dictionary = {}
+    var last_ip := ""
     while udp.is_bound() and udp.get_available_packet_count() > 0 and seen < 2048:
         seen += 1
         var msg := _decode(udp.get_packet())
@@ -335,6 +337,12 @@ func _net_drain_stale(udp: PacketPeerUDP, answer_ping: bool) -> void:
                 {"ts": msg.get("ts", 0), "seq": msg.get("seq", 0)})
         elif type == "UNPAIR":
             _end_session("unpair")
+            last_ctrl = {}
+        elif answer_ping and type == "CTRL":
+            last_ctrl = msg
+            last_ip = ip
+    if not last_ctrl.is_empty():
+        _on_ctrl(last_ctrl, last_ip)
 
 
 ## Dipanggil di sela pembangunan dunia (thread yang sama).

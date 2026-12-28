@@ -41,6 +41,8 @@ var propulsion = PropulsionScript.new()
 var battery = BatteryScript.new()
 var damage_model = DamageScript.new()
 var flight_controller: Node = null
+var _floor_q: PhysicsRayQueryParameters3D
+var _agl_off := 0.0
 
 var _motor_pos: Array = []
 var _motor_dirs: Array = []
@@ -347,7 +349,11 @@ func _update_basic_arming() -> void:
             _block_reason = ""
 
 func _physics_process(delta: float) -> void:
+    var t0 := Time.get_ticks_usec()
     step_physics_manual(delta)
+    var perf: Dictionary = Engine.get_meta("perf_ms", {})
+    perf["drone"] = float(Time.get_ticks_usec() - t0) / 1000.0
+    Engine.set_meta("perf_ms", perf)
 
 var _ray_q: PhysicsRayQueryParameters3D = null
 
@@ -385,9 +391,18 @@ func step_physics_manual(delta: float) -> void:
     _prev_ang = angular_velocity
 
     var agl: float = _agl
-    if _agl < 45.0 or Engine.get_physics_frames() % 2 == 0:
+    var ter: float = NAN
+    if _terrain_sampler != null and is_instance_valid(_terrain_sampler):
+        if _agl > 28.0:
+            ter = _ground_height(get_world_3d().direct_space_state, xf.origin.x, xf.origin.z)
+    if is_finite(ter) and Engine.get_physics_frames() % 3 != 0:
+        # _agl_off = tinggi atap di atas terrain dari raycast terakhir.
+        agl = maxf(xf.origin.y - ter - _agl_off, 0.0)
+        _agl = agl
+    else:
         agl = _ray_distance(xf.origin, 500.0, 1 | 4)
         _agl = agl if agl >= 0.0 else maxf(xf.origin.y, 0.0)
+        _agl_off = xf.origin.y - ter - _agl if is_finite(ter) else 0.0
 
     var blocked: String = ""
     if damage_model.is_destroyed():
@@ -561,8 +576,13 @@ func _ground_height(space: PhysicsDirectSpaceState3D, x: float, z: float) -> flo
             return v
 
     var exclude: Array[RID] = [get_rid()]
-    var query := PhysicsRayQueryParameters3D.create(
-        Vector3(x, FLOOR_RAY_TOP, z), Vector3(x, FLOOR_RAY_BOTTOM, z), 1, exclude)
+    if _floor_q == null:
+        _floor_q = PhysicsRayQueryParameters3D.new()
+        _floor_q.collision_mask = 1
+    var query := _floor_q
+    query.from = Vector3(x, FLOOR_RAY_TOP, z)
+    query.to = Vector3(x, FLOOR_RAY_BOTTOM, z)
+    query.exclude = exclude
     # Lewati atap dan benda lain sampai ketemu chunk terrain.
     for i in 8:
         var hit: Dictionary = space.intersect_ray(query)

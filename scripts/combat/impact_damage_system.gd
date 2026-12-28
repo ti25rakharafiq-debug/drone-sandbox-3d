@@ -28,6 +28,10 @@ func _ready() -> void:
 	add_to_group("impact_damage_system")
 
 
+func setup(_a: Variant = null, _b: Variant = null, _c: Variant = null, _d: Variant = null) -> void:
+	add_to_group("impact_damage_system")
+
+
 func trigger_explosion(parent: Node, pos: Vector3, radius: float, max_damage: float, source_type: String = "warhead") -> Dictionary:
 	var summary := {"hits": 0, "destroyed": 0, "targets": []}
 	if parent == null or not parent.is_inside_tree() or radius <= 0.0:

@@ -96,6 +96,9 @@ var _speed := 0.0
 var _prev_actions := {}
 var _net_input := {}
 var _net_time := 0
+var _frame_no := -1
+var _frame_ms := 0
+var _frame_gap_ms := 0
 var _status := {}
 var _status_time := -STATUS_INTERVAL_MS
 var _telemetry_timer := 0.0
@@ -1126,7 +1129,9 @@ func _gather_input(delta: float, connected: bool) -> Dictionary:
         var pulled: Variant = _server_call("get_latest_input")
         if pulled is Dictionary:
             _on_net_input(pulled)
-    var held := Time.get_ticks_msec() - _net_time <= NET_HOLD_MS
+    # Paket dibaca sekali per frame, jadi umur wajar ikut durasi frame.
+    var slack := clampi(_frame_gap_ms, 0, 4500)
+    var held := _net_time > 0 and Time.get_ticks_msec() - _net_time <= NET_HOLD_MS + slack
     if not connected or _net_input.is_empty() or not (held or _net_fresh()):
         _smooth.clear()
         var lost := _v37_was_net
@@ -1341,6 +1346,19 @@ func _update_arm_block(delta: float, requested: bool, actual: Variant, throttle:
 # ---------- Loop utama ----------
 
 func _physics_process(delta: float) -> void:
+    var t0 := Time.get_ticks_usec()
+    if Engine.get_process_frames() != _frame_no:
+        var ms := Time.get_ticks_msec()
+        _frame_gap_ms = ms - _frame_ms if _frame_no >= 0 else 0
+        _frame_no = Engine.get_process_frames()
+        _frame_ms = ms
+    _flight_step(delta)
+    var perf: Dictionary = Engine.get_meta("perf_ms", {})
+    perf["flight"] = float(Time.get_ticks_usec() - t0) / 1000.0
+    Engine.set_meta("perf_ms", perf)
+
+
+func _flight_step(delta: float) -> void:
     if _drone == null or not is_instance_valid(_drone):
         return
     delta = clampf(delta, 0.0001, 0.1)
