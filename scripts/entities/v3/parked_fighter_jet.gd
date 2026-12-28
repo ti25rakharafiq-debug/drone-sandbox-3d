@@ -8,7 +8,7 @@ const APRON_RECT: Rect2 = Rect2(640.0, 780.0, 320.0, 75.0)
 const SQUADRON_SIZE: int = 5
 const SPACING: float = 52.0
 const RESPAWN_TIME: float = 30.0
-const VIEW_RANGE: float = 240.0
+const VIEW_RANGE: float = 190.0
 const POINTS: int = 450
 const BOUNDS_MIN: Vector3 = Vector3(-6.0, 0.0, -9.0)
 const BOUNDS_MAX: Vector3 = Vector3(6.0, 4.8, 8.0)
@@ -86,7 +86,7 @@ static func _add_marking(parent: Node3D, pos: Vector3) -> void:
 	mi.mesh = _commit(st)
 	mi.material_override = _paint()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.visibility_range_end = 240.0
+	mi.visibility_range_end = 190.0
 	mi.position = pos + Vector3(0.0, 0.04, 0.0)
 	parent.add_child(mi)
 

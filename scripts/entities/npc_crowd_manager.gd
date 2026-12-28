@@ -820,10 +820,19 @@ var _v39_hidden: Dictionary = {}
 var _rr := 0
 var _glide_acc: Dictionary = {}
 
+var _rig: Node
+
+func _v50_cam_call(method: String, fallback: Vector3) -> Vector3:
+	if not is_instance_valid(_rig):
+		_rig = get_tree().get_first_node_in_group("camera_rig")
+	if _rig != null and _rig.has_method(method):
+		return _rig.call(method)
+	return fallback
+
 func _v39_step(delta: float) -> void:
 	var cam := _v39_camera()
-	var cp := cam.global_position if cam != null else Vector3.ZERO
-	var fwd := -cam.global_transform.basis.z if cam != null else Vector3.ZERO
+	var cp: Vector3 = _v50_cam_call("get_cam_pos", cam.global_position) if cam != null else Vector3.ZERO
+	var fwd: Vector3 = _v50_cam_call("get_cam_forward", -cam.global_transform.basis.z) if cam != null else Vector3.ZERO
 	var count := _npcs.size()
 	var budget := 6
 	var next_rr := _rr
@@ -842,22 +851,25 @@ func _v39_step(delta: float) -> void:
 			var off: Vector3 = n.global_position - cp
 			var d2 := off.length_squared()
 			var dot := fwd.dot(off)
-			if d2 > 165.0 * 165.0 or (d2 > 45.0 * 45.0 and dot < 0.0):
+			if d2 > 115.0 * 115.0 or (d2 > 25.0 * 25.0 and dot < 0.0):
 				_v39_hidden[n] = true
 				n.visible = false
 				_glide_acc.erase(n)
 				continue
 			if _v39_hidden.erase(n):
 				n.visible = true
-			if d2 > 30.0 * 30.0 and (d2 > 75.0 * 75.0 or dot < 0.25 * sqrt(d2)):
+			if d2 > 25.0 * 25.0 and (d2 > 50.0 * 50.0 or dot < 0.25 * sqrt(d2)):
+				if not _glide_acc.has(n):
+					n._rest()
 				var acc: float = minf(_glide_acc.get(n, 0.0) + delta, 0.5)
-				if budget > 0:
+				if acc >= 0.33 and budget > 0:
 					budget -= 1
 					next_rr = (i + 1) % count
 					n.glide(acc)
 					acc = 0.0
 				_glide_acc[n] = acc
 				continue
+		_glide_acc.erase(n)
 		n._physics_process(delta)
 	_rr = next_rr
 

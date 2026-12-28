@@ -176,10 +176,42 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 	_update_all(0.0, true)
 
 
+var _rig: Node
+
+func _v50_cam_call(method: String, fallback: Vector3) -> Vector3:
+	if not is_instance_valid(_rig):
+		_rig = get_tree().get_first_node_in_group("camera_rig")
+	if _rig != null and _rig.has_method(method):
+		return _rig.call(method)
+	return fallback
+
+var _cam: Camera3D
+
+func _v50_camera() -> Camera3D:
+	if not is_instance_valid(_cam) or not _cam.current:
+		_cam = get_viewport().get_camera_3d()
+	return _cam
+
+func _v50_fleet_asleep() -> bool:
+	var cam := _v50_camera()
+	if cam == null:
+		return false
+	var p: Vector3 = _v50_cam_call("get_cam_pos", cam.global_position)
+	var c := Vector2(p.x, p.z)
+	var river := c.distance_to(c.clamp(Vector2(-856.0, 782.0), Vector2(-776.0, 1207.0)))
+	return c.distance_to(LAKE_CENTER) > 510.0 and c.y < 990.0 and river > 220.0
+
 func _physics_process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_clock += delta
-	_update_all(delta, false)
+	var asleep := _v50_fleet_asleep()
+	visible = not asleep
+	if asleep:
+		for v: Vessel in _vessels:
+			if v.is_destroyed:
+				v.tick_wreck(delta)
+	else:
+		_update_all(delta, false)
 	VehicleActor.perf_ms("boat", t0)
 
 func _near(v: Vessel, cp: Vector3) -> bool:
@@ -265,7 +297,7 @@ func _spawn(kind: String, slot: int, mesh: ArrayMesh, size: Vector3, hit_points:
 func _update_all(delta: float, snap: bool) -> void:
 	var cam: Camera3D = null
 	if not snap and is_inside_tree():
-		cam = get_viewport().get_camera_3d()
+		cam = _v50_camera()
 	for v: Vessel in _vessels:
 		if v.is_destroyed:
 			v.visible = true
