@@ -11,14 +11,14 @@ const GRASS_COUNT: int = 900
 const SCRUB_COUNT: int = 260
 const ACACIA_COUNT: int = 90
 const TUMBLEWEED_COUNT: int = 12
-const CELL_SIZE: float = 140.0
-const CACTUS_RANGE: float = 280.0
-const CACTUS_MARGIN: float = 30.0
-const ROCK_RANGE: float = 280.0
-const ROCK_MARGIN: float = 25.0
-const GRASS_RANGE: float = 180.0
-const LANDMARK_RANGE: float = 420.0
-const PYRAMID_RANGE: float = 720.0
+const CELL_SIZE: float = 90.0
+const CACTUS_RANGE: float = 95.0
+const CACTUS_MARGIN: float = 5.0
+const ROCK_RANGE: float = 90.0
+const ROCK_MARGIN: float = 5.0
+const GRASS_RANGE: float = 85.0
+const LANDMARK_RANGE: float = 240.0
+const PYRAMID_RANGE: float = 250.0
 const PYRAMID_RESERVE: float = 115.0
 const OASIS_RADIUS: float = 14.0
 const OASIS_RESERVE: float = 30.0
@@ -109,19 +109,26 @@ class DesertAir extends Node3D:
 	var radii: PackedFloat32Array = PackedFloat32Array()
 	var dust: CPUParticles3D = null
 	var clock: float = 0.0
+	var idle: float = 0.0
 
 	func ground(x: float, z: float) -> float:
 		return float(terrain.call("sample_height", x, z, world_seed))
 
 	func _process(delta: float) -> void:
+		idle -= delta
+		if idle > 0.0:
+			return
 		var cam: Camera3D = get_viewport().get_camera_3d()
 		if cam == null:
 			return
 		var eye: Vector3 = cam.global_position
 		var flat: Vector2 = Vector2(eye.x, eye.z)
-		var near: bool = area.grow(500.0).has_point(flat)
+		var near: bool = area.grow(140.0).has_point(flat)
+		if not near:
+			idle = 0.5
 		for weed: MeshInstance3D in weeds:
-			weed.visible = near
+			if weed.visible != near:
+				weed.visible = near
 		var inside: bool = area.grow(30.0).has_point(flat)
 		if inside:
 			var floor_y: float = ground(eye.x, eye.z)
@@ -172,6 +179,9 @@ func build(world_seed: int, terrain: TerrainB) -> Node3D:
 	_build_camp(root, solids, world_seed, terrain)
 	_build_road(root, world_seed, terrain)
 	_build_air(root, rng, world_seed, terrain)
+	_mats.clear()
+	_layout_funcs.clear()
+	_guard = null
 	return root
 
 
@@ -295,6 +305,7 @@ func _cell_of(pos: Vector3) -> Vector2i:
 func _set_range(node: GeometryInstance3D, distance: float, margin: float) -> void:
 	node.visibility_range_end = distance
 	node.visibility_range_end_margin = margin
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _group_add(group: Dictionary, xform: Transform3D) -> void:
@@ -305,7 +316,7 @@ func _group_add(group: Dictionary, xform: Transform3D) -> void:
 
 
 # Satu MultiMesh per petak. Node diletakkan di pusat petak agar jarak dan culling akurat.
-func _multimesh(parent: Node3D, mesh: Mesh, xforms: Array, cell: Vector2i, distance: float, margin: float, shadow: bool) -> void:
+func _multimesh(parent: Node3D, mesh: Mesh, xforms: Array, cell: Vector2i, distance: float, margin: float, _shadow: bool) -> void:
 	var origin: Vector2 = _rect.position
 	var center: Vector3 = Vector3(origin.x + (cell.x + 0.5) * CELL_SIZE, 0.0, origin.y + (cell.y + 0.5) * CELL_SIZE)
 	var mm: MultiMesh = MultiMesh.new()
@@ -319,9 +330,7 @@ func _multimesh(parent: Node3D, mesh: Mesh, xforms: Array, cell: Vector2i, dista
 	var node: MultiMeshInstance3D = MultiMeshInstance3D.new()
 	node.multimesh = mm
 	node.position = center
-	_set_range(node, distance + CELL_SIZE * 0.5, margin)
-	if not shadow:
-		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(node, distance, margin)
 	parent.add_child(node)
 
 
@@ -400,14 +409,12 @@ func _compose(parts: Array) -> ArrayMesh:
 	return mesh
 
 
-func _place(root: Node3D, mesh: Mesh, pos: Vector3, yaw: float, distance: float, shadow: bool) -> MeshInstance3D:
+func _place(root: Node3D, mesh: Mesh, pos: Vector3, yaw: float, distance: float, _shadow: bool) -> MeshInstance3D:
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.position = pos
 	mi.rotation.y = yaw
 	_set_range(mi, distance, ROCK_MARGIN)
-	if not shadow:
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
 	return mi
 
@@ -760,7 +767,7 @@ func _build_savanna(root: Node3D, solids: StaticBody3D, rng: RandomNumberGenerat
 		_group_add(acacia, _at(pos, Vector3.ONE * s, rng.randf() * TAU))
 		_collider(solids, trunk, pos + Vector3(0.0, 2.5, 0.0))
 	_emit(root, _grass_mesh(), grass, GRASS_RANGE, ROCK_MARGIN, false)
-	_emit(root, _scrub_mesh(), scrub, GRASS_RANGE + 60.0, ROCK_MARGIN, false)
+	_emit(root, _scrub_mesh(), scrub, ROCK_RANGE, ROCK_MARGIN, false)
 	_emit(root, _acacia_mesh(), acacia, CACTUS_RANGE, CACTUS_MARGIN, true)
 	var stone: ArrayMesh = _compose([[_ball(5, 3), _at(Vector3.ZERO), Color(0.60, 0.33, 0.20)]])
 	_emit(root, stone, stones, GRASS_RANGE, ROCK_MARGIN, false)
@@ -909,7 +916,7 @@ func _build_road(root: Node3D, world_seed: int, terrain: TerrainB) -> void:
 	mi.name = "DirtRoad"
 	mi.mesh = st.commit()
 	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(mi, LANDMARK_RANGE, ROCK_MARGIN)
 	root.add_child(mi)
 
 
@@ -941,7 +948,7 @@ func _build_air(root: Node3D, rng: RandomNumberGenerator, world_seed: int, terra
 		weed.scale = Vector3.ONE * radius
 		weed.position = Vector3(x, terrain.sample_height(x, z, world_seed) + radius, z)
 		weed.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_set_range(weed, 320.0, ROCK_MARGIN)
+		_set_range(weed, ROCK_RANGE, ROCK_MARGIN)
 		air.add_child(weed)
 		air.weeds.append(weed)
 		air.speeds.append(rng.randf_range(3.5, 7.0))
@@ -976,6 +983,6 @@ func _build_air(root: Node3D, rng: RandomNumberGenerator, world_seed: int, terra
 	dust.scale_amount_min = 0.6
 	dust.scale_amount_max = 1.6
 	dust.color_ramp = fade
-	dust.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(dust, 140.0, ROCK_MARGIN)
 	air.add_child(dust)
 	air.dust = dust

@@ -5,7 +5,7 @@ extends RefCounted
 const FLAGS_PATH: String = "res://scripts/world/v3_feature_flags.gd"
 const CHUNK: float = 180.0
 const HASH_CELL: float = 24.0
-const VIS_RANGE: float = 380.0
+const VIS_RANGE: float = 185.0
 const GROUND_Y: float = 2.0
 const TYPES: Array[String] = ["house_l", "house_u", "house_2story", "house_luxury", "house_village"]
 const HEIGHT_METHODS: Array[String] = ["get_height", "height_at", "get_height_at", "get_terrain_height", "sample_height"]

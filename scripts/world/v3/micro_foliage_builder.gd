@@ -3,7 +3,7 @@ extends RefCounted
 ## Detail kecil v3.0: rumput, bunga, semak/pakis, kerikil, dan pot trotoar.
 ## MultiMesh per sel 120 m, tanpa collider, tanpa bayangan.
 
-const CELL_SIZE: float = 120.0
+const CELL_SIZE: float = 80.0
 const GROUND_Y: float = 2.0
 const SEA_LEVEL: float = 0.0
 const CITY_LIMIT: float = 330.0
@@ -16,7 +16,7 @@ const KIND_FLOWER: int = 1
 const KIND_SHRUB: int = 2
 const KIND_PEBBLE: int = 3
 const KIND_POT: int = 4
-const RANGES: Array[float] = [155.0, 140.0, 210.0, 160.0, 155.0]
+const RANGES: Array[float] = [95.0, 85.0, 95.0, 70.0, 90.0]
 const NAMES: Array[String] = ["Grass", "Flower", "Shrub", "Pebble", "Pot"]
 
 # [pusat, ukuran grid, yaw], sama dengan RICE_FIELD_CLUSTERS.

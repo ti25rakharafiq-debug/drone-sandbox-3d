@@ -14,8 +14,8 @@ const CANDI: Vector2 = Vector2(-900.0, -850.0)
 const LAKE: Vector2 = Vector2(-816.0, 544.0)
 const CELL: float = 7.5
 const HALF_GRID: float = 435.0
-const RANGE_MOUNTAIN: float = 0.0
-const RANGE_FALL: float = 720.0
+const RANGE_MOUNTAIN: float = 270.0
+const RANGE_FALL: float = 270.0
 const RANGE_BANK: float = 270.0
 const STREAM: Array[Vector2] = [
 	Vector2(-1065, -975), Vector2(-1140, -760), Vector2(-1170, -480), Vector2(-1120, -180),
@@ -24,29 +24,20 @@ const STREAM: Array[Vector2] = [
 
 const FALL_SHADER: String = """
 shader_type spatial;
-render_mode unshaded, blend_mix, cull_disabled;
+render_mode unshaded, cull_back;
 uniform float speed = 1.6;
-uniform float opacity = 0.82;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-	vec2 i = floor(p);
-	vec2 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 void fragment() {
-	float n = noise(vec2(UV.x * 22.0, UV.y * 2.2 - TIME * speed * 3.0));
-	float n2 = noise(vec2(UV.x * 9.0 + 4.0, UV.y * 1.1 - TIME * speed * 1.8));
-	float foam = smoothstep(0.52, 0.85, n * 0.65 + n2 * 0.45);
-	float edge = smoothstep(0.0, 0.12, UV.x) * (1.0 - smoothstep(0.88, 1.0, UV.x));
-	ALBEDO = mix(vec3(0.20, 0.66, 0.72), vec3(0.94, 0.98, 1.0), foam);
-	ALPHA = mix(opacity * 0.8, 0.97, foam) * edge;
+	vec2 p = vec2(UV.x * 18.0, UV.y * 2.2 - TIME * speed * 3.0);
+	vec2 i = floor(p);
+	float n = mix(hash(i), hash(i + vec2(0.0, 1.0)), fract(p.y));
+	ALBEDO = mix(vec3(0.20, 0.66, 0.72), vec3(0.94, 0.98, 1.0), smoothstep(0.5, 0.85, n));
 }
 """
 
 const POOL_SHADER: String = """
 shader_type spatial;
-render_mode unshaded, blend_mix, cull_back;
+render_mode unshaded, cull_back;
 uniform vec2 impact = vec2(0.0, 0.0);
 varying vec2 local_pos;
 void vertex() {
@@ -54,15 +45,10 @@ void vertex() {
 }
 void fragment() {
 	float d = distance(local_pos, impact);
-	float ripple = sin(d * 1.1 - TIME * 4.0) * 0.5 + 0.5;
-	float fade = 1.0 - smoothstep(6.0, 30.0, d);
 	vec3 col = mix(vec3(0.04, 0.34, 0.40), vec3(0.14, 0.58, 0.60), smoothstep(10.0, 37.0, length(local_pos)));
-	col += vec3(0.12) * ripple * fade;
 	float ring = smoothstep(0.55, 0.95, sin(d * 1.7 - TIME * 5.0)) * (1.0 - smoothstep(4.0, 14.0, d));
-	float core = 1.0 - smoothstep(2.0, 7.0, d + sin(TIME * 7.0 + local_pos.x) * 0.8);
-	float foam = clamp(ring + core, 0.0, 1.0);
+	float foam = clamp(ring + 1.0 - smoothstep(2.0, 7.0, d), 0.0, 1.0);
 	ALBEDO = mix(col, vec3(0.93, 0.98, 1.0), foam);
-	ALPHA = mix(0.86, 0.97, foam);
 }
 """
 
@@ -71,6 +57,25 @@ var _terrain: Object = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _noise: FastNoiseLite = FastNoiseLite.new()
 var _vmat: StandardMaterial3D = null
+
+
+# Partikel CPU tetap disimulasikan walau di luar visibility_range, jadi dimatikan manual.
+class MistGate extends Timer:
+	var fx: CPUParticles3D = null
+
+	func _ready() -> void:
+		wait_time = 0.5
+		timeout.connect(_tick)
+		start()
+
+	func _tick() -> void:
+		if not is_instance_valid(fx):
+			return
+		var cam: Camera3D = get_viewport().get_camera_3d()
+		var near: bool = cam != null and cam.global_position.distance_to(fx.global_position) < 140.0
+		if fx.visible != near:
+			fx.visible = near
+			fx.process_mode = Node.PROCESS_MODE_INHERIT if near else Node.PROCESS_MODE_DISABLED
 
 
 func build(world_seed: int, terrain: Object) -> Node3D:
@@ -83,7 +88,7 @@ func build(world_seed: int, terrain: Object) -> Node3D:
 	_vmat.vertex_color_use_as_albedo = true
 	_vmat.vertex_color_is_srgb = true
 	_vmat.roughness = 0.95
-	_vmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_vmat.cull_mode = BaseMaterial3D.CULL_BACK
 
 	var root: Node3D = Node3D.new()
 	root.name = "WaterfallMountain"
@@ -184,51 +189,69 @@ func _build_mountain(root: Node3D) -> void:
 			heights[j * count + i] = h
 			hidden[j * count + i] = 1 if h <= _ground(x, z) - 1.0 else 0
 
-	var st: SurfaceTool = SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var faces: PackedVector3Array = PackedVector3Array()
-	for j in range(count - 1):
-		for i in range(count - 1):
-			var a: int = j * count + i
-			var b: int = a + 1
-			var c: int = a + count
-			var e: int = c + 1
-			if hidden[a] == 1 and hidden[b] == 1 and hidden[c] == 1 and hidden[e] == 1:
-				continue
-			for idx: int in [a, b, e, a, e, c]:
-				var gi: int = idx % count
-				var gj: int = int(idx / float(count))
-				var hl: float = heights[gj * count + maxi(gi - 1, 0)]
-				var hr: float = heights[gj * count + mini(gi + 1, count - 1)]
-				var hu: float = heights[maxi(gj - 1, 0) * count + gi]
-				var hd: float = heights[mini(gj + 1, count - 1) * count + gi]
-				var n: Vector3 = Vector3(hl - hr, CELL * 2.0, hu - hd).normalized()
-				var pos: Vector3 = Vector3(-HALF_GRID + float(gi) * CELL, heights[idx], -HALF_GRID + float(gj) * CELL)
-				var col: Color = Color(0.17, 0.34, 0.14)
-				if n.y < 0.72:
-					col = Color(0.36, 0.35, 0.33)
-				elif pos.y > 105.0:
-					col = Color(0.30, 0.40, 0.22)
-				col = col.darkened(0.12 * absf(sin(pos.x * 0.07) * cos(pos.z * 0.09)))
-				st.set_color(col)
-				st.set_normal(n)
-				st.add_vertex(pos)
-				faces.append(pos)
+	var mountain: Node3D = Node3D.new()
+	mountain.name = "Mountain"
+	mountain.position = Vector3(CENTER.x, 0.0, CENTER.y)
+	root.add_child(mountain)
+	for cj in range(0, count - 1, 16):
+		for ci in range(0, count - 1, 16):
+			var mid: Vector3 = Vector3(-HALF_GRID + float(ci + 8) * CELL, 0.0, -HALF_GRID + float(cj + 8) * CELL)
+			var st: SurfaceTool = SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var used: int = 0
+			for j in range(cj, mini(cj + 16, count - 1)):
+				for i in range(ci, mini(ci + 16, count - 1)):
+					var a: int = j * count + i
+					var b: int = a + 1
+					var c: int = a + count
+					var e: int = c + 1
+					if hidden[a] == 1 and hidden[b] == 1 and hidden[c] == 1 and hidden[e] == 1:
+						continue
+					for idx: int in [a, b, e, a, e, c]:
+						var gi: int = idx % count
+						var gj: int = int(idx / float(count))
+						var hl: float = heights[gj * count + maxi(gi - 1, 0)]
+						var hr: float = heights[gj * count + mini(gi + 1, count - 1)]
+						var hu: float = heights[maxi(gj - 1, 0) * count + gi]
+						var hd: float = heights[mini(gj + 1, count - 1) * count + gi]
+						var n: Vector3 = Vector3(hl - hr, CELL * 2.0, hu - hd).normalized()
+						var pos: Vector3 = Vector3(-HALF_GRID + float(gi) * CELL, heights[idx], -HALF_GRID + float(gj) * CELL)
+						var col: Color = Color(0.17, 0.34, 0.14)
+						if n.y < 0.72:
+							col = Color(0.36, 0.35, 0.33)
+						elif pos.y > 105.0:
+							col = Color(0.30, 0.40, 0.22)
+						col = col.darkened(0.12 * absf(sin(pos.x * 0.07) * cos(pos.z * 0.09)))
+						st.set_color(col)
+						st.set_normal(n)
+						st.add_vertex(pos - mid)
+						used += 1
+			if used > 0:
+				_add_mesh(mountain, "Chunk_%d_%d" % [ci, cj], st.commit(), _vmat, mid, RANGE_MOUNTAIN)
 
-	var mi: MeshInstance3D = MeshInstance3D.new()
-	mi.name = "Mountain"
-	mi.mesh = st.commit()
-	mi.material_override = _vmat
-	mi.position = Vector3(CENTER.x, 0.0, CENTER.y)
-	mi.visibility_range_end = RANGE_MOUNTAIN
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(mi)
+	# Kolisi: blok 2x2 yang nyaris datar memakai satu quad, tebing tetap halus.
+	var faces: PackedVector3Array = PackedVector3Array()
+	for j in range(0, count - 1, 2):
+		for i in range(0, count - 1, 2):
+			var step: int = 2 if _is_flat(heights, count, i, j) else 1
+			for sj in range(j, j + 2, step):
+				for si in range(i, i + 2, step):
+					var a: int = sj * count + si
+					var b: int = a + step
+					var c: int = a + step * count
+					var e: int = c + step
+					if step == 1 and hidden[a] == 1 and hidden[b] == 1 and hidden[c] == 1 and hidden[e] == 1:
+						continue
+					if hidden[a] == 1 and hidden[b] == 1 and hidden[c] == 1 and hidden[e] == 1 and hidden[a + count + 1] == 1:
+						continue
+					for idx: int in [a, b, e, a, e, c]:
+						faces.append(Vector3(-HALF_GRID + float(idx % count) * CELL, heights[idx], -HALF_GRID + float(int(idx / float(count))) * CELL))
 
 	var body: StaticBody3D = StaticBody3D.new()
 	body.name = "MountainBody"
 	body.collision_layer = 1
 	body.collision_mask = 0
-	body.position = mi.position
+	body.position = mountain.position
 	var shape: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
 	shape.backface_collision = true
 	shape.set_faces(faces)
@@ -236,6 +259,20 @@ func _build_mountain(root: Node3D) -> void:
 	cs.shape = shape
 	body.add_child(cs)
 	root.add_child(body)
+
+
+func _is_flat(h: PackedFloat32Array, count: int, i: int, j: int) -> bool:
+	var a: int = j * count + i
+	var h00: float = h[a]
+	var h20: float = h[a + 2]
+	var h02: float = h[a + count * 2]
+	var h22: float = h[a + count * 2 + 2]
+	var err: float = absf(h[a + 1] - (h00 + h20) * 0.5)
+	err = maxf(err, absf(h[a + count * 2 + 1] - (h02 + h22) * 0.5))
+	err = maxf(err, absf(h[a + count] - (h00 + h02) * 0.5))
+	err = maxf(err, absf(h[a + count + 2] - (h20 + h22) * 0.5))
+	err = maxf(err, absf(h[a + count + 1] - (h00 + h22) * 0.5))
+	return err <= 0.8
 
 
 # Batu low-poly (ikosahedron bergerigi) ditambahkan ke SurfaceTool.
@@ -344,10 +381,10 @@ func _shader_mat(code: String) -> ShaderMaterial:
 
 
 func _ribbon(st: SurfaceTool, a: Vector3, b: Vector3, side_a: Vector3, side_b: Vector3, va: float, vb: float) -> void:
-	var pts: Array[Vector3] = [a - side_a, a + side_a, b - side_b, a + side_a, b + side_b, b - side_b]
+	var pts: Array[Vector3] = [a - side_a, b - side_b, a + side_a, a + side_a, b - side_b, b + side_b]
 	var uvs: Array[Vector2] = [
-		Vector2(0, va), Vector2(1, va), Vector2(0, vb),
-		Vector2(1, va), Vector2(1, vb), Vector2(0, vb)
+		Vector2(0, va), Vector2(0, vb), Vector2(1, va),
+		Vector2(1, va), Vector2(0, vb), Vector2(1, vb)
 	]
 	for i in range(6):
 		st.set_uv(uvs[i])
@@ -364,7 +401,7 @@ func _build_falls(root: Node3D) -> void:
 		[246.0, 51.0, 257.0, 50.0, 9.0, 8.0],
 		[257.0, 50.0, 285.0, POOL_Y + 0.2, 8.0, 12.0]
 	]
-	for layer in range(2):
+	for layer in range(1):
 		var st: SurfaceTool = SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var along: float = 0.0
@@ -394,7 +431,6 @@ func _build_falls(root: Node3D) -> void:
 				prev_v = along
 		var mat: ShaderMaterial = _shader_mat(FALL_SHADER)
 		mat.set_shader_parameter("speed", 1.6 + float(layer) * 0.7)
-		mat.set_shader_parameter("opacity", 0.86 - float(layer) * 0.3)
 		_add_mesh(root, "Curug%d" % layer, st.commit(), mat, origin, RANGE_FALL)
 
 
@@ -451,15 +487,19 @@ func _build_mist(root: Node3D) -> void:
 	fx.color = Color(0.88, 0.95, 1.0, 0.45)
 	var w: Vector2 = _world(285.0, 0.0)
 	fx.position = Vector3(w.x, POOL_Y + 1.0, w.y)
-	fx.visibility_range_end = 240.0
+	fx.visibility_range_end = 140.0
 	fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fx.visible = false
+	fx.process_mode = Node.PROCESS_MODE_DISABLED
 	root.add_child(fx)
+	var gate: MistGate = MistGate.new()
+	gate.fx = fx
+	root.add_child(gate)
 
 
 func _build_stream(root: Node3D) -> void:
 	var mat: ShaderMaterial = _shader_mat(FALL_SHADER)
 	mat.set_shader_parameter("speed", 0.45)
-	mat.set_shader_parameter("opacity", 0.8)
 	var pts: Array[Vector2] = []
 	for s in range(STREAM.size() - 1):
 		var steps: int = maxi(1, ceili(STREAM[s].distance_to(STREAM[s + 1]) / 6.0))
@@ -487,7 +527,7 @@ func _build_stream(root: Node3D) -> void:
 			along += len_ab
 			used += 1
 		if used > 0:
-			_add_mesh(root, "Stream%d" % chunk, st.commit(), mat, origin, 500.0)
+			_add_mesh(root, "Stream%d" % chunk, st.commit(), mat, origin, RANGE_BANK)
 		chunk += 1
 		i0 = i1
 
@@ -557,8 +597,8 @@ func _build_banks(root: Node3D) -> void:
 				if _distance_to_stream(tp) < 10.0:
 					continue
 				trees.append(_xform(Vector3(tp.x, _ground(tp.x, tp.y) - 0.3, tp.y) - origin, _rng.randf_range(0.7, 1.35)))
-		_add_multi(root, "BankRocks%d" % s, rock, rocks, origin, RANGE_BANK + 150.0)
-		_add_multi(root, "BankTrees%d" % s, tree, trees, origin, RANGE_BANK + 150.0)
+		_add_multi(root, "BankRocks%d" % s, rock, rocks, origin, RANGE_BANK)
+		_add_multi(root, "BankTrees%d" % s, tree, trees, origin, RANGE_BANK)
 
 
 func _distance_to_stream(p: Vector2) -> float:
@@ -570,8 +610,7 @@ func _distance_to_stream(p: Vector2) -> float:
 
 
 func _build_mountain_forest(root: Node3D) -> void:
-	var trees: Array[Transform3D] = []
-	var origin: Vector3 = Vector3(CENTER.x, 0.0, CENTER.y)
+	var cells: Dictionary = {}
 	for k in range(900):
 		var ang: float = _rng.randf() * TAU
 		var p: Vector2 = CENTER + Vector2(cos(ang), sin(ang)) * sqrt(_rng.randf()) * (RADIUS - 25.0)
@@ -581,5 +620,14 @@ func _build_mountain_forest(root: Node3D) -> void:
 		if p.distance_to(POOL) < 85.0 or _distance_to_stream(p) < 14.0:
 			continue
 		var h: float = _mountain_height(p.x, p.y)
-		trees.append(_xform(Vector3(p.x, h - 1.2, p.y) - origin, _rng.randf_range(0.8, 1.4)))
-	_add_multi(root, "MountainTrees", _tree_mesh(), trees, origin, 720.0)
+		var key: Vector2i = Vector2i(floori(p.x / 120.0), floori(p.y / 120.0))
+		if not cells.has(key):
+			var fresh: Array[Transform3D] = []
+			cells[key] = fresh
+		var list: Array[Transform3D] = cells[key]
+		var origin: Vector3 = Vector3((key.x + 0.5) * 120.0, 0.0, (key.y + 0.5) * 120.0)
+		list.append(_xform(Vector3(p.x, h - 1.2, p.y) - origin, _rng.randf_range(0.8, 1.4)))
+	var mesh: ArrayMesh = _tree_mesh()
+	for key: Vector2i in cells:
+		var items: Array[Transform3D] = cells[key]
+		_add_multi(root, "MountainTrees_%d_%d" % [key.x, key.y], mesh, items, Vector3((key.x + 0.5) * 120.0, 0.0, (key.y + 0.5) * 120.0), RANGE_BANK)

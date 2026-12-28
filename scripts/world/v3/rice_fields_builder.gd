@@ -9,9 +9,9 @@ const SKIRT: float = 2.0
 const SOIL_LIFT: float = 0.08
 const BUND_WIDTH: float = 0.9
 const BUND_RISE: float = 0.34
-const LAND_RANGE: float = 280.0
-const CLUMP_RANGE: float = 180.0
-const SAUNG_RANGE: float = 280.0
+const LAND_RANGE: float = 185.0
+const CLUMP_RANGE: float = 95.0
+const SAUNG_RANGE: float = 95.0
 
 const PHASE_PLOW: int = 0
 const PHASE_SEEDLING: int = 1

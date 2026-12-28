@@ -8,8 +8,8 @@ const BIOME_PATH: String = "res://scripts/world/biome_layout.gd"
 const GROUND_Y: float = 2.0
 const PLINTH_DEPTH: float = 2.5
 const CITY_LIMIT: float = 330.0
-const VIS_END: float = 400.0
-const VIS_MARGIN: float = 40.0
+const VIS_END: float = 175.0
+const VIS_MARGIN: float = 10.0
 
 const FALLBACK_SITES: Array = [
 	{"type": "masjid", "pos": Vector2(-200.0, -200.0), "zone": "city"},
@@ -219,7 +219,7 @@ func _add_mesh(parent: Node3D, node_name: String, solid: MeshData, glow: MeshDat
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.name = node_name
 	mi.mesh = mesh
-	mi.visibility_range_end = VIS_END
+	mi.visibility_range_end = VIS_END if shadow else 85.0
 	mi.visibility_range_end_margin = VIS_MARGIN
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)

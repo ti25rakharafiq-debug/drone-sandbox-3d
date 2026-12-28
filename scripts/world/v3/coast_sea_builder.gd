@@ -10,26 +10,18 @@ const HARBOR: Vector2 = Vector2(-780.0, 1235.0)
 
 const SEA_SHADER: String = """
 shader_type spatial;
-render_mode blend_mix, cull_back;
+render_mode cull_back;
 varying vec3 wpos;
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	VERTEX.y += sin(wpos.x * 0.009 + TIME * 0.9) * 0.12 + sin(wpos.z * 0.02 - TIME * 1.1) * 0.10;
 }
 void fragment() {
-	float a = cos(dot(wpos.xz, vec2(0.11, 0.07)) + TIME * 1.3);
-	float b = a * 0.5;
-	NORMAL = normalize((VIEW_MATRIX * vec4(normalize(vec3(a * 0.07, 1.0, b * 0.07)), 0.0)).xyz);
 	float deep = smoothstep(1260.0, 1360.0, wpos.z);
-	vec3 col = mix(vec3(0.10, 0.66, 0.64), vec3(0.02, 0.18, 0.40), deep);
 	float wobble = sin(wpos.x * 0.023 - TIME * 0.5) * 6.0;
-	float foam_a = 1.0 - smoothstep(1.5, 5.0, abs(wpos.z - 1236.0 - wobble));
-	float foam_b = 1.0 - smoothstep(0.5, 2.5, abs(wpos.z - 1250.0 - wobble - sin(TIME * 0.9) * 6.0));
-	float foam = clamp(foam_a + foam_b * 0.6, 0.0, 1.0);
-	ALBEDO = mix(col, vec3(0.90, 0.96, 0.97), foam);
-	ALPHA = max(mix(0.72, 0.95, deep), foam * 0.95);
-	ROUGHNESS = 0.12;
-	METALLIC = 0.1;
+	float foam = 1.0 - smoothstep(1.5, 5.0, abs(wpos.z - 1236.0 - wobble));
+	ALBEDO = mix(mix(vec3(0.10, 0.66, 0.64), vec3(0.02, 0.18, 0.40), deep), vec3(0.90, 0.96, 0.97), foam);
+	ROUGHNESS = 0.2;
 }
 """
 
@@ -101,7 +93,7 @@ func _collider(root: Node3D, shape: Shape3D, pos: Vector3) -> void:
 func _box(root: Node3D, size: Vector3, pos: Vector3, color: Color, solid: bool) -> void:
 	var mesh: BoxMesh = BoxMesh.new()
 	mesh.size = size
-	_mesh(root, mesh, _mat(color), pos, 420.0)
+	_mesh(root, mesh, _mat(color), pos, 285.0)
 	if solid:
 		var shape: BoxShape3D = BoxShape3D.new()
 		shape.size = size
@@ -120,15 +112,19 @@ func _cylinder(root: Node3D, bottom: float, top: float, height: float, pos: Vect
 
 func _build_sea(root: Node3D) -> void:
 	var mesh: PlaneMesh = PlaneMesh.new()
-	mesh.size = Vector2(HALF_X * 2.0, Z_END - Z_START)
-	mesh.subdivide_width = 23
-	mesh.subdivide_depth = 11
+	var depth: float = (Z_END - Z_START) * 0.5
+	mesh.size = Vector2(300.0, depth)
+	mesh.subdivide_width = 1
+	mesh.subdivide_depth = 5
 	var shader: Shader = Shader.new()
 	shader.code = SEA_SHADER
 	var mat: ShaderMaterial = ShaderMaterial.new()
 	mat.shader = shader
-	var sea: MeshInstance3D = _mesh(root, mesh, mat, Vector3(0.0, SEA_LEVEL, (Z_START + Z_END) * 0.5), 0.0)
-	sea.name = "Sea"
+	# Petak 300 m berbagi mesh dan material agar bisa di-cull per jarak.
+	for i in range(int(HALF_X * 2.0 / 300.0)):
+		for j in range(2):
+			var pos: Vector3 = Vector3(-HALF_X + (i + 0.5) * 300.0, SEA_LEVEL, Z_START + (j + 0.5) * depth)
+			_mesh(root, mesh, mat, pos, 285.0).name = "Sea_%d_%d" % [i, j]
 
 
 func _build_harbor(root: Node3D) -> void:
@@ -156,7 +152,7 @@ func _build_harbor(root: Node3D) -> void:
 	_box(root, Vector3(18.0, 7.0, 12.0), Vector3(wx, gy + 3.5, wz), Color(0.72, 0.66, 0.55), true)
 	var roof: PrismMesh = PrismMesh.new()
 	roof.size = Vector3(13.0, 3.5, 19.0)
-	var cap: MeshInstance3D = _mesh(root, roof, _mat(Color(0.55, 0.22, 0.16)), Vector3(wx, gy + 8.75, wz), 420.0)
+	var cap: MeshInstance3D = _mesh(root, roof, _mat(Color(0.55, 0.22, 0.16)), Vector3(wx, gy + 8.75, wz), 285.0)
 	cap.rotation.y = PI * 0.5
 	var roof_shape: BoxShape3D = BoxShape3D.new()
 	roof_shape.size = Vector3(19.0, 1.8, 9.0)
@@ -168,14 +164,14 @@ func _build_lighthouse(root: Node3D) -> void:
 	var x: float = -722.0
 	var z: float = 1226.0
 	var y: float = _ground(x, z)
-	_cylinder(root, 6.0, 5.5, 2.0, Vector3(x, y + 1.0, z), _mat(Color(0.52, 0.52, 0.50)), 700.0)
+	_cylinder(root, 6.0, 5.5, 2.0, Vector3(x, y + 1.0, z), _mat(Color(0.52, 0.52, 0.50)), 280.0)
 	for i in range(5):
 		var color: Color = Color(0.82, 0.12, 0.10) if i % 2 == 0 else Color(0.94, 0.93, 0.89)
 		var r0: float = 3.8 - float(i) * 0.35
-		_cylinder(root, r0, r0 - 0.35, 5.0, Vector3(x, y + 4.5 + float(i) * 5.0, z), _mat(color), 700.0)
-	_cylinder(root, 3.2, 3.2, 0.5, Vector3(x, y + 27.25, z), _mat(Color(0.15, 0.15, 0.16)), 700.0)
-	_cylinder(root, 1.6, 1.6, 2.6, Vector3(x, y + 28.8, z), _mat(Color(1.0, 0.88, 0.45), 2.5), 700.0)
-	_cylinder(root, 2.4, 0.2, 1.8, Vector3(x, y + 31.0, z), _mat(Color(0.72, 0.10, 0.09)), 700.0)
+		_cylinder(root, r0, r0 - 0.35, 5.0, Vector3(x, y + 4.5 + float(i) * 5.0, z), _mat(color), 280.0)
+	_cylinder(root, 3.2, 3.2, 0.5, Vector3(x, y + 27.25, z), _mat(Color(0.15, 0.15, 0.16)), 280.0)
+	_cylinder(root, 1.6, 1.6, 2.6, Vector3(x, y + 28.8, z), _mat(Color(1.0, 0.88, 0.45), 2.5), 280.0)
+	_cylinder(root, 2.4, 0.2, 1.8, Vector3(x, y + 31.0, z), _mat(Color(0.72, 0.10, 0.09)), 280.0)
 	var shape: CylinderShape3D = CylinderShape3D.new()
 	shape.radius = 3.8
 	shape.height = 32.0
@@ -195,7 +191,7 @@ func _multi(root: Node3D, mesh: Mesh, mat: Material, items: Array[Transform3D], 
 	node.multimesh = mm
 	node.material_override = mat
 	node.position = origin
-	node.visibility_range_end = 460.0
+	node.visibility_range_end = 285.0
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(node)
 
@@ -210,12 +206,12 @@ func _build_rocks(root: Node3D) -> void:
 	rock.height = 2.0
 	rock.radial_segments = 6
 	rock.rings = 3
-	for chunk in range(6):
-		var cx: float = -1500.0 + float(chunk) * 600.0
+	for chunk in range(12):
+		var cx: float = -1650.0 + float(chunk) * 300.0
 		var origin: Vector3 = Vector3(cx, 0.0, 1268.0)
 		var items: Array[Transform3D] = []
-		for i in range(45):
-			var x: float = cx + _rng.randf_range(-300.0, 300.0)
+		for i in range(22):
+			var x: float = cx + _rng.randf_range(-150.0, 150.0)
 			var z: float = _rng.randf_range(1245.0, 1290.0)
 			if absf(x - _river_x(z)) < 38.0 or absf(x - HARBOR.x) < 65.0:
 				continue
@@ -232,13 +228,13 @@ func _build_buoys(root: Node3D) -> void:
 	buoy.height = 3.0
 	buoy.radial_segments = 8
 	buoy.rings = 1
-	for chunk in range(6):
-		var cx: float = -1500.0 + float(chunk) * 600.0
+	for chunk in range(12):
+		var cx: float = -1650.0 + float(chunk) * 300.0
 		var origin: Vector3 = Vector3(cx, 0.0, 1285.0)
 		var red: Array[Transform3D] = []
 		var white: Array[Transform3D] = []
-		for i in range(4):
-			var x: float = cx - 225.0 + float(i) * 150.0
+		for i in range(2):
+			var x: float = cx - 75.0 + float(i) * 150.0
 			if absf(x - HARBOR.x) < 45.0:
 				continue
 			var t: Transform3D = Transform3D(Basis.IDENTITY, Vector3(x, SEA_LEVEL + 1.1, 1285.0) - origin)
