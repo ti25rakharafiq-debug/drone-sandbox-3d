@@ -43,8 +43,10 @@ const BASE_WORLD_SIZE: float = 2048.0
 const DESERT_MARGIN: float = 20.0
 # Satu warna untuk horizon langit, horizon tanah, dan kabut agar tidak ada garis potong.
 const HORIZON_COLOR: Color = Color(0.50, 0.56, 0.64)
-const FOG_BEGIN: float = 135.0
-const FOG_END: float = 340.0
+const FOG_BEGIN: float = 115.0
+const FOG_END: float = 275.0
+# Zona disembunyikan bila jarak horizontal kamera ke isinya melebihi nilai ini.
+const ZONE_HIDE_DIST: float = 285.0
 const MANAGERS: Dictionary = {
     "traffic": "res://scripts/entities/traffic_manager.gd",
     "npc": "res://scripts/entities/npc_crowd_manager.gd",
@@ -68,6 +70,11 @@ var _v3_flags: Dictionary = {}
 # Menahan referensi builder v3 (RefCounted) selama dunia hidup.
 var _v3_builders: Array = []
 var _hlod_queue: Array = []
+# Container visual per zona: {"node": Node3D, "rect": Rect2}.
+var _zones: Array[Dictionary] = []
+var _zone_timer: float = 0.0
+var _zone_scan_timer: float = 0.0
+var _zone_scan_index: int = 0
 
 
 func _ready() -> void:
@@ -114,6 +121,7 @@ func build_world(zone_id: String = "city", seed_val: int = 20261226) -> Dictiona
     _wm_net_tick()
     _build_v3_modules()
     _setup_hlod(city_data)
+    _setup_zones()
     _data = _make_world_data(city_data, forest)
     _spawn_fighter_jets()
     _spawn_managers()
@@ -135,6 +143,8 @@ func reset_world() -> void:
     _managers.clear()
     _v3_builders.clear()
     _hlod_queue.clear()
+    _zones.clear()
+    _zone_scan_index = 0
     if is_instance_valid(_root):
         remove_child(_root)
         _root.queue_free()
@@ -459,6 +469,79 @@ func _setup_hlod(city_data: Dictionary) -> void:
     hlod.call("finalize")
 
 
+# --- Hibernasi visual per zona. Hanya visible container; collision tetap aktif. ---
+func _setup_zones() -> void:
+    if DisplayServer.get_name() == "headless":
+        return
+    for entry: Array in _hlod_queue:
+        var node: Node3D = entry[0] as Node3D
+        if node != null:
+            _zones.append({"node": node, "rect": _visual_rect(node)})
+
+
+# Luas XZ seluruh isi visual container, dihitung dari isinya (bukan tebakan koordinat).
+func _visual_rect(root: Node3D) -> Rect2:
+    var out: Rect2 = Rect2()
+    var first: bool = true
+    var stack: Array[Node] = [root]
+    while not stack.is_empty():
+        var node: Node = stack.pop_back()
+        stack.append_array(node.get_children())
+        var box: AABB = AABB()
+        if node is MeshInstance3D:
+            var mi: MeshInstance3D = node as MeshInstance3D
+            if mi.mesh == null or mi.mesh.get_surface_count() == 0:
+                continue
+            box = mi.global_transform * mi.get_aabb()
+        elif node is MultiMeshInstance3D:
+            var mmi: MultiMeshInstance3D = node as MultiMeshInstance3D
+            var mm: MultiMesh = mmi.multimesh
+            if mm == null or mm.mesh == null or mm.mesh.get_surface_count() == 0:
+                continue
+            box = mmi.global_transform * mmi.get_aabb()
+        else:
+            continue
+        var area: Rect2 = Rect2(box.position.x, box.position.z, box.size.x, box.size.z)
+        out = area if first else out.merge(area)
+        first = false
+    # Container tanpa mesh dianggap seluas dunia agar tidak pernah tersembunyi.
+    return Rect2(-1.0e6, -1.0e6, 2.0e6, 2.0e6) if first else out
+
+
+func _process(delta: float) -> void:
+    if _zones.is_empty():
+        return
+    var cam: Camera3D = get_viewport().get_camera_3d()
+    if cam == null:
+        return
+    var t0: int = Time.get_ticks_usec()
+    var pos: Vector3 = cam.global_position
+    var rig: Node = get_tree().get_first_node_in_group("camera_rig")
+    if rig != null and rig.has_method("get_cam_pos"):
+        pos = rig.call("get_cam_pos")
+    # Scatter menambah mesh bertahap: hitung ulang satu zona tiap 2 detik.
+    _zone_scan_timer += delta
+    if _zone_scan_timer >= 2.0:
+        _zone_scan_timer = 0.0
+        _zone_scan_index = (_zone_scan_index + 1) % _zones.size()
+        var item: Dictionary = _zones[_zone_scan_index]
+        if is_instance_valid(item["node"]):
+            item["rect"] = _visual_rect(item["node"])
+    _zone_timer += delta
+    if _zone_timer >= 0.2:
+        _zone_timer = 0.0
+        var p: Vector2 = Vector2(pos.x, pos.z)
+        for zone: Dictionary in _zones:
+            if not is_instance_valid(zone["node"]):
+                continue
+            var rect: Rect2 = zone["rect"]
+            var near: Vector2 = p.clamp(rect.position, rect.end)
+            (zone["node"] as Node3D).visible = p.distance_to(near) <= ZONE_HIDE_DIST
+    var pm: Dictionary = Engine.get_meta("perf_ms") if Engine.has_meta("perf_ms") else {}
+    pm["world"] = float(Time.get_ticks_usec() - t0) / 1000.0
+    Engine.set_meta("perf_ms", pm)
+
+
 func _spawn_fighter_jets() -> void:
     if not _v3_enabled("ENABLE_FIGHTER_JETS"):
         return
@@ -567,7 +650,7 @@ func _setup_environment() -> void:
     env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
     env.ambient_light_color = Color(0.62, 0.69, 0.82)
     env.ambient_light_sky_contribution = 0.35
-    env.ambient_light_energy = 0.48
+    env.ambient_light_energy = 0.50
     env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
     env.tonemap_exposure = 0.90
     env.tonemap_white = 6.0
@@ -581,11 +664,11 @@ func _setup_sun() -> void:
     var sun: DirectionalLight3D = DirectionalLight3D.new()
     sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
     sun.light_color = Color(1.0, 0.93, 0.82)
-    sun.light_energy = 0.90
+    sun.light_energy = 0.92
     sun.shadow_enabled = true
     # Satu split: paling ringan di iGPU, jarak pendek menjaga bayangan drone tajam.
     sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-    sun.directional_shadow_max_distance = 38.0
+    sun.directional_shadow_max_distance = 34.0
     sun.directional_shadow_fade_start = 0.85
     sun.shadow_bias = 0.06
     sun.shadow_normal_bias = 1.3

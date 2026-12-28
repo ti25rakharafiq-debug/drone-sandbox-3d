@@ -3,12 +3,13 @@ extends Node3D
 ## HLOD ala GTA: tier DETAIL dan PROXY dibuat sekali, setelah itu hanya toggle visible.
 ## Hanya node visual yang disentuh; body dan collision tidak pernah diubah.
 
-const CELL: float = 100.0
-const NEAR: float = 60.0
-const CONE_FAR: float = 155.0
-const CONE_DOT: float = 0.45
-const PROXY_FAR: float = 310.0
-const BACK_FAR: float = 175.0
+const CELL: float = 50.0
+const NEAR: float = 40.0
+const CONE_FAR: float = 135.0
+const CONE_DOT: float = 0.48
+const PROXY_FAR: float = 245.0
+const SIDE_FAR: float = 95.0
+const SIDE_DOT: float = -0.35
 const DEFAULT_COLOR: Color = Color(0.55, 0.50, 0.45)
 const STYLE_COLORS: Dictionary = {
     "glass": Color(0.20, 0.34, 0.46), "concrete": Color(0.52, 0.52, 0.51),
@@ -59,6 +60,7 @@ func finalize() -> void:
     mat.roughness = 1.0
     mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
     mat.disable_receive_shadows = true
+    mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
     var box: BoxMesh = BoxMesh.new()
     box.material = mat
     for c: Dictionary in _chunks.values():
@@ -113,16 +115,21 @@ func _world_xf(node: Node3D) -> Transform3D:
 func _add_visual(geo: GeometryInstance3D, make_proxy: bool) -> void:
     if not geo.visible:
         return
+    var mesh: Mesh = null
+    if geo is MeshInstance3D:
+        mesh = (geo as MeshInstance3D).mesh
+        if mesh == null or mesh.get_surface_count() == 0:
+            return
+    elif geo is MultiMeshInstance3D:
+        var mm: MultiMesh = (geo as MultiMeshInstance3D).multimesh
+        if mm == null or mm.mesh == null or mm.mesh.get_surface_count() == 0:
+            return
+        mesh = mm.mesh
     var box: AABB = _world_xf(geo) * geo.get_aabb()
     var span: float = maxf(box.size.x, box.size.z)
     # Jalan, lantai, dan mesh gabungan raksasa selalu tampil.
     if span > 220.0 or (box.size.y < 0.6 and span > 20.0):
         return
-    var mesh: Mesh = null
-    if geo is MeshInstance3D:
-        mesh = (geo as MeshInstance3D).mesh
-    elif geo is MultiMeshInstance3D and (geo as MultiMeshInstance3D).multimesh != null:
-        mesh = (geo as MultiMeshInstance3D).multimesh.mesh
     if mesh != null:
         var part: Vector3 = mesh.get_aabb().size
         if maxf(part.x, maxf(part.y, part.z)) < 4.0:
@@ -132,7 +139,7 @@ func _add_visual(geo: GeometryInstance3D, make_proxy: bool) -> void:
     c["detail"].append(geo)
     var center: Vector3 = c["center"]
     var reach: float = Vector2(mid.x - center.x, mid.z - center.z).length() + span * 0.5
-    c["radius"] = clampf(reach, c["radius"], 90.0)
+    c["radius"] = clampf(reach, c["radius"], 115.0)
     if make_proxy and geo is MeshInstance3D and box.size.y >= 3.0 and span >= 4.0 and span <= 30.0:
         var mat: Material = geo.material_override
         if mat == null and mesh != null and mesh.get_surface_count() > 0:
@@ -150,10 +157,22 @@ func _process(delta: float) -> void:
     var cam: Camera3D = get_viewport().get_camera_3d()
     if cam == null:
         return
+    var t0: int = Time.get_ticks_usec()
     _timer += delta
     var pos: Vector3 = cam.global_position
     var fwd: Vector3 = -cam.global_transform.basis.z
-    if _timer < 0.25 and pos.distance_squared_to(_last_pos) < 16.0 and fwd.dot(_last_fwd) >= 0.985:
+    var rig: Node = get_tree().get_first_node_in_group("camera_rig")
+    if rig != null and rig.has_method("get_cam_pos") and rig.has_method("get_cam_forward"):
+        pos = rig.call("get_cam_pos")
+        fwd = rig.call("get_cam_forward")
+    _update_tiers(pos, fwd)
+    var pm: Dictionary = Engine.get_meta("perf_ms") if Engine.has_meta("perf_ms") else {}
+    pm["hlod"] = float(Time.get_ticks_usec() - t0) / 1000.0
+    Engine.set_meta("perf_ms", pm)
+
+
+func _update_tiers(pos: Vector3, fwd: Vector3) -> void:
+    if _timer < 0.25 and pos.distance_squared_to(_last_pos) <= 9.0 and fwd.dot(_last_fwd) >= 0.990:
         return
     _timer = 0.0
     _last_pos = pos
@@ -170,7 +189,7 @@ func _process(delta: float) -> void:
         var state: int = 0
         if edge <= NEAR or (edge <= CONE_FAR and facing >= CONE_DOT):
             state = 1
-        elif has_proxy and edge <= PROXY_FAR and not (facing < 0.0 and edge > BACK_FAR):
+        elif has_proxy and edge <= PROXY_FAR and (edge <= SIDE_FAR or facing >= SIDE_DOT):
             state = 2
         if state == int(c["state"]):
             continue
