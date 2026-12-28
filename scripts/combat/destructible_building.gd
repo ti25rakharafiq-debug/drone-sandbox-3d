@@ -4,10 +4,10 @@ extends StaticBody3D
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
 const POINTS := 300
-const SEG_RANGE := 210.0
-const SEG_MARGIN := 35.0
-const DETAIL_RANGE := 110.0
-const DETAIL_MARGIN := 25.0
+const SEG_RANGE := 190.0
+const SEG_MARGIN := 20.0
+const DETAIL_RANGE := 95.0
+const DETAIL_MARGIN := 15.0
 const MAX_CRACKS := 12
 
 static var _glass_mat: StandardMaterial3D
@@ -38,6 +38,7 @@ var _scars: int = 0
 var _cracks: int = 0
 var _window_xforms: Array[Transform3D] = []
 var _windows_mm: MultiMesh
+var _intact: MeshInstance3D
 
 
 func _init() -> void:
@@ -108,6 +109,7 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 		_set_range(pole, DETAIL_RANGE, DETAIL_MARGIN)
 		roof.node.add_child(pole)
 	_build_window_mesh()
+	_build_intact_mesh()
 	total_hp = max_total_hp
 	destroyed = false
 	_scars = 0
@@ -169,11 +171,6 @@ func _add_roof(poly: PackedVector2Array, color: Color, hit_points: float) -> Seg
 			st.add_vertex(q[k])
 	var mesh := st.commit()
 	roof.node.mesh = mesh
-	var bounds := mesh.get_aabb()
-	var roof_box := BoxShape3D.new()
-	roof_box.size = bounds.size
-	roof.shape.shape = roof_box
-	roof.shape.position += bounds.get_center()
 	return roof
 
 
@@ -185,6 +182,7 @@ func _clear() -> void:
 	_segments.clear()
 	_window_xforms.clear()
 	_windows_mm = null
+	_intact = null
 	for c in get_children():
 		remove_child(c)
 		c.queue_free()
@@ -260,6 +258,48 @@ func _build_window_mesh() -> void:
 	add_child(mmi)
 
 
+# Gedung utuh digambar sebagai 1 mesh; segmen baru ditampilkan saat terkena hit.
+func _build_intact_mesh() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var tools := {}
+	for seg in _segments:
+		if seg.kind != "facade":
+			continue
+		if not tools.has(seg.color):
+			var fresh := SurfaceTool.new()
+			fresh.begin(Mesh.PRIMITIVE_TRIANGLES)
+			tools[seg.color] = fresh
+		var st: SurfaceTool = tools[seg.color]
+		st.append_from(seg.node.mesh, 0, seg.node.transform)
+	if tools.is_empty():
+		return
+	var mesh := ArrayMesh.new()
+	var index := 0
+	for color: Color in tools:
+		var tool_for_color: SurfaceTool = tools[color]
+		tool_for_color.commit(mesh)
+		mesh.surface_set_material(index, FX.make_mat(color))
+		index += 1
+	_intact = MeshInstance3D.new()
+	_intact.mesh = mesh
+	_intact.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(_intact, SEG_RANGE, SEG_MARGIN)
+	add_child(_intact)
+	for seg in _segments:
+		if seg.kind == "facade" or seg.kind == "core":
+			seg.node.visible = false
+
+
+func _reveal_segments() -> void:
+	if _intact == null:
+		return
+	_intact.queue_free()
+	_intact = null
+	for seg in _segments:
+		seg.node.visible = seg.alive
+
+
 # Ruang lokal segmen (dinding chamfer diputar 45 derajat)
 func _to_seg(p: Vector3, seg: Segment) -> Vector3:
 	return seg.basis.inverse() * (p - seg.center)
@@ -300,6 +340,7 @@ func _nearest_segment(p: Vector3, include_core: bool) -> Segment:
 func apply_drone_impact(damage: float, hit_pos: Vector3, impulse: Vector3, source_type: String) -> Dictionary:
 	if destroyed:
 		return {"hit": false, "destroyed": false, "entity_type": "building", "points": 0, "armor_zone": "none"}
+	_reveal_segments()
 	var p := to_local(hit_pos)
 	var remaining := maxf(0.0, damage) * (0.5 if _style == "bunker" else 1.0)
 	var zone := "none"
@@ -496,6 +537,7 @@ func _collapse() -> void:
 		remove_child(c)
 		c.queue_free()
 	_segments.clear()
+	_intact = null
 
 	var pile_h := minf(1.6, _size.y * 0.18)
 	for i in 18:

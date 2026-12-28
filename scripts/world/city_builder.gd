@@ -8,7 +8,7 @@ const GROUND_Y: float = 2.0
 const PARK_CENTER: Vector2 = Vector2(40.0, 40.0)
 const CHUNK_SIZE: float = 160.0
 const LOT_SIZE: float = 26.0
-const BUILDING_RANGE: float = 420.0
+const BUILDING_RANGE: float = 340.0
 const BILLBOARD_RANGE: float = 280.0
 const HOUSE_RANGE: float = 380.0
 const CITY_LIMIT: float = 330.0
@@ -50,6 +50,7 @@ const EMPTY_LOTS: Array[Vector4i] = [
 
 const WINDOW_SHADER: String = """
 shader_type spatial;
+render_mode diffuse_lambert, specular_disabled;
 uniform vec3 facade : source_color;
 uniform vec3 glass : source_color;
 uniform float ground_y = 2.0;
@@ -64,24 +65,21 @@ void vertex() {
 }
 void fragment() {
 	vec2 f = fract(cell_pos);
-		float shop = step(cell_pos.y, 1.0);
-	vec2 lo = vec2(0.18, mix(0.24, 0.09, shop));
-	vec2 hi = vec2(0.82, 0.80);
-	vec2 w = step(lo, f) * step(f, hi);
+	float shop = step(cell_pos.y, 1.0);
+	vec2 w = step(vec2(0.18, 0.22), f) * step(f, vec2(0.82, 0.80));
 	float win = w.x * w.y * side;
 	vec2 id = floor(cell_pos);
-	float rnd = fract(id.x * 0.381 + id.y * 0.627 + id.x * id.y * 0.173);
-	float lit = max(step(0.72, rnd), shop);
-	float band = (1.0 - step(0.07, f.y)) * side;
-	vec3 wall = facade * (1.0 - 0.3 * band) * mix(0.45, 1.0, side);
-	ALBEDO = mix(wall, glass + vec3(0.04, 0.07, 0.10) * f.y, win);
-	EMISSION = vec3(1.0, 0.82, 0.48) * (win * lit * mix(0.30, 0.18, shop));
-	ROUGHNESS = mix(0.9, 0.18, win);
+	float lit = max(step(0.72, fract(id.x * 0.381 + id.y * 0.627)), shop);
+	ALBEDO = mix(facade * mix(0.45, 1.0, side), glass, win);
+	EMISSION = vec3(0.26, 0.21, 0.12) * (win * lit);
+	ROUGHNESS = 0.9;
 }
 """
 
 var _mats: Dictionary = {}
 var _boxes: Dictionary = {}
+var _park_trunks: Array[Transform3D] = []
+var _park_crowns: Array[Transform3D] = []
 var _biome: Script
 var _biome_funcs: Dictionary = {}
 var _flags: Script
@@ -113,6 +111,8 @@ func build(world_seed: int, terrain: TerrainChunkBuilder = null) -> Dictionary:
 	_house_hash.clear()
 	_road_tools.clear()
 	_chunk_bodies.clear()
+	_park_trunks.clear()
+	_park_crowns.clear()
 	_streets.clear()
 	_street_widths.clear()
 	_terrain = terrain if terrain != null else TerrainChunkBuilder.new()
@@ -127,6 +127,8 @@ func build(world_seed: int, terrain: TerrainChunkBuilder = null) -> Dictionary:
 	_build_roads(root)
 	_build_crosswalks(root)
 	_build_blocks(root, rng, slots, sidewalks, spots, parks)
+	_multimesh(root, _box_mesh(Vector3(0.5, 3.0, 0.5), _mat(Color(0.35, 0.22, 0.12))), _park_trunks, 160.0, false)
+	_multimesh(root, _tree_mesh(false), _park_crowns, 170.0, false)
 	_build_lamps(root)
 	_build_street_props(root, rng)
 	_build_highways(root)
@@ -567,8 +569,8 @@ func _build_blocks(root: Node3D, rng: RandomNumberGenerator, slots: Array, sidew
 				curb_poly = _clip(curb_poly, quad, cut - 10.0)
 				walk_poly = _clip(walk_poly, quad, cut - 11.0)
 				loop = _clip(loop, quad, cut - 12.5)
-			_mesh_node(root, _prism(curb_poly, 0.1, curb, curb), Vector3(cx, GROUND_Y + 0.01, cz), 0.0, false)
-			_mesh_node(root, _prism(walk_poly, 0.12, walk, walk), Vector3(cx, GROUND_Y + 0.03, cz), 0.0, false)
+			_merge_flat(_prism(curb_poly, 0.1, curb, curb), Vector3(cx, GROUND_Y + 0.01, cz), "curb")
+			_merge_flat(_prism(walk_poly, 0.12, walk, walk), Vector3(cx, GROUND_Y + 0.03, cz), "walk")
 			for i in range(loop.size()):
 				var a: Vector2 = loop[i]
 				var b: Vector2 = loop[(i + 1) % loop.size()]
@@ -666,7 +668,7 @@ func _add_building(root: Node3D, base: Vector3, w: float, d: float, height: floa
 		outline = PackedVector2Array([Vector2(-narrow, -hz), Vector2(narrow, -hz), Vector2(hx, hz), Vector2(-hx, hz)])
 		zones = [Rect2(-narrow, -hz, narrow * 2.0, d)]
 
-	_mesh_node(body, _prism(outline, height, facade, _mat(Color(0.22, 0.22, 0.23))), Vector3.ZERO, BUILDING_RANGE)
+	_mesh_node(body, _prism(outline, height, facade, _mat(Color(0.22, 0.22, 0.23))), Vector3.ZERO, BUILDING_RANGE, height >= 28.0)
 	var size: Vector3 = Vector3(w, height, d)
 	if kind == 2:
 		var lo: Vector2 = outline[0]
@@ -717,7 +719,7 @@ func _add_parapet(body: StaticBody3D, outline: PackedVector2Array, top: float) -
 		rim.append_from(_box_mesh(Vector3(d.length() + 0.4, 1.1, 0.5), null), 0, Transform3D(turn, Vector3(mid.x, 0.55, mid.y)))
 	var mesh: ArrayMesh = rim.commit()
 	mesh.surface_set_material(0, _mat(Color(0.34, 0.30, 0.28)))
-	_mesh_node(body, mesh, Vector3(0.0, top, 0.0), BUILDING_RANGE)
+	_mesh_node(body, mesh, Vector3(0.0, top, 0.0), 150.0, false)
 
 
 # Penthouse bertingkat + antena untuk menara, unit AC untuk sisanya.
@@ -729,10 +731,10 @@ func _add_roof(body: StaticBody3D, zones: Array[Rect2], height: float, rng: Rand
 		var mid: Vector2 = main.get_center()
 		var pos: Vector3 = Vector3(mid.x, top + tier.y * 0.5 + 0.1, mid.y)
 		var outline: PackedVector2Array = _chamfer_outline(tier.x * 0.5, tier.z * 0.5, minf(tier.x, tier.z) * 0.18)
-		_mesh_node(body, _prism(outline, tier.y, facade, _mat(Color(0.30, 0.31, 0.33))), pos, BUILDING_RANGE)
+		_mesh_node(body, _prism(outline, tier.y, facade, _mat(Color(0.30, 0.31, 0.33))), pos, BUILDING_RANGE, false)
 		_box_shape(body, pos, tier)
-		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 4.0, 0.0), Vector3(0.25, 8.0, 0.25), _mat(Color(0.18, 0.18, 0.2)), 420.0, false)
-		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 8.2, 0.0), Vector3(0.5, 0.4, 0.5), _mat(Color(1.0, 0.15, 0.1), 1.5), 420.0, false)
+		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 4.0, 0.0), Vector3(0.25, 8.0, 0.25), _mat(Color(0.18, 0.18, 0.2)), 130.0, false)
+		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 8.2, 0.0), Vector3(0.5, 0.4, 0.5), _mat(Color(1.0, 0.15, 0.1), 1.5), 130.0, false)
 		return
 	var units: SurfaceTool = SurfaceTool.new()
 	for i in range(rng.randi_range(2, 4)):
@@ -743,7 +745,7 @@ func _add_roof(body: StaticBody3D, zones: Array[Rect2], height: float, rng: Rand
 		units.append_from(_box_mesh(Vector3(0.4, 1.8, 0.4), null), 0, Transform3D(Basis(), p + Vector3(unit.x * 0.5 + 0.3, 0.9 - unit.y * 0.5, 0.0)))
 	var mesh: ArrayMesh = units.commit()
 	mesh.surface_set_material(0, _mat(Color(0.48, 0.50, 0.52)))
-	_mesh_node(body, mesh, Vector3(0.0, top, 0.0), 420.0, false)
+	_mesh_node(body, mesh, Vector3(0.0, top, 0.0), 130.0, false)
 
 
 func _add_helipad(body: StaticBody3D, size: Vector3) -> void:
@@ -755,7 +757,7 @@ func _add_helipad(body: StaticBody3D, size: Vector3) -> void:
 	pad.radial_segments = 24
 	pad.rings = 1
 	pad.material = _mat(Color(0.18, 0.19, 0.20))
-	_mesh_node(body, pad, Vector3(0.0, top + 0.15, 0.0), BUILDING_RANGE)
+	_mesh_node(body, pad, Vector3(0.0, top + 0.15, 0.0), BUILDING_RANGE, false)
 	var yellow: StandardMaterial3D = _mat(Color(1.0, 0.82, 0.1), 0.4)
 	for ox: float in [-2.5, 2.5]:
 		_box(body, Vector3(ox, top + 0.355, 0.0), Vector3(1.0, 0.05, 7.0), yellow, BUILDING_RANGE, false)
@@ -791,9 +793,10 @@ func _add_billboard(body: StaticBody3D, size: Vector3, index: int) -> void:
 
 # ---------- Taman ----------
 func _add_tree(root: Node3D, pos: Vector3, yaw: float) -> void:
-	_solid(root, pos + Vector3(0.0, 1.5, 0.0), Vector3(0.5, 3.0, 0.5), _mat(Color(0.35, 0.22, 0.12)), 320.0, false)
-	var mi: MeshInstance3D = _mesh_node(root, _tree_mesh(false), pos + Vector3(0.0, 4.0, 0.0), 320.0, false)
-	mi.rotation.y = yaw
+	var at: Vector3 = pos + Vector3(0.0, 1.5, 0.0)
+	_box_shape(_chunk_body(root, pos.x, pos.z), at, Vector3(0.5, 3.0, 0.5))
+	_park_trunks.append(Transform3D(Basis(), at))
+	_park_crowns.append(Transform3D(Basis(Vector3.UP, yaw), pos + Vector3(0.0, 4.0, 0.0)))
 
 
 func _pocket_park(root: Node3D, base: Vector3, rng: RandomNumberGenerator, parks: Array) -> void:
@@ -913,9 +916,8 @@ func _build_street_props(root: Node3D, rng: RandomNumberGenerator) -> void:
 	var bins: Array[Transform3D] = []
 	var pots: Array[Transform3D] = []
 	var blooms: Array[Transform3D] = []
-	var tree_shape: CylinderShape3D = CylinderShape3D.new()
-	tree_shape.radius = 0.8
-	tree_shape.height = 5.0
+	var tree_shape: BoxShape3D = BoxShape3D.new()
+	tree_shape.size = Vector3(1.4, 5.0, 1.4)
 	for bx in range(BLOCK_COUNT):
 		for bz in range(BLOCK_COUNT):
 			var c: Vector3 = Vector3(BLOCK_START + bx * 80.0, GROUND_Y, BLOCK_START + bz * 80.0)
@@ -993,9 +995,15 @@ func _road_tool(pos: Vector2, kind: String) -> SurfaceTool:
 	return _road_tools[key]
 
 
+func _merge_flat(mesh: ArrayMesh, at: Vector3, kind: String) -> void:
+	var st: SurfaceTool = _road_tool(Vector2(at.x, at.z), kind)
+	for surface in range(2):
+		st.append_from(mesh, surface, Transform3D(Basis(), at))
+
+
 func _commit_roads(root: Node3D) -> void:
 	var colors: Dictionary = {
-		"asphalt": Color(0.14, 0.14, 0.15), "dirt": Color(0.45, 0.33, 0.21),
+		"asphalt": Color(0.14, 0.14, 0.15), "curb": Color(0.45, 0.45, 0.43), "walk": Color(0.62, 0.61, 0.58), "dirt": Color(0.45, 0.33, 0.21),
 		"shoulder": Color(0.48, 0.43, 0.35), "paint": Color(0.90, 0.90, 0.86)
 	}
 	for key: Array in _road_tools:
@@ -1278,8 +1286,8 @@ func _build_suburbs(root: Node3D, rng: RandomNumberGenerator) -> void:
 		var prism: PrismMesh = PrismMesh.new()
 		prism.size = Vector3.ONE
 		prism.material = _mat(roof_colors[i])
-		_multimesh(root, _box_mesh(Vector3.ONE, _mat(wall_colors[i])), walls[i], HOUSE_RANGE)
-		_multimesh(root, prism, roofs[i], HOUSE_RANGE)
+		_multimesh(root, _box_mesh(Vector3.ONE, _mat(wall_colors[i])), walls[i], HOUSE_RANGE, false)
+		_multimesh(root, prism, roofs[i], HOUSE_RANGE, false)
 	_multimesh(root, _box_mesh(Vector3.ONE, _mat(Color(0.58, 0.46, 0.30))), fences, 180.0, false)
 	_multimesh(root, _box_mesh(Vector3.ONE, _mat(Color(0.30, 0.29, 0.28))), drives, 280.0, false)
 	_build_vegetation(root, rng)
@@ -1347,9 +1355,8 @@ func _build_vegetation(root: Node3D, rng: RandomNumberGenerator) -> void:
 	var broad: Array[Transform3D] = []
 	var tiered: Array[Transform3D] = []
 	var bushes: Array[Transform3D] = []
-	var trunk_shape: CylinderShape3D = CylinderShape3D.new()
-	trunk_shape.radius = 0.5
-	trunk_shape.height = 3.0
+	var trunk_shape: BoxShape3D = BoxShape3D.new()
+	trunk_shape.size = Vector3(0.9, 3.0, 0.9)
 	var x: float = -880.0
 	while x <= 880.0:
 		var z: float = -880.0

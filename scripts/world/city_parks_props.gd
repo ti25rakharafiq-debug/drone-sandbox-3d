@@ -4,9 +4,9 @@ extends RefCounted
 
 const LAYOUT_PATH: String = "res://scripts/world/biome_layout.gd"
 const DEFAULT_GROUND: float = 2.0
-const SMALL_RANGE: float = 160.0
-const MID_RANGE: float = 220.0
-const BIG_RANGE: float = 280.0
+const SMALL_RANGE: float = 70.0
+const MID_RANGE: float = 110.0
+const BIG_RANGE: float = 160.0
 const FLOWER_COLORS: Array[Color] = [
 	Color(0.85, 0.12, 0.10), Color(0.96, 0.80, 0.12), Color(0.55, 0.22, 0.72), Color(0.93, 0.93, 0.90)
 ]
@@ -277,7 +277,7 @@ static func _mesh(kind: String) -> Mesh:
 	return mesh
 
 
-static func _emit(root: Node3D, mesh: Mesh, xforms: Array, distance: float, shadow: bool) -> int:
+static func _emit(root: Node3D, mesh: Mesh, xforms: Array, distance: float, _shadow: bool) -> int:
 	if xforms.is_empty():
 		return 0
 	var mm: MultiMesh = MultiMesh.new()
@@ -289,9 +289,8 @@ static func _emit(root: Node3D, mesh: Mesh, xforms: Array, distance: float, shad
 	var node: MultiMeshInstance3D = MultiMeshInstance3D.new()
 	node.multimesh = mm
 	node.visibility_range_end = distance
-	node.visibility_range_end_margin = 30.0
-	if not shadow:
-		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.visibility_range_end_margin = 10.0
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(node)
 	return xforms.size()
 
@@ -369,7 +368,7 @@ static func _build_one(parent: Node3D, info: Dictionary, index: int, layout: Scr
 		if ok.call(p):
 			# Depan bangku (+Z lokal) menghadap air mancur.
 			benches.append(_at(Vector3(p.x, 0.0, p.y), a + PI))
-	count += _emit(root, _mesh("bench"), benches, BIG_RANGE, true)
+	count += _emit(root, _mesh("bench"), benches, MID_RANGE, true)
 
 	var lamps: Array = []
 	var bulbs: Array = []
@@ -385,10 +384,10 @@ static func _build_one(parent: Node3D, info: Dictionary, index: int, layout: Scr
 			lamps.append(_at(Vector3(p.x, 0.0, p.y)))
 			bulbs.append(_at(Vector3(p.x, 4.18, p.y)))
 			_collider(body, pole, Vector3(p.x, 2.3, p.y))
-	count += _emit(root, _mesh("lamp"), lamps, BIG_RANGE, true)
+	count += _emit(root, _mesh("lamp"), lamps, MID_RANGE, true)
 	var bulb: SphereMesh = _ball(0.27)
 	bulb.material = _mat(Color(1.0, 0.88, 0.55), 1.2)
-	count += _emit(root, bulb, bulbs, BIG_RANGE, false)
+	count += _emit(root, bulb, bulbs, MID_RANGE, false)
 
 	var hedges: Array = []
 	for i in range(int(half.x)):
@@ -422,7 +421,7 @@ static func _build_one(parent: Node3D, info: Dictionary, index: int, layout: Scr
 				flowers[(ix + b) % 4].append(_at(Vector3(c.x + off.x, 0.08, c.y + off.y), rng.randf() * TAU))
 	count += _emit(root, _mesh("soil"), soils, MID_RANGE, false)
 	var grass: Array = []
-	var wanted: int = clampi(int(half.x * half.y * 0.8), 110, 520)
+	var wanted: int = clampi(int(half.x * half.y * 0.3), 30, 200)
 	for i in range(wanted):
 		var p: Vector2 = Vector2(rng.randf_range(-half.x + 0.8, half.x - 0.8), rng.randf_range(-half.y + 0.8, half.y - 0.8))
 		if p.length() < 4.0 or absf(p.x) < 1.6 or absf(p.y) < 1.6 or not ok.call(p):
