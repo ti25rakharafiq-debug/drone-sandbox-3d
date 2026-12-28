@@ -30,15 +30,19 @@ var _blast_active := false
 var _blast_blend := 0.0
 var _blast_goal := Vector3.ZERO
 var _blast_pos := Vector3.ZERO
-var _cam_forward := Vector3.FORWARD
+# Cache kamera, diisi 1x per physics tick.
+var _cached_cam_pos := Vector3.ZERO
+var _cached_cam_fwd := Vector3.FORWARD
+var _cache_valid := false
 
 
 func _ready() -> void:
+    add_to_group("camera_rig")
     top_level = true
     process_physics_priority = 100
     _camera = Camera3D.new()
     _camera.near = 0.25
-    _camera.far = 380.0
+    _camera.far = 300.0
     add_child(_camera)
     _camera.make_current()
 
@@ -85,29 +89,64 @@ func set_blast_focus(active: bool, focus_pos: Vector3 = Vector3.ZERO) -> void:
 
 ## Posisi dunia kamera aktif rig ini.
 func get_cam_pos() -> Vector3:
-    if _camera != null and _camera.is_inside_tree():
-        return _camera.global_position
+    if not _cache_valid:
+        _refresh_cache()
+    if _cache_valid:
+        return _cached_cam_pos
     return global_position if is_inside_tree() else position
 
 
 ## Arah pandang kamera, diperbarui tiap physics step.
 func get_cam_forward() -> Vector3:
-    return _cam_forward
+    if not _cache_valid:
+        _refresh_cache()
+    return _cached_cam_fwd
+
+
+func _refresh_cache() -> void:
+    if _camera == null or not _camera.is_inside_tree():
+        _cache_valid = false
+        return
+    _cached_cam_pos = _camera.global_position
+    _cached_cam_fwd = -_camera.global_transform.basis.z.normalized()
+    _cache_valid = true
+
+
+## Gelembung dekat selalu true; sisanya dibatasi jarak dan sudut pandang datar (XZ).
+## Tanpa kamera hasilnya true.
+func is_in_triangle_pov(world_pos: Vector3, max_dist: float, min_dot: float, near_bubble: float = 42.0) -> bool:
+    if not _cache_valid:
+        _refresh_cache()
+        if not _cache_valid:
+            return true
+    var dist_sq := _cached_cam_pos.distance_squared_to(world_pos)
+    if dist_sq <= near_bubble * near_bubble:
+        return true
+    if dist_sq > max_dist * max_dist:
+        return false
+    var offset := world_pos - _cached_cam_pos
+    var flat_fwd := Vector2(_cached_cam_fwd.x, _cached_cam_fwd.z)
+    var flat_off := Vector2(offset.x, offset.z)
+    var fwd_sq := flat_fwd.length_squared()
+    # Kamera hampir tegak lurus ke bawah/atas: arah datar tidak bermakna, pakai 3D.
+    if fwd_sq < 0.04:
+        return _cached_cam_fwd.dot(offset) >= min_dot * sqrt(dist_sq)
+    return flat_fwd.dot(flat_off) >= min_dot * sqrt(fwd_sq * flat_off.length_squared())
 
 
 ## Untuk throttling AI/animasi saja. JANGAN dipakai menyembunyikan mesh.
 ## Tanpa kamera hasilnya true agar tidak ada yang dibekukan keliru.
 func is_in_forward_cone(world_pos: Vector3, max_dist: float = 420.0, min_dot: float = -0.2) -> bool:
-    if _camera == null or not _camera.is_inside_tree():
-        return true
-    var offset := world_pos - _camera.global_position
-    var dist_sq := offset.length_squared()
+    if not _cache_valid:
+        _refresh_cache()
+        if not _cache_valid:
+            return true
+    var dist_sq := _cached_cam_pos.distance_squared_to(world_pos)
     if dist_sq <= CONE_ALWAYS_DIST * CONE_ALWAYS_DIST:
         return true
     if dist_sq > max_dist * max_dist:
         return false
-    var forward := -_camera.global_transform.basis.z.normalized()
-    return forward.dot(offset / sqrt(dist_sq)) >= min_dot
+    return _cached_cam_fwd.dot(world_pos - _cached_cam_pos) >= min_dot * sqrt(dist_sq)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -126,6 +165,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _physics_process(delta: float) -> void:
     if _target == null or not is_instance_valid(_target) or not _target.is_inside_tree():
+        _refresh_cache()
         return
     var pos := _target.global_position
     _blast_blend = lerpf(_blast_blend, 1.0 if _blast_active else 0.0, 1.0 - exp(-3.5 * delta))
@@ -145,7 +185,7 @@ func _physics_process(delta: float) -> void:
             _camera.fov = 70.0
     _snap = false
     _update_shake(delta)
-    _cam_forward = -_camera.global_transform.basis.z
+    _refresh_cache()
 
 
 func _update_shake(delta: float) -> void:
