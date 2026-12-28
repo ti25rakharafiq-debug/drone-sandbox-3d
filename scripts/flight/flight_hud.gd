@@ -427,7 +427,7 @@ func update_hud(d: Dictionary) -> void:
     var ratio: float = d.get("home_distance", 0.0) / range_m
     var noisy: bool = d.get("analog", false) and d.get("camera", "") == "FPV" and ratio > 0.7
     var strength := clampf((ratio - 0.7) / 0.3, 0.15, 1.0) if noisy else 0.0
-    if strength > 0.0 or _grain.strength > 0.0:
+    if absf(strength - _grain.strength) > 0.02 or (strength == 0.0 and _grain.strength > 0.0):
         _grain.strength = strength
         _grain.queue_redraw()
     _minimap.set_state(d.get("position", Vector3.ZERO), d.get("forward", Vector3.FORWARD),

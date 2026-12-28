@@ -42,6 +42,7 @@ var _hum_lp: float = 0.0
 var _hum_lp2: float = 0.0
 var _p4: float = 0.0
 var _last_boom_ms: int = -10000
+var _buf: PackedVector2Array = PackedVector2Array()
 
 
 func _ready() -> void:
@@ -172,15 +173,15 @@ func _process(_delta: float) -> void:
     var frames := _playback.get_frames_available()
     if frames <= 0:
         return
-    var buf := PackedVector2Array()
-    buf.resize(frames)
+    if _buf.size() != frames:
+        _buf.resize(frames)
     var silent := _muted or AudioServer.is_bus_mute(0)
     var idle := _voices.is_empty() and _hum_amp < 0.001 and not (_hum_on and _armed)
     if silent or idle:
-        buf.fill(Vector2.ZERO)
+        _buf.fill(Vector2.ZERO)
         _voices.clear()
         _hum_amp = 0.0
-        _playback.push_buffer(buf)
+        _playback.push_buffer(_buf)
         return
     var dt := 1.0 / RATE
     for i in frames:
@@ -190,8 +191,8 @@ func _process(_delta: float) -> void:
         # Soft clamp: linear sampai 0.6, lalu melengkung halus menuju 0.95.
         if absf(s) > 0.6:
             s = signf(s) * (0.6 + 0.35 * tanh((absf(s) - 0.6) / 0.35))
-        buf[i] = Vector2(s, s)
-    _playback.push_buffer(buf)
+        _buf[i] = Vector2(s, s)
+    _playback.push_buffer(_buf)
     for i in range(_voices.size() - 1, -1, -1):
         if _voices[i].t >= _voices[i].dur:
             _voices.remove_at(i)

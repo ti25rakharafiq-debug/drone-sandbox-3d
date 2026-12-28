@@ -18,6 +18,11 @@ const MIL_BOUNDS := Layout.MILITARY_RECT
 const PEOPLE_TYPES := ["npc", "tourist", "rider", "camel_rider", "soldier", "civilian", "pedestrian"]
 const MAX_TANKS := 8
 
+static var _flags_script: GDScript = null
+static var _flags_checked := false
+static var _kill_args: Array = []
+static var _kill_args_ready := false
+
 
 func _ready() -> void:
 	add_to_group("impact_damage_system")
@@ -275,25 +280,29 @@ func _record_kill(entity_type: String, points: int, pos: Vector3, source_type: S
 	var gs := get_tree().root.get_node_or_null("GameState")
 	if gs == null or not gs.has_method("record_kill"):
 		return
-	for info in gs.get_method_list():
-		if info["name"] != "record_kill":
-			continue
-		var args: Array = []
-		for a in info["args"]:
-			var n: String = str(a["name"]).to_lower()
-			var t: int = a["type"]
-			if "point" in n or "score" in n:
-				args.append(points)
-			elif "source" in n or "weapon" in n:
-				args.append(source_type)
-			elif "pos" in n or t == TYPE_VECTOR3:
-				args.append(pos)
-			elif t == TYPE_INT or t == TYPE_FLOAT:
-				args.append(points)
-			else:
-				args.append(entity_type)
-		gs.callv("record_kill", args)
+	if not _kill_args_ready:
+		for info in gs.get_method_list():
+			if info["name"] == "record_kill":
+				_kill_args = info["args"]
+				_kill_args_ready = true
+				break
+	if not _kill_args_ready:
 		return
+	var args: Array = []
+	for a in _kill_args:
+		var n: String = str(a["name"]).to_lower()
+		var t: int = a["type"]
+		if "point" in n or "score" in n:
+			args.append(points)
+		elif "source" in n or "weapon" in n:
+			args.append(source_type)
+		elif "pos" in n or t == TYPE_VECTOR3:
+			args.append(pos)
+		elif t == TYPE_INT or t == TYPE_FLOAT:
+			args.append(points)
+		else:
+			args.append(entity_type)
+	gs.callv("record_kill", args)
 
 
 func spawn_destructible_targets(world_root: Node3D, world_data: Dictionary, height_fn: Callable = Callable()) -> Dictionary:
@@ -407,12 +416,15 @@ func _is_safe_city_spot(p: Vector3, taken: Array) -> bool:
 
 ## Aman bila v3_feature_flags.gd belum ada di repo.
 func _flag_near(method: String, p: Vector3, radius: float) -> bool:
-	if not ResourceLoader.exists(FLAGS_PATH):
+	if not _flags_checked:
+		_flags_checked = true
+		if ResourceLoader.exists(FLAGS_PATH):
+			var loaded: Variant = load(FLAGS_PATH)
+			if loaded is GDScript and loaded.can_instantiate():
+				_flags_script = loaded
+	if _flags_script == null:
 		return false
-	var script: Variant = load(FLAGS_PATH)
-	if not (script is GDScript and script.can_instantiate()):
-		return false
-	var near: Variant = script.call(method, p.x, p.z, radius)
+	var near: Variant = _flags_script.call(method, p.x, p.z, radius)
 	return near == true
 
 

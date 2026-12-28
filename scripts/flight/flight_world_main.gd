@@ -136,6 +136,9 @@ var _settle_frames := 0
 var _guards_pending := false
 # True bila DronePhysicsBody sendiri yang menggerakkan baling-baling.
 var _drone_drives_props := false
+var _wants_object_cache := {}
+var _tel_args: Array = [{}]
+var _tel_last_ms := 0
 
 # v3.7
 const V37_SPAWN_GRACE_FRAMES := 90
@@ -520,7 +523,9 @@ func _give_terrain_sampler() -> void:
     var wants_object := false
     var script: Script = _drone.get_script() as Script
     if script != null:
-        wants_object = script.source_code.contains(".sample_height(")
+        if not _wants_object_cache.has(script):
+            _wants_object_cache[script] = script.source_code.contains(".sample_height(")
+        wants_object = _wants_object_cache[script]
     for info in _drone.get_method_list():
         if info["name"] != "set_terrain_sampler":
             continue
@@ -770,6 +775,9 @@ func reset_world() -> void:
             remove_child(node)
             node.queue_free()
     _systems.clear()
+    _world = null
+    _impact = null
+    _terrain = null
     _stats_ready = false
     _stats_timer = 0.0
     _hud.set_tanks(PackedVector3Array())
@@ -1401,13 +1409,14 @@ func _physics_process(delta: float) -> void:
     _update_drone_fx(delta, armed, motor, data)
     _hud.update_hud(data)
 
-    _telemetry_timer += delta
-    if _telemetry_timer >= 1.0 / 15.0:
-        _telemetry_timer = fmod(_telemetry_timer, 1.0 / 15.0)
-        var packet := {}
+    # Waktu nyata, supaya jarak antar kirim tidak pernah di bawah batas server.
+    var tel_now := Time.get_ticks_msec()
+    if tel_now - _tel_last_ms >= 66:
+        _tel_last_ms = tel_now
+        var packet: Dictionary = _tel_args[0]
         for key in V37_PACKET_KEYS:
             packet[key] = data[key]
-        _server_call("send_telemetry", [packet])
+        _server_call("send_telemetry", _tel_args)
 
 
 func _update_drone_fx(delta: float, armed: bool, motor: float, data: Dictionary) -> void:

@@ -290,4 +290,4 @@ func _on_controller_input_updated(input: Dictionary) -> void:
 
 
 func _on_telemetry_updated(telem: Dictionary) -> void:
-	last_telemetry = telem.duplicate(true)
+	last_telemetry = telem.duplicate(false)

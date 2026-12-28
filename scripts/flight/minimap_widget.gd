@@ -69,7 +69,7 @@ var _tanks := PackedVector3Array()
 var _dirty := true
 var _redraw_wait := 0.0
 
-const REDRAW_INTERVAL := 1.0 / 14.0
+const REDRAW_INTERVAL := 0.1
 
 # Peta biome dibakar sekali lalu dipakai ulang sebagai satu tekstur.
 static var _biome_texture: ImageTexture = null
@@ -200,8 +200,9 @@ static func is_alive(node: Node) -> bool:
 
 func set_state(pos: Vector3, forward: Vector3, home: Vector3) -> void:
     # Bandingkan dengan nilai yang terakhir dipakai, agar gerak pelan tetap terakumulasi.
-    if pos.distance_squared_to(drone_pos) < 0.25 and home.is_equal_approx(home_pos) \
-            and forward.distance_squared_to(drone_forward) < 0.001:
+    var turn := Vector2(forward.x, forward.z).angle_to(Vector2(drone_forward.x, drone_forward.z))
+    if pos.distance_squared_to(drone_pos) <= 1.0 and home.is_equal_approx(home_pos) \
+            and absf(turn) <= 0.03:
         return
     drone_pos = pos
     drone_forward = forward

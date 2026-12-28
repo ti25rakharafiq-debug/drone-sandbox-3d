@@ -9,6 +9,7 @@ signal disconnect_pressed()
 const PULSE_MS := 250
 const ARM_THR_MAX := 0.12
 const MSG_MS := 3000
+const ARM_GRACE_MS := 300
 const FLASH_MS := 700
 const VIBRATE_MS := 180
 const INFO_FONT_MAX := 22
@@ -106,6 +107,7 @@ var _telem: Dictionary = {}
 var _ping := -1
 var _last_rx := -100000
 var _pc_was_armed := false
+var _armed_ms := -100000
 var _msg := ""
 var _msg_until := 0
 
@@ -324,6 +326,8 @@ func _pick_mode(m: String) -> void:
 
 func set_armed(on: bool) -> void:
 	armed = on
+	if on:
+		_armed_ms = Time.get_ticks_msec()
 	_pc_was_armed = false
 	_msg_until = 0
 	arm_toggled.emit(on)
@@ -371,8 +375,16 @@ func _num(keys: Array, fallback: float) -> float:
 	return fallback
 
 
-func _waiting_pc() -> bool:
+func _unconfirmed() -> bool:
 	return armed and _telem.has("armed") and not NetProtocol.read_bool(_telem["armed"])
+
+
+func _arming() -> bool:
+	return _unconfirmed() and Time.get_ticks_msec() - _armed_ms < ARM_GRACE_MS
+
+
+func _waiting_pc() -> bool:
+	return _unconfirmed() and not _arming()
 
 
 func _process(delta: float) -> void:
@@ -403,7 +415,11 @@ func _refresh() -> void:
 	var status := "DISARMED"
 	var color := RED
 	var caption := "DISARMED (TAP ARM)"
-	if _waiting_pc():
+	if _arming():
+		status = "ARMING"
+		color = ORANGE
+		caption = "MENGIRIM ARM (TAP BATAL)"
+	elif _waiting_pc():
 		status = "MENUNGGU"
 		color = ORANGE
 		caption = "MENUNGGU PC (TAP BATAL)"
@@ -418,8 +434,8 @@ func _refresh() -> void:
 	var age := now - _last_rx
 	var link := "NO LINK"
 	var dot := "#ff4040"
-	if age < 2500:
-		var slow := age > 1000 or _ping > 100
+	if age < 3500:
+		var slow := age > 1600 or _ping > 200
 		dot = "#ffd830" if slow else "#40e060"
 		link = ("LINK LEMAH" if slow else "LINK OK") + (" (%d ms)" % _ping if _ping >= 0 else "")
 	var body := "%s | %s | %.1fV | %d%% | ALT %.0fm | %.0fkm/h | %s" % [

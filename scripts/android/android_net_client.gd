@@ -59,6 +59,7 @@ var _prev_rsp := false
 var bind_report := ""
 var _link_epoch_ms := 0
 var _resync_t := 0.0
+var _json := JSON.new()
 
 
 func _ready() -> void:
@@ -364,10 +365,9 @@ func _drain(peer: PacketPeerUDP) -> void:
 		var port := peer.get_packet_port()
 		if bytes.size() > MAX_PACKET:
 			continue
-		var json := JSON.new()
-		if json.parse(bytes.get_string_from_utf8()) != OK or not (json.data is Dictionary):
+		if _json.parse(bytes.get_string_from_utf8()) != OK or not (_json.data is Dictionary):
 			continue
-		var d: Dictionary = json.data
+		var d: Dictionary = _json.data
 		if d.has("m") and str(d.m) != MAGIC:
 			continue
 		_handle(d, from, port, peer == _tx)

@@ -32,7 +32,7 @@ const FLIGHT_MODES: Array[String] = ["ANGLE", "HORIZON", "ACRO"]
 
 
 static func encode_packet(payload: Dictionary) -> PackedByteArray:
-    var out: Dictionary = payload.duplicate(true)
+    var out: Dictionary = payload.duplicate(false)
     out["m"] = MAGIC
     out["v"] = PROTOCOL_VER
     return JSON.stringify(out, "", false).to_utf8_buffer()

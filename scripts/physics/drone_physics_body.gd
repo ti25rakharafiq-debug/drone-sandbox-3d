@@ -68,6 +68,7 @@ var _wrecked: bool = false
 var _mesh_ref: Node = null
 var _terrain_sampler: Object = null
 var _terrain_seed: int = 0
+var _sampler_argc: int = 0
 var _v37_tel: Dictionary = {}
 var _v37_rpm_view: Array = []
 
@@ -117,6 +118,12 @@ func set_home_position(pos: Vector3) -> void:
 func set_terrain_sampler(sampler: Object, world_seed: int = 0) -> void:
     _terrain_sampler = sampler if sampler != null and sampler.has_method("sample_height") else null
     _terrain_seed = world_seed
+    _sampler_argc = 0
+    if _terrain_sampler != null:
+        for m in _terrain_sampler.get_method_list():
+            if m["name"] == "sample_height":
+                _sampler_argc = (m["args"] as Array).size()
+                break
 
 func _has_fc() -> bool:
     return flight_controller != null and is_instance_valid(flight_controller) and flight_controller.has_method("compute_motor_outputs")
@@ -309,7 +316,9 @@ func _recompute_mass() -> void:
 
 # ---------- input ----------
 func set_control_input(input: Dictionary) -> void:
-    _input = input.duplicate()
+    if _input != input:
+        _input.clear()
+        _input.merge(input)
 
 func set_wind(wind_vec: Vector3) -> void:
     if wind_vec.is_finite():
@@ -534,15 +543,10 @@ func _motor_commands(dt: float, basis_w: Basis) -> Array:
 ## Tinggi terrain di (x, z); NAN bila tidak diketahui.
 func _ground_height(space: PhysicsDirectSpaceState3D, x: float, z: float) -> float:
     if _terrain_sampler != null and is_instance_valid(_terrain_sampler):
-        var argc: int = 0
-        for m in _terrain_sampler.get_method_list():
-            if m["name"] == "sample_height":
-                argc = (m["args"] as Array).size()
-                break
         var v: Variant = null
-        if argc == 3:
+        if _sampler_argc == 3:
             v = _terrain_sampler.call("sample_height", x, z, _terrain_seed)
-        elif argc == 2:
+        elif _sampler_argc == 2:
             v = _terrain_sampler.call("sample_height", x, z)
         if v is float and is_finite(v):
             return v

@@ -17,7 +17,7 @@ const PENDING_TTL_MS := 30000
 const DENY_COOLDOWN_MS := 10000
 const MAX_PENDING := 4
 const MAX_PER_FRAME := 64
-const TEL_INTERVAL_MS := 50
+const TEL_INTERVAL_MS := 65
 const RELAYED_SIGNALS: Array[String] = [
     "client_connected", "client_disconnected", "pending_cancelled",
     "pairing_requested", "status_changed", "control_received",
@@ -52,6 +52,7 @@ var _last_input: Dictionary = {}
 var _last_input_ms: int = 0
 var _last_proc_ms: int = 0
 var _last_pump_ms: int = 0
+var _json := JSON.new()
 
 
 ## Terima 0/1/2 atau String; selalu kembalikan nama mode huruf besar.
@@ -615,10 +616,9 @@ func _send(udp: PacketPeerUDP, ip: String, port: int, type: String, data: Dictio
 func _decode(bytes: PackedByteArray) -> Dictionary:
     if bytes.size() > NetProtocol.MAX_PACKET_BYTES:
         return {}
-    var json := JSON.new()
-    if json.parse(bytes.get_string_from_utf8()) != OK or not (json.data is Dictionary):
+    if _json.parse(bytes.get_string_from_utf8()) != OK or not (_json.data is Dictionary):
         return {}
-    var msg: Dictionary = json.data
+    var msg: Dictionary = _json.data
     # Tolak magic asing; paket tanpa "m" (klien lama) masih diterima.
     if msg.has("m") and str(msg["m"]) != NetProtocol.MAGIC:
         return {}
