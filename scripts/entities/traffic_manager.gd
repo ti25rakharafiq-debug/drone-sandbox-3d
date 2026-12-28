@@ -263,10 +263,17 @@ func _v39_camera() -> Camera3D:
 		_v39_cam = get_viewport().get_camera_3d()
 	return _v39_cam
 
+var _rr := 0
+
 func step_traffic(dt: float, cam_pos: Vector3, cam_fwd: Vector3, in_cone: float = 0.25) -> void:
-	for i in _vehicles.size():
+	var count := _vehicles.size()
+	var budget := 6
+	var next_rr := _rr
+	for k in count:
+		var i := (_rr + k) % count
 		var v: Vehicle = _vehicles[i]
 		if v.is_destroyed:
+			v.visible = true
 			v.tm_detail(true)
 			if not v.is_physics_processing():
 				v.set_physics_process(true)
@@ -275,23 +282,32 @@ func step_traffic(dt: float, cam_pos: Vector3, cam_fwd: Vector3, in_cone: float 
 			v.set_physics_process(false)
 		var off := v.global_position - cam_pos
 		var d2 := off.length_squared() if cam_fwd != Vector3.ZERO else 0.0
-		var front := cam_fwd == Vector3.ZERO or off.dot(cam_fwd) > in_cone * sqrt(d2)
-		var interval := 0.0
-		if d2 > 260.0 * 260.0:
-			interval = 0.5
-		elif d2 > 90.0 * 90.0 and not front:
-			interval = 0.15 + 0.1 * float(i % 3)
-		elif d2 > 170.0 * 170.0:
-			interval = 0.066
-		v.tm_detail(front or d2 <= 90.0 * 90.0)
-		v.tm_acc += dt
-		if v.tm_acc < interval:
+		var dot := off.dot(cam_fwd)
+		if d2 > 165.0 * 165.0 or (d2 > 45.0 * 45.0 and dot < 0.0):
+			v.visible = false
+			v.tm_acc = 0.0
 			continue
-		var step := minf(v.tm_acc, 0.5)
-		v.tm_acc = 0.0
-		v.tm_step(step, front, d2 > 240.0 * 240.0)
+		v.visible = true
+		var front := cam_fwd == Vector3.ZERO or dot > in_cone * sqrt(d2)
+		var active := d2 <= 30.0 * 30.0 or (front and d2 <= 75.0 * 75.0)
+		v.tm_detail(active)
+		v.tm_acc = minf(v.tm_acc + dt, 0.5)
+		if active:
+			v.tm_step(v.tm_acc, true, false)
+			v.tm_acc = 0.0
+		elif budget > 0:
+			budget -= 1
+			next_rr = (i + 1) % count
+			v.tm_glide(v.tm_acc)
+			v.tm_acc = 0.0
+	_rr = next_rr
 
 func _physics_process(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	_v40_tick(delta)
+	VehicleActor.perf_ms("traffic", t0)
+
+func _v40_tick(delta: float) -> void:
 	var cam := _v39_camera()
 	if cam != null:
 		step_traffic(delta, cam.global_position, -cam.global_transform.basis.z)

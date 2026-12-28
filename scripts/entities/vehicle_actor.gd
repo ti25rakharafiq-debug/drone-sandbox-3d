@@ -379,6 +379,11 @@ static func default_height(x: float, z: float) -> float:
 		return 4.0
 	return 0.0
 
+static func perf_ms(key: String, t0: int) -> void:
+	var d: Dictionary = Engine.get_meta("perf_ms", {})
+	d[key] = float(Time.get_ticks_usec() - t0) / 1000.0
+	Engine.set_meta("perf_ms", d)
+
 static func ground(height_fn: Callable, x: float, z: float) -> float:
 	if height_fn.is_valid():
 		var value: Variant = height_fn.call(x, z)
@@ -1042,6 +1047,24 @@ var _lod_acc: float = 0.0
 
 var tm_acc := randf() * 0.5
 var _tm_shown := true
+
+## Gerak ringan untuk tier menengah: tanpa sensor, slope, atau roda.
+func tm_glide(step: float) -> void:
+	if _parked:
+		return
+	var to := _target - position
+	to.y = 0.0
+	var dist := to.length()
+	var travel := _cruise * _road_mult * step
+	if dist > travel:
+		var dir := to / dist
+		position += dir * travel
+		rotation = Vector3(0, atan2(-dir.x, -dir.z), 0)
+	else:
+		position.x = _target.x
+		position.z = _target.z
+		_advance_target()
+	position.y = ground(height_fn, position.x, position.z)
 
 func tm_detail(on: bool) -> void:
 	if on == _tm_shown:

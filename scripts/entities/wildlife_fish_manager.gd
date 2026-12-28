@@ -784,13 +784,19 @@ func _v39_camera() -> Camera3D:
 var _v39_hidden: Dictionary = {}
 var _v39_frame := 0
 
+var _rr := 0
+var _glide_acc: Dictionary = {}
+
 func _v39_step(delta: float) -> void:
-	_v39_frame += 1
 	var cam := _v39_camera()
 	var cp := cam.global_position if cam != null else Vector3.ZERO
 	var fwd := -cam.global_transform.basis.z if cam != null else Vector3.ZERO
 	var split := _animals.size()
-	for i in split + _fish.size():
+	var count := split + _fish.size()
+	var budget := 6
+	var next_rr := _rr
+	for k in count:
+		var i := (_rr + k) % count
 		var n = _animals[i] if i < split else _fish[i - split]
 		if n.is_destroyed:
 			if _v39_hidden.erase(n):
@@ -803,19 +809,33 @@ func _v39_step(delta: float) -> void:
 		if cam != null:
 			var off: Vector3 = n.global_position - cp
 			var d2 := off.length_squared()
-			if d2 > 200.0 * 200.0 or (d2 > 50.0 * 50.0 and fwd.dot(off) < 0.0):
+			var dot := fwd.dot(off)
+			if d2 > 165.0 * 165.0 or (d2 > 45.0 * 45.0 and dot < 0.0):
 				_v39_hidden[n] = true
 				n.visible = false
+				_glide_acc.erase(n)
 				continue
 			if _v39_hidden.erase(n):
 				n.visible = true
-			if d2 > 90.0 * 90.0:
-				if (_v39_frame + i) % 4 == 0:
-					n._physics_process(delta * 4.0)
+			# ikan digerakkan _boids, jadi tidak memakai jatah round-robin
+			if i < split and d2 > 30.0 * 30.0 and (d2 > 75.0 * 75.0 or dot < 0.25 * sqrt(d2)):
+				var acc: float = minf(_glide_acc.get(n, 0.0) + delta, 0.5)
+				if budget > 0:
+					budget -= 1
+					next_rr = (i + 1) % count
+					n._physics_process(acc)
+					acc = 0.0
+				_glide_acc[n] = acc
 				continue
 		n._physics_process(delta)
+	_rr = next_rr
 
 func _physics_process(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	_v40_tick(delta)
+	VehicleActor.perf_ms("wild", t0)
+
+func _v40_tick(delta: float) -> void:
 	_v39_step(delta)
 	_scan_acc += delta
 	if _scan_acc < 0.27:
@@ -863,7 +883,7 @@ func _boids(delta: float, drone: Node3D) -> void:
 			continue
 		var school: Array = _schools[s]
 		for f in school:
-			if f.is_destroyed:
+			if f.is_destroyed or not f.visible:
 				continue
 			var sep := Vector3.ZERO
 			var ali := Vector3.ZERO

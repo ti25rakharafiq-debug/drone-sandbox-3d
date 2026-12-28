@@ -392,6 +392,23 @@ class Pedestrian extends Kit.Creature:
 			pause_t = randf_range(1.5, 5.0)
 			_rest()
 
+	func glide(step: float) -> void:
+		panic_time = maxf(panic_time - step, 0.0)
+		if route.size() < 2:
+			return
+		if pause_t > 0.0:
+			pause_t -= step
+			return
+		t += way * speed * step / maxf(a.distance_to(b), 0.1)
+		if t >= 1.0 or t <= 0.0:
+			_advance_segment()
+		var p := a.lerp(b, clampf(t, 0.0, 1.0))
+		var dir := (b - a) * way
+		rotation.y = atan2(-dir.x, -dir.z)
+		position.x = p.x
+		position.z = p.z
+		_place(p)
+
 	func alive_update(delta: float) -> void:
 		if route.size() < 2:
 			return
@@ -800,11 +817,19 @@ func _v39_camera() -> Camera3D:
 
 var _v39_hidden: Dictionary = {}
 
+var _rr := 0
+var _glide_acc: Dictionary = {}
+
 func _v39_step(delta: float) -> void:
 	var cam := _v39_camera()
 	var cp := cam.global_position if cam != null else Vector3.ZERO
 	var fwd := -cam.global_transform.basis.z if cam != null else Vector3.ZERO
-	for n in _npcs:
+	var count := _npcs.size()
+	var budget := 6
+	var next_rr := _rr
+	for k in count:
+		var i := (_rr + k) % count
+		var n = _npcs[i]
 		if n.is_destroyed:
 			if _v39_hidden.erase(n):
 				n.visible = true
@@ -816,15 +841,32 @@ func _v39_step(delta: float) -> void:
 		if cam != null:
 			var off: Vector3 = n.global_position - cp
 			var d2 := off.length_squared()
-			var limit := CAMEL_VIEW_RANGE if n.npc_role == ROLE_CAMEL else 160.0
-			if d2 > limit * limit or (d2 > 45.0 * 45.0 and fwd.dot(off) < 0.0):
+			var dot := fwd.dot(off)
+			if d2 > 165.0 * 165.0 or (d2 > 45.0 * 45.0 and dot < 0.0):
 				_v39_hidden[n] = true
 				n.visible = false
-			elif _v39_hidden.erase(n):
+				_glide_acc.erase(n)
+				continue
+			if _v39_hidden.erase(n):
 				n.visible = true
+			if d2 > 30.0 * 30.0 and (d2 > 75.0 * 75.0 or dot < 0.25 * sqrt(d2)):
+				var acc: float = minf(_glide_acc.get(n, 0.0) + delta, 0.5)
+				if budget > 0:
+					budget -= 1
+					next_rr = (i + 1) % count
+					n.glide(acc)
+					acc = 0.0
+				_glide_acc[n] = acc
+				continue
 		n._physics_process(delta)
+	_rr = next_rr
 
 func _physics_process(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
+	_v40_tick(delta)
+	VehicleActor.perf_ms("npc", t0)
+
+func _v40_tick(delta: float) -> void:
 	_v39_step(delta)
 	_scan_acc += delta
 	if _scan_acc < 0.25:

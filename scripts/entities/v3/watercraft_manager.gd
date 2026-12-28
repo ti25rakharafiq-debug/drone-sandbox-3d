@@ -177,8 +177,20 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	var t0 := Time.get_ticks_usec()
 	_clock += delta
 	_update_all(delta, false)
+	VehicleActor.perf_ms("boat", t0)
+
+func _near(v: Vessel, cp: Vector3) -> bool:
+	var c := Vector2(cp.x, cp.z)
+	if v.vehicle_type == "ferry_cargo":
+		var mid := -900.0 + 600.0 * float(v.slot)
+		var p := Vector2(clampf(c.x, mid - 500.0, mid + 500.0), SEA_LANES[v.slot % SEA_LANES.size()])
+		return c.distance_to(p) < 260.0
+	if v.vehicle_type == "sampan" and v.slot < 6:
+		return c.distance_to(Vector2(v.position.x, v.position.z)) < 320.0
+	return c.distance_to(LAKE_CENTER) < 515.0
 
 
 func trigger_blast_in_radius(blast_origin: Vector3, radius: float, force: float = 18.0, damage: float = 100.0) -> int:
@@ -256,10 +268,15 @@ func _update_all(delta: float, snap: bool) -> void:
 		cam = get_viewport().get_camera_3d()
 	for v: Vessel in _vessels:
 		if v.is_destroyed:
+			v.visible = true
 			v.tick_wreck(delta)
 			continue
 		var step: float = delta
 		if cam != null:
+			if not _near(v, cam.global_position):
+				v.visible = false
+				continue
+			v.visible = true
 			var dist: float = cam.global_position.distance_to(v.global_position)
 			if dist > 680.0:
 				continue
