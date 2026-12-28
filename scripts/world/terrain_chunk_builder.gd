@@ -29,7 +29,9 @@ const ROAD_DEFAULT_WIDTH: float = 16.0
 const ROAD_MAX_WIDTH: float = 32.0
 const FLOOR_THICKNESS: float = 8.0
 const ROAD_SAMPLE: float = 40.0
-const VISIBLE_END: float = 3400.0
+# Jarak diukur ke pusat AABB chunk: 340 m pandang + 255 m setengah diagonal.
+const VISIBLE_END: float = 600.0
+const COLLIDER_TOL: float = 0.2
 
 # Kontrak Bersama v3.0. Ditulis langsung karena BiomeLayout lama masih memakai radius 1x.
 const CITY_FLAT_RECT: Rect2 = Rect2(-335.0, -335.0, 670.0, 670.0)
@@ -78,9 +80,9 @@ const PALETTE: Dictionary = {
 # COLOR.a = bobot pasir: riak gurun di alpha tinggi, butiran tanah/rumput di alpha rendah.
 const TERRAIN_SHADER: String = """
 shader_type spatial;
-render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert;
+render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert, specular_disabled;
 
-uniform sampler2D sand_detail : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D sand_detail : filter_linear_mipmap, repeat_enable;
 
 varying vec2 world_xz;
 
@@ -102,8 +104,6 @@ void fragment() {
 	float near_fade = 1.0 - smoothstep(60.0, 220.0, length(VERTEX));
 	vec3 bump = (VIEW_MATRIX * vec4(slope.x, 0.0, slope.y, 0.0)).xyz;
 	NORMAL = normalize(NORMAL + bump * near_fade * mix(0.12, 0.45, sand));
-	ROUGHNESS = 0.95;
-	SPECULAR = mix(0.25, 0.15, sand);
 }
 """
 
@@ -274,6 +274,11 @@ func _ensure(world_seed: int) -> void:
 	for cz in range(CHUNKS):
 		for cx in range(CHUNKS):
 			_stitch(cx, cz)
+	_seg_a.clear()
+	_seg_b.clear()
+	_seg_ha.clear()
+	_seg_hb.clear()
+	_seg_w.clear()
 	_ready = true
 	_terr_cache_seed = world_seed
 	_terr_cache_shore = _stream_shore
@@ -829,6 +834,27 @@ func _sand_weight(x: float, z: float, h: float) -> float:
 	return (1.0 - smoothstep(0.0, 110.0, d)) * smoothstep(0.6, 1.6, h)
 
 
+# Blok 2x2 yang nyaris datar jadi 2 segitiga; sisanya tetap resolusi visual.
+func _collision_faces(verts: PackedVector3Array, cells: int) -> PackedVector3Array:
+	var faces: PackedVector3Array = PackedVector3Array()
+	var row: int = cells + 1
+	for j in range(0, cells, 2):
+		for i in range(0, cells, 2):
+			var a: int = j * row + i
+			var ya: float = verts[a].y
+			var yb: float = verts[a + 2].y
+			var yc: float = verts[a + 2 * row].y
+			var yd: float = verts[a + 2 * row + 2].y
+			if absf(verts[a + 1].y - (ya + yb) * 0.5) <= COLLIDER_TOL and absf(verts[a + row].y - (ya + yc) * 0.5) <= COLLIDER_TOL and absf(verts[a + row + 1].y - (yb + yc) * 0.5) <= COLLIDER_TOL and absf(verts[a + row + 2].y - (yb + yd) * 0.5) <= COLLIDER_TOL and absf(verts[a + 2 * row + 1].y - (yc + yd) * 0.5) <= COLLIDER_TOL:
+				for k: int in [a, a + 2, a + 2 * row, a + 2, a + 2 * row + 2, a + 2 * row]:
+					faces.append(verts[k])
+				continue
+			for q: int in [a, a + 1, a + row, a + row + 1]:
+				for k: int in [q, q + 1, q + row, q + 1, q + row + 1, q + row]:
+					faces.append(verts[k])
+	return faces
+
+
 func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 	var cells: int = _cells_for(cx, cz)
 	var step: float = CHUNK_SIZE / float(cells)
@@ -862,7 +888,6 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 			var beach_sand: float = smoothstep(1190.0, 1210.0, z) * smoothstep(-1.0, 0.2, h) * 0.6
 			color.a = maxf(_sand_weight(x, z, h), beach_sand) * (1.0 - damp * 0.7) * (1.0 - paved)
 			colors.append(color)
-	var faces: PackedVector3Array = PackedVector3Array()
 	for j in range(cells):
 		for i in range(cells):
 			var a: int = j * (cells + 1) + i
@@ -871,7 +896,7 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 			var d: int = c + 1
 			for k: int in [a, b, c, b, d, c]:
 				indices.append(k)
-				faces.append(verts[k])
+	var faces: PackedVector3Array = _collision_faces(verts, cells)
 
 	var arrays: Array = []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -891,10 +916,8 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = mesh
 	mi.visibility_range_end = VISIBLE_END
-	mi.visibility_range_end_margin = 100.0
-	# Chunk ring luar atau nyaris rata tidak perlu ikut pass bayangan.
-	if cells == COARSE_CELLS or high - low < 8.0:
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end_margin = 20.0
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var shape: ConcavePolygonShape3D = ConcavePolygonShape3D.new()
 	shape.backface_collision = true

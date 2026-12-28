@@ -15,7 +15,7 @@ const LAKE_CENTER: Vector3 = Vector3(-480.0, 0.0, 320.0)
 const LAKE_RADIUS: float = 170.0
 const WATER_RADIUS: float = 194.0
 const FRAME_BUDGET_USEC: int = 4000
-const WATER_RANGE: float = 700.0
+const WATER_RANGE: float = 280.0
 const BUILDING_RANGE: float = 420.0
 const TOWER_RANGE: float = 400.0
 const SHORE_SEGMENTS: int = 128
@@ -28,7 +28,7 @@ const COAST_Z: float = 1250.0
 
 const WATER_SHADER: String = """
 shader_type spatial;
-render_mode blend_mix, cull_disabled;
+render_mode cull_back, diffuse_lambert, specular_disabled;
 uniform vec3 deep_color : source_color = vec3(0.02, 0.17, 0.38);
 uniform vec3 shallow_color : source_color = vec3(0.10, 0.62, 0.62);
 uniform vec3 sky_color : source_color = vec3(0.45, 0.66, 0.80);
@@ -36,27 +36,22 @@ uniform vec3 foam_color : source_color = vec3(0.82, 0.90, 0.90);
 varying vec3 wpos;
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	VERTEX.y += sin(wpos.x * 0.11 + TIME * 1.1) * 0.06 + sin(wpos.z * 0.15 - TIME * 0.9) * 0.04;
 }
 void fragment() {
-	float a = cos(dot(wpos.xz, vec2(0.71, 0.53)) + TIME * 1.7) * 0.05;
-	float b = cos(dot(wpos.xz, vec2(-0.43, 0.89)) + TIME * 2.1) * 0.05;
-	NORMAL = mat3(VIEW_MATRIX) * normalize(vec3(a - b * 0.5, 1.0, a * 0.5 + b));
-	float f = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);
-	float fres = f * f * f;
+	float w = sin((wpos.x + wpos.z) * 0.35 + TIME * 1.4);
+	NORMAL = normalize((VIEW_MATRIX * vec4(w * 0.05, 1.0, w * 0.03, 0.0)).xyz);
+	float f = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
 	float edge = smoothstep(0.50, 0.97, UV.x);
-	float ripple = sin((wpos.x + wpos.z) * 0.35 + TIME * 1.4) * 0.014;
-	float foam = smoothstep(0.945, 0.98, UV.x + ripple) * (1.0 - smoothstep(1.02, 1.06, UV.x));
-	vec3 water = mix(mix(deep_color, shallow_color, edge), sky_color, fres * 0.7);
+	float foam = smoothstep(0.945, 0.98, UV.x + w * 0.014) * (1.0 - smoothstep(1.02, 1.06, UV.x));
+	vec3 water = mix(mix(deep_color, shallow_color, edge), sky_color, f * f * 0.65);
 	ALBEDO = mix(water, foam_color, foam * 0.75);
-	ALPHA = max(mix(mix(0.90, 0.68, edge), 0.93, fres), foam * 0.9);
-	ROUGHNESS = 0.08;
-	METALLIC = 0.15;
-	SPECULAR = 0.6;
+	ROUGHNESS = 0.3;
 }
 """
 
 var _mats: Dictionary = {}
+var _box_meshes: Dictionary = {}
+var _box_shapes: Dictionary = {}
 var _towers: Array[Vector3] = []
 var _layout: Script = null
 var _layout_checked: bool = false
@@ -255,6 +250,7 @@ func _mat(color: Color) -> StandardMaterial3D:
 		var m: StandardMaterial3D = StandardMaterial3D.new()
 		m.albedo_color = color
 		m.roughness = 0.9
+		m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 		_mats[key] = m
 	return _mats[key]
 
@@ -265,6 +261,7 @@ func _vertex_mat() -> StandardMaterial3D:
 		_vmat.vertex_color_use_as_albedo = true
 		_vmat.vertex_color_is_srgb = true
 		_vmat.roughness = 0.95
+		_vmat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	return _vmat
 
 
@@ -274,14 +271,19 @@ func _set_range(node: GeometryInstance3D, view_range: float) -> void:
 
 
 func _box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, solid: bool = true, view_range: float = 0.0, shadow: bool = true) -> Node3D:
-	var mesh: BoxMesh = BoxMesh.new()
-	mesh.size = size
-	mesh.material = _mat(color)
+	var mkey: Array = [size, color]
+	if not _box_meshes.has(mkey):
+		var made: BoxMesh = BoxMesh.new()
+		made.size = size
+		made.material = _mat(color)
+		_box_meshes[mkey] = made
+	var mesh: BoxMesh = _box_meshes[mkey]
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = mesh
-	if view_range > 0.0:
-		_set_range(mi, view_range)
-	if not shadow:
+	if view_range <= 0.0:
+		view_range = 320.0 + maxf(size.x, size.z) * 0.5
+	_set_range(mi, view_range)
+	if not shadow or maxf(size.x, maxf(size.y, size.z)) < 8.0:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if not solid:
 		mi.position = pos
@@ -292,10 +294,12 @@ func _box(parent: Node3D, pos: Vector3, size: Vector3, color: Color, solid: bool
 	body.collision_layer = 1
 	body.collision_mask = 0
 	body.add_child(mi)
-	var shape: BoxShape3D = BoxShape3D.new()
-	shape.size = size
+	if not _box_shapes.has(size):
+		var made_shape: BoxShape3D = BoxShape3D.new()
+		made_shape.size = size
+		_box_shapes[size] = made_shape
 	var col: CollisionShape3D = CollisionShape3D.new()
-	col.shape = shape
+	col.shape = _box_shapes[size]
 	body.add_child(col)
 	parent.add_child(body)
 	return body
@@ -590,7 +594,9 @@ func _add_water(root: Node3D, node_name: String, st: SurfaceTool, origin: Vector
 	water.position = origin
 	water.material_override = mat
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_set_range(water, WATER_RANGE + _lake_radius())
+	if water.mesh != null:
+		var ext: Vector3 = water.mesh.get_aabb().size
+		_set_range(water, WATER_RANGE + maxf(ext.x, ext.z) * 0.5)
 	root.add_child(water)
 
 
@@ -601,13 +607,17 @@ func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> v
 
 func _commit_flat(root: Node3D, node_name: String, st: SurfaceTool, color: Color) -> void:
 	var mesh: ArrayMesh = st.commit()
-	if mesh.get_surface_count() == 0:
+	if mesh == null or mesh.get_surface_count() == 0:
 		return
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.name = node_name
 	mi.mesh = mesh
-	var mat: StandardMaterial3D = _mat(color).duplicate()
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var key: String = color.to_html() + "_ds"
+	if not _mats.has(key):
+		var made: StandardMaterial3D = _mat(color).duplicate()
+		made.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mats[key] = made
+	var mat: StandardMaterial3D = _mats[key]
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(mi)
@@ -689,10 +699,10 @@ func _build_shore(root: Node3D, world_seed: int, terrain: TerrainB, shore: Packe
 		_commit_flat(root, "Gravel_%d" % sector, gravel, Color(0.57, 0.53, 0.43))
 		var mid_angle: float = TAU * (sector + 0.5) / 8.0
 		var center: Vector3 = c + Vector3(cos(mid_angle), 0.0, sin(mid_angle)) * _lake_radius()
-		_scatter_multimesh(root, reed, reeds, center, 360.0)
-		_scatter_multimesh(root, cattail, tails, center, 360.0)
-		_scatter_multimesh(root, pebble, pebbles, center, 300.0)
-		_scatter_multimesh(root, stone, stones, center, 450.0)
+		_scatter_multimesh(root, reed, reeds, center, 220.0)
+		_scatter_multimesh(root, cattail, tails, center, 220.0)
+		_scatter_multimesh(root, pebble, pebbles, center, 200.0)
+		_scatter_multimesh(root, stone, stones, center, 300.0)
 
 
 func _ground(c: Vector3, r: float, a: float, world_seed: int, terrain: TerrainB) -> Vector3:
@@ -767,6 +777,7 @@ func _solid(root: Node3D, node_name: String, parts: Array, pos: Vector3, boxes: 
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = _compose(parts)
 	_set_range(mi, view_range)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	for item: Array in boxes:
 		var shape: BoxShape3D = BoxShape3D.new()
@@ -838,10 +849,10 @@ func _build_lake_life(root: Node3D, world_seed: int, terrain: TerrainB, shore: P
 					grasses.append(t)
 		var mid_angle: float = TAU * (sector + 0.5) / 8.0
 		var center: Vector3 = c + Vector3(cos(mid_angle), 0.0, sin(mid_angle)) * _lake_radius()
-		_scatter_multimesh(root, palm, palms, center, 650.0)
-		_scatter_multimesh(root, nut, nuts, center, 240.0)
-		_scatter_multimesh(root, grass, grasses, center, 260.0)
-		_scatter_multimesh(root, flower, flowers, center, 260.0)
+		_scatter_multimesh(root, palm, palms, center, 320.0)
+		_scatter_multimesh(root, nut, nuts, center, 200.0)
+		_scatter_multimesh(root, grass, grasses, center, 220.0)
+		_scatter_multimesh(root, flower, flowers, center, 220.0)
 	_build_beach_props(root, world_seed, terrain, shore)
 	_build_dock_lamps(root)
 	_build_boats(root)
@@ -1634,6 +1645,8 @@ class Scatter extends Node:
 				3: _step_rock()
 		if _phase >= PHASES:
 			_root.set_meta("scatter_done", true)
+			_assets.clear()
+			_bodies.clear()
 			set_process(false)
 
 	func _next_phase() -> void:
@@ -1767,7 +1780,7 @@ class Scatter extends Node:
 	# Semak/pakis (cluster 1) dan rumput/bunga (cluster 4).
 	func _step_under(main: String, extra: String, target: int, limit: int, cluster: int) -> void:
 		if _count >= target or _attempts >= limit:
-			var view: float = 240.0 if cluster == 1 else 150.0
+			var view: float = 95.0 if cluster == 1 else 65.0
 			_flush(_low[main], _assets[main], view, false)
 			_flush(_low[extra], _assets[extra], view, false)
 			_next_phase()
@@ -1790,8 +1803,8 @@ class Scatter extends Node:
 
 	func _step_rock() -> void:
 		if _count >= ROCK_COUNT + 100 or _attempts >= 8000:
-			_flush(_rock_big, _assets["rock"], 500.0, true)
-			_flush(_rock_small, _assets["rock"], 260.0, false)
+			_flush(_rock_big, _assets["rock"], 180.0, false)
+			_flush(_rock_small, _assets["rock"], 90.0, false)
 			_next_phase()
 			return
 		_attempts += 1
@@ -1834,7 +1847,7 @@ class Scatter extends Node:
 
 	func _flush_trees() -> void:
 		for kind: String in _trees:
-			_flush(_trees[kind], _assets[kind], 450.0, true)
+			_flush(_trees[kind], _assets[kind], 210.0, false)
 
 	# Ubah isi grup menjadi MultiMesh per petak, lalu kosongkan.
 	func _flush(group: Dictionary, mesh: Mesh, view_range: float, shadows: bool) -> void:
