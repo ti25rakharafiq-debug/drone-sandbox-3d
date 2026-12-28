@@ -17,7 +17,7 @@ func _ready() -> void:
     process_mode = Node.PROCESS_MODE_ALWAYS
 
     var panel := PanelContainer.new()
-    panel.position = Vector2(8.0, 120.0)
+    panel.position = Vector2(330.0, 8.0)
     panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
     var style := StyleBoxFlat.new()
     style.bg_color = Color(0.0, 0.0, 0.0, 0.7)
@@ -27,7 +27,7 @@ func _ready() -> void:
 
     _label = Label.new()
     _label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    _label.add_theme_font_size_override("font_size", 12)
+    _label.add_theme_font_size_override("font_size", 11)
     panel.add_child(_label)
 
     # Daftar method script dipakai karena fungsi yang dicek bersifat static.
@@ -83,7 +83,7 @@ func _process(_delta: float) -> void:
     lines.append("Static RAM: %s" % ("n/a (release)" if ram <= 0.0 else "%.0f MB" % ram))
     lines.append("Video RAM: %.0f MB" % (Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0))
     var hlod := get_tree().get_first_node_in_group("hlod_proxy_manager")
-    if hlod != null:
+    if hlod != null and hlod.has_method("get_stats"):
         var st: Dictionary = hlod.call("get_stats")
         lines.append("HLOD detail/proxy/culled: %d / %d / %d" % [st["detail_chunks"], st["proxy_chunks"], st["culled_chunks"]])
     _append_entities(lines)
@@ -145,31 +145,40 @@ func _append_net(lines: PackedStringArray) -> void:
     var server: Variant = PCNetServer.primary
     if not is_instance_valid(server):
         server = get_tree().get_first_node_in_group("pc_net_server")
-    if not is_instance_valid(server) or not server.has_method("get_net_metrics"):
-        lines.append("Net: tidak tersedia")
+    if not is_instance_valid(server):
+        server = get_tree().root.find_child("PCNetServer*", true, false)
+    if not is_instance_valid(server) or not server.has_method("get_status"):
+        lines.append("Net: server tidak ditemukan")
         return
-    var raw: Variant = server.call("get_net_metrics")
-    if not (raw is Dictionary):
-        lines.append("Net: tidak tersedia")
-        return
-    var m: Dictionary = raw
-    lines.append("UDP Rx/Tx: %s / %s Hz" % [_metric(m, ["rx_hz", "udp_rx_hz"]), _metric(m, ["tx_hz", "udp_tx_hz"])])
-    lines.append("Jitter: %s ms" % _metric(m, ["jitter_ms"]))
-    lines.append("Packet age: %s ms" % _metric(m, ["packet_age_ms", "age_ms"]))
-    lines.append("Drop: %s" % _metric(m, ["drop_count", "drops", "dropped"]))
+    var st: Dictionary = server.call("get_status")
+    if bool(st.get("connected", false)):
+        lines.append("Net: TERHUBUNG %s %s" % [st.get("dev_name", ""), st.get("dev_ip", "")])
+        lines.append("Ping: %d ms  Rx: %.0f Hz" % [int(st.get("ping_ms", -1)), float(st.get("rx_hz", 0.0))])
+    else:
+        lines.append("Net: menunggu HP, IP PC %s" % ", ".join(PackedStringArray(st.get("local_ips", []))))
 
 
 func _append_perf_ms(lines: PackedStringArray) -> void:
-    if not Engine.has_meta("perf_ms"):
+    var raw: Variant = Engine.get_meta("perf_ms", {})
+    if not (raw is Dictionary) or raw.is_empty():
         lines.append("PHY ms: belum ada data")
         return
-    var raw: Variant = Engine.get_meta("perf_ms")
-    if not (raw is Dictionary):
-        return
-    var parts := PackedStringArray()
-    for k: String in ["drone", "traffic", "npc", "wild", "tank", "tram", "mono", "flight"]:
-        parts.append("%s=%s" % [k, _metric(raw, [k])])
-    lines.append("PHY ms: " + " ".join(parts))
+    var worst := "-"
+    var worst_ms := -1.0
+    var row := PackedStringArray()
+    for k: String in ["drone", "traffic", "npc", "wild", "boat", "tank", "tram", "mono", "impact", "world", "hlod", "flight"]:
+        var text := k + "=-"
+        if raw.has(k):
+            var ms := float(raw[k])
+            text = "%s=%.1f" % [k, ms]
+            if ms > worst_ms:
+                worst = k
+                worst_ms = ms
+        row.append(text)
+        if row.size() == 6:
+            lines.append("PHY ms: " + " ".join(row))
+            row.clear()
+    lines.append(">> TERBERAT: %s %.1f ms" % [worst, worst_ms])
 
 
 func _metric(m: Dictionary, keys: Array) -> String:

@@ -588,6 +588,9 @@ func _has_in_chain(script: Script, method_name: String) -> bool:
     return false
 
 func _test_damage_methods() -> void:
+    var impact: Script = _get_script("res://scripts/combat/impact_damage_system.gd")
+    if impact == null or not _has_in_chain(impact, "setup"):
+        errors.append("ImpactDamageSystem: setup hilang")
     var found := {}
     _index_scripts("res://scripts", found)
     for file_name in ["vehicle_actor", "tank_actor"]:

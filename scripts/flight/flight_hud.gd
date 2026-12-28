@@ -92,7 +92,7 @@ var _mute_button: Button
 var _armed_state := -1
 var _last_draw_ms := -1000
 
-const HUD_INTERVAL_MS := 48
+const HUD_INTERVAL_MS := 166
 const ANGLE_EPSILON := 0.003
 const BANNER_SEC := 3.5
 
@@ -396,11 +396,11 @@ func _update_status(d: Dictionary) -> void:
 
 
 func update_hud(d: Dictionary) -> void:
-    _update_status(d)
     var now := Time.get_ticks_msec()
     if now - _last_draw_ms < HUD_INTERVAL_MS:
         return
     _last_draw_ms = now
+    _update_status(d)
     var left_text := "BATT %s  %s  %s\nESC %s\nINTEGRITY %s\nPAYLOAD %s\n%s | %s%s\nINPUT %s" % [
         _num(d.get("voltage"), "%.1fV"), _num(d.get("percent"), "%d%%"),
         _num(d.get("current"), "%.1fA"), _num(d.get("esc_temp"), "%d C"),
@@ -409,7 +409,7 @@ func update_hud(d: Dictionary) -> void:
         " | RTH" if d.get("rth", false) else "", d.get("source_text", "KEYBOARD")]
     _set_text(_left, left_text)
     var stats: Dictionary = d.get("stats", {})
-    var right_text := "ALT %.1f m\nSPD %.0f km/h\nHOME %.0f m\n\nTank %d\nKendaraan %d\nGedung %d\nNPC %d" % [
+    var right_text := "ALT %.1f m\nSPD %.0f km/h\nHOME %.1f m\n\nTank %d\nKendaraan %d\nGedung %d\nNPC %d" % [
         d.get("altitude", 0.0), d.get("speed_kmh", 0.0), d.get("home_distance", 0.0),
         stats.get("tank", 0), stats.get("kendaraan", 0), stats.get("gedung", 0), stats.get("npc", 0)]
     _set_text(_right, right_text)

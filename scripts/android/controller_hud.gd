@@ -9,7 +9,7 @@ signal disconnect_pressed()
 const PULSE_MS := 250
 const ARM_THR_MAX := 0.12
 const MSG_MS := 3000
-const ARM_GRACE_MS := 2500
+const ARM_GRACE_MS := 6000
 const FLASH_MS := 700
 const VIBRATE_MS := 180
 const INFO_FONT_MAX := 22
@@ -405,9 +405,11 @@ func _process(delta: float) -> void:
 	if _telem.has("pitch_rad") or _telem.has("pitch_deg"):
 		pitch = rad_to_deg(float(_telem["pitch_rad"])) if _telem.has("pitch_rad") else float(_telem["pitch_deg"])
 	var w := minf(delta * 15.0, 1.0)
+	var before := Vector2(_horizon.roll, _horizon.pitch)
 	_horizon.roll = rad_to_deg(lerp_angle(deg_to_rad(_horizon.roll), deg_to_rad(roll), w))
 	_horizon.pitch = lerpf(_horizon.pitch, pitch, w)
-	_horizon.queue_redraw()
+	if before.distance_to(Vector2(_horizon.roll, _horizon.pitch)) > 0.2:
+		_horizon.queue_redraw()
 	_refresh_soft()
 
 

@@ -91,6 +91,7 @@ var _config := {}
 var _home := Vector3(0, 2, 0)
 var _zone_index := 0
 var _home_yaw := 0.0
+var _home_pos := Vector3.ZERO
 var _last_pos := Vector3.ZERO
 var _speed := 0.0
 var _prev_actions := {}
@@ -614,6 +615,7 @@ func _finish_spawn() -> void:
         _guards_pending = false
         _reinforce_military()
     _home = _safe_spawn(_home)
+    _home_pos = _home
     _place_drone(_home)
     for target in [_drone, _fc]:
         _call_any(target, ["set_home_position", "set_home"], [_home])
@@ -841,6 +843,7 @@ func _spawn_drone(at: Vector3) -> void:
     _v37_last_armed = false
     _v37_failsafe_on = false
     _v37_agl = 0.0
+    _home_pos = at
     _last_pos = at
     _speed = 0.0
     _arm_fail_time = 0.0
@@ -1125,7 +1128,7 @@ func _gather_input(delta: float, connected: bool) -> Dictionary:
     var keys: Dictionary = _keyboard.poll_input(delta)
     # Polling hanya dipakai bila umur paket diketahui, supaya input lama tidak dianggap baru.
     var age: Variant = _server_call("get_last_input_age_ms")
-    if age is int and age >= 0 and age <= NET_FRESH_MS:
+    if age is int and age >= 0 and age <= NET_FRESH_MS and Time.get_ticks_msec() - _net_time > 100:
         var pulled: Variant = _server_call("get_latest_input")
         if pulled is Dictionary:
             _on_net_input(pulled)
@@ -1422,7 +1425,7 @@ func _flight_step(delta: float) -> void:
 
     _stats_timer -= delta
     if _stats_timer <= 0.0:
-        _stats_timer = 0.33
+        _stats_timer = 0.5
         _update_stats()
 
     var data := _build_data(control, connected, armed, pos)
@@ -1431,7 +1434,7 @@ func _flight_step(delta: float) -> void:
 
     # Waktu nyata, supaya jarak antar kirim tidak pernah di bawah batas server.
     var tel_now := Time.get_ticks_msec()
-    if tel_now - _tel_last_ms >= 66:
+    if tel_now - _tel_last_ms >= 96:
         _tel_last_ms = tel_now
         var packet: Dictionary = _tel_args[0]
         for key in V37_PACKET_KEYS:
@@ -1497,11 +1500,11 @@ func _build_data(control: Dictionary, connected: bool, armed: bool, pos: Vector3
     data["pairing_id"] = str(pairing)
     data["altitude"] = pos.y
     data["speed_kmh"] = _speed * 3.6
-    data["home_distance"] = Vector2(pos.x - _home.x, pos.z - _home.z).length()
+    data["home_distance"] = Vector2(pos.x - _home_pos.x, pos.z - _home_pos.z).length()
     data["stats"] = _stats
     data["position"] = pos
     data["forward"] = forward
-    data["home"] = _home
+    data["home"] = _home_pos
     data["roll_rad"] = atan2(-basis_now.x.y, basis_now.y.y)
     data["pitch_rad"] = asin(clampf(forward.y, -1.0, 1.0))
     data["range_m"] = _vtx_range_m

@@ -53,6 +53,17 @@ var _last_input_ms: int = 0
 var _last_proc_ms: int = 0
 var _last_pump_ms: int = 0
 var _json := JSON.new()
+var _ips: Variant = null
+var _ips_ms := 0
+
+
+## Pindai interface jaringan mahal di Windows: simpan 10 detik.
+func _lan_ips() -> Variant:
+    var now := Time.get_ticks_msec()
+    if _ips == null or now - _ips_ms >= 10000:
+        _ips = NetProtocol.get_best_lan_ips()
+        _ips_ms = now
+    return _ips
 
 
 ## Terima 0/1/2 atau String; selalu kembalikan nama mode huruf besar.
@@ -232,7 +243,7 @@ func get_status() -> Dictionary:
         "dev_name": str(_client.get("name", "")),
         "dev_ip": str(_client.get("ip", "")),
         "pair_id": str(GameState.session_pair_code),
-        "local_ips": Array(NetProtocol.get_best_lan_ips()),
+        "local_ips": Array(_lan_ips()),
         "ping_ms": _ping_ms,
         "rx_hz": _rx_hz,
         "server": _status,
@@ -289,11 +300,11 @@ func _process(delta: float) -> void:
     var now := Time.get_ticks_msec()
     var stalled := _last_proc_ms > 0 and now - _last_proc_ms > 1000
     _last_proc_ms = now
-    if stalled:
-        _net_flush_backlog()
-    else:
-        _poll(discovery_udp)
-        _poll(control_udp)
+    # Setelah macet, PAIR_REQ tetap dilayani; CTRL lama dilebur di _poll.
+    if stalled and _linked:
+        _last_rx_ms = now
+    _poll(discovery_udp)
+    _poll(control_udp)
     _check_timeouts()
     _rx_window += delta
     if _rx_window >= 1.0:
@@ -310,14 +321,6 @@ func _net_resend_ok(ip: String, port: int, tel_port: int) -> void:
     _last_seq = -1
     _reply(control_udp, ip, port, tel_port, "PAIR_OK",
         {"token": _client.token, "tk": _client.token, "tel_port": tel_port})
-
-
-## Setelah main thread macet, CTRL/PING yang antre sudah basi dan dibuang.
-func _net_flush_backlog() -> void:
-    _net_drain_stale(discovery_udp, false)
-    _net_drain_stale(control_udp, true)
-    if _linked:
-        _last_rx_ms = Time.get_ticks_msec()
 
 
 func _net_drain_stale(udp: PacketPeerUDP, answer_ping: bool) -> void:
@@ -361,7 +364,10 @@ func net_pump_loading() -> void:
 
 func _poll(udp: PacketPeerUDP) -> void:
     var handled := 0
-    while udp.is_bound() and udp.get_available_packet_count() > 0 and handled < MAX_PER_FRAME:
+    var last_ctrl: Dictionary = {}
+    var last_ip := ""
+    var edges: Dictionary = {}
+    while udp.is_bound() and udp.get_available_packet_count() > 0 and handled < MAX_PER_FRAME * 8:
         handled += 1
         var bytes := udp.get_packet()
         var ip := udp.get_packet_ip()
@@ -379,12 +385,22 @@ func _poll(udp: PacketPeerUDP) -> void:
             "PAIR_REQ":
                 _on_pair_req(msg, ip, port)
             "CTRL":
-                _on_ctrl(msg, ip)
+                if _is_session(msg, ip):
+                    last_ctrl = msg
+                    last_ip = ip
+                    for key in ["trg", "trigger_payload", "rsp", "respawn", "cam", "cam_next"]:
+                        if _num(msg.get(key), 0.0) != 0.0:
+                            edges[key] = true
             "PING":
                 _on_ping(msg, ip, port)
             "UNPAIR":
                 if _is_session(msg, ip):
                     _end_session("unpair")
+                    last_ctrl = {}
+    # PING sudah dibalas di atas; hanya CTRL terbaru yang diproses.
+    if not last_ctrl.is_empty():
+        last_ctrl.merge(edges, true)
+        _on_ctrl(last_ctrl, last_ip)
 
 
 func _on_pair_req(msg: Dictionary, ip: String, port: int) -> void:
@@ -442,7 +458,7 @@ func _on_pair_req(msg: Dictionary, ip: String, port: int) -> void:
 func get_pending() -> Dictionary:
     if _delegate != null:
         return _delegate.get_pending()
-    return _pending.duplicate(true)
+    return {} if _pending.is_empty() else _pending.duplicate()
 
 
 func _accept(dev_id: String, dev_name: String, ip: String, port: int, tel_port: int, token: String, remember: bool) -> void:
@@ -587,7 +603,7 @@ func _beacon_data() -> Dictionary:
     var pc_name := OS.get_environment("COMPUTERNAME")
     if pc_name.is_empty():
         pc_name = "PC-" + OS.get_name()
-    var ips := Array(NetProtocol.get_best_lan_ips())
+    var ips := Array(_lan_ips())
     return {
         "pair_id": str(GameState.session_pair_code),
         "name": pc_name,
@@ -601,7 +617,7 @@ func _beacon_data() -> Dictionary:
 
 func _broadcast_beacon() -> void:
     var data := _beacon_data()
-    for target in NetProtocol.get_broadcast_addresses(NetProtocol.get_best_lan_ips()):
+    for target in NetProtocol.get_broadcast_addresses(_lan_ips()):
         _send(discovery_udp, target, NetProtocol.DISCOVERY_PORT, "BEACON", data)
 
 
