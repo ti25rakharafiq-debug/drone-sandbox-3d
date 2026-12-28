@@ -251,6 +251,7 @@ class Pedestrian extends Kit.Creature:
 	var step_interval := 0.0
 	var coarse := false
 	var coarse_acc := 0.0
+	var unseen := false
 
 	func build() -> void:
 		entity_type = "npc"
@@ -400,6 +401,13 @@ class Pedestrian extends Kit.Creature:
 				return
 			delta = coarse_acc
 			coarse_acc = 0.0
+		elif step_interval > 0.0:
+			# seluruh langkah diperjarang; delta diakumulasi agar kecepatan tetap
+			lod_t += delta
+			if lod_t < step_interval:
+				return
+			delta = lod_t
+			lod_t = 0.0
 		var run := panic_time > 0.0
 		if run:
 			# lari menjauhi ancaman sepanjang jalur
@@ -419,13 +427,9 @@ class Pedestrian extends Kit.Creature:
 		phase += delta * v * (2.4 if camel else 3.6)
 		position.x = p.x
 		position.z = p.z
-		if step_interval > 0.0:
-			# posisi XZ tetap tiap tick; tinggi tanah & tungkai diperjarang
-			lod_t -= delta
-			if lod_t > 0.0:
-				return
-			lod_t = step_interval
 		_place(p)
+		if unseen:
+			return
 		var swing := sin(phase) * (0.9 if run else 0.48)
 		if camel:
 			# langkah unta: dua kaki di sisi yang sama bergerak serempak
@@ -763,21 +767,17 @@ func _update_rings() -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var rig := _find_rig(cam)
 	var cam_pos := cam.global_position
-	if rig != null and rig.has_method("get_cam_pos"):
-		cam_pos = rig.call("get_cam_pos")
 	var forward := -cam.global_transform.basis.z
 	for n in _npcs:
 		var pos: Vector3 = n.global_position
 		var d := pos.distance_to(cam_pos)
 		var front := true
-		if rig != null and rig.has_method("is_in_forward_cone"):
-			front = bool(rig.call("is_in_forward_cone", pos, COARSE_DISTANCE, -0.2))
-		elif d > 0.1:
+		if d > 0.1:
 			front = forward.dot((pos - cam_pos) / d) > -0.2
 		n.far = d > FAR_DISTANCE
 		n.coarse = d > COARSE_DISTANCE
+		n.unseen = d > (CAMEL_VIEW_RANGE if n.npc_role == ROLE_CAMEL else NPC_VIEW_RANGE) + 10.0
 		if d < 30.0:
 			n.step_interval = 0.0
 		elif not front:

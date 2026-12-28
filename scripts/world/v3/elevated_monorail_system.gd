@@ -23,8 +23,9 @@ const CAR_LENGTH: float = 8.0
 const CAR_SPACING: float = 8.8
 const CARS_PER_TRAIN: int = 4
 const BOGIE_HALF: float = 2.8
-const BUILD_RANGE: float = 850.0
-const TRAIN_RANGE: float = 700.0
+const BUILD_RANGE: float = 700.0
+const TRAIN_RANGE: float = 520.0
+const CHUNK_SIZE: float = 80.0
 
 
 class MonoCar extends AnimatableBody3D:
@@ -44,6 +45,7 @@ var _cars: Array[MonoCar] = []
 var _car_offsets: PackedFloat32Array = PackedFloat32Array()
 var _mats: Dictionary = {}
 var _unit_box: BoxMesh
+var _batches: Dictionary = {}
 
 
 func build(_world_seed: int, _terrain: Object) -> Node3D:
@@ -56,20 +58,26 @@ func build(_world_seed: int, _terrain: Object) -> Node3D:
 	_head = 0.0
 	_unit_box = BoxMesh.new()
 	_unit_box.size = Vector3.ONE
+	_batches.clear()
 	_make_path()
 	_build_viaduct()
 	_build_pillars()
 	for i: int in range(HOLLOW_SITES.size()):
 		_build_hollow_building(i)
 	_build_trains()
+	_commit_batches()
 	_place_cars()
 	return self
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	if _total <= 0.0:
 		return
 	_head = fposmod(_head + TRAIN_SPEED * delta, _total)
+	# di luar jarak pandang posisi badan tidak perlu diperbarui
+	var cam: Camera3D = get_viewport().get_camera_3d()
+	if cam != null and cam.global_position.distance_to(global_position) > TRAIN_RANGE + LOOP_HALF * 2.0:
+		return
 	_place_cars()
 
 
@@ -132,16 +140,44 @@ func _mat(key: String, color: Color, rough: float = 0.8, metal: float = 0.0, glo
 	return m
 
 
-func _box(parent: Node3D, box_size: Vector3, pos: Vector3, mat: Material, rot: Basis = Basis.IDENTITY, far: float = BUILD_RANGE, shadow: bool = false) -> MeshInstance3D:
-	var mi: MeshInstance3D = MeshInstance3D.new()
-	mi.mesh = _unit_box
-	mi.material_override = mat
-	mi.transform = Transform3D(Basis(rot.x * box_size.x, rot.y * box_size.y, rot.z * box_size.z), pos)
-	mi.visibility_range_end = far
-	if not shadow:
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	parent.add_child(mi)
-	return mi
+func _box(parent: Node3D, box_size: Vector3, pos: Vector3, mat: Material, rot: Basis = Basis.IDENTITY, far: float = BUILD_RANGE, shadow: bool = false) -> void:
+	# Hanya dicatat; _commit_batches() menggabungkannya per induk/material/chunk.
+	var cell: Vector3i = Vector3i((pos / CHUNK_SIZE).floor())
+	cell.y = 0
+	var key: Array = [parent.get_instance_id(), mat.get_instance_id(), far, shadow, cell]
+	if not _batches.has(key):
+		_batches[key] = {"parent": parent, "mat": mat, "far": far, "shadow": shadow, "xf": []}
+	_batches[key]["xf"].append(Transform3D(Basis(rot.x * box_size.x, rot.y * box_size.y, rot.z * box_size.z), pos))
+
+
+func _commit_batches() -> void:
+	for batch: Dictionary in _batches.values():
+		var list: Array = batch["xf"]
+		var center: Vector3 = Vector3.ZERO
+		for xf: Transform3D in list:
+			center += xf.origin
+		center /= float(list.size())
+		var mm: MultiMesh = MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = _unit_box
+		mm.instance_count = list.size()
+		var spread: float = 0.0
+		for i: int in range(list.size()):
+			var xf: Transform3D = list[i]
+			xf.origin -= center
+			spread = maxf(spread, xf.origin.length())
+			mm.set_instance_transform(i, xf)
+		var mmi: MultiMeshInstance3D = MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = batch["mat"]
+		mmi.position = center
+		# jarak diukur ke pusat chunk, jadi ditambah radiusnya
+		mmi.visibility_range_end = float(batch["far"]) + spread
+		if not batch["shadow"]:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var parent: Node3D = batch["parent"]
+		parent.add_child(mmi)
+	_batches.clear()
 
 
 func _collider(body: CollisionObject3D, box_size: Vector3, pos: Vector3, rot: Basis = Basis.IDENTITY) -> void:
@@ -219,7 +255,7 @@ func _add_pillar(body: StaticBody3D, p: Vector3, rot: Basis, mat: Material) -> v
 	var top: float = 18.6
 	var height: float = top - GROUND_Y
 	var column_pos: Vector3 = Vector3(p.x, GROUND_Y + height * 0.5, p.z)
-	_box(body, Vector3(1.4, height, 1.4), column_pos, mat, rot, BUILD_RANGE, true)
+	_box(body, Vector3(1.4, height, 1.4), column_pos, mat, rot)
 	_collider(body, Vector3(1.4, height, 1.4), column_pos, rot)
 	var cap_pos: Vector3 = Vector3(p.x, 20.15, p.z)
 	_box(body, Vector3(3.4, 0.9, 1.8), cap_pos, mat, rot)
@@ -270,7 +306,7 @@ func _build_hollow_building(index: int) -> void:
 func _wall(parent: Node3D, wall_name: String, wall_size: Vector3, pos: Vector3, mat: Material) -> void:
 	var body: StaticBody3D = _static_body(parent, wall_name)
 	body.position = pos
-	_box(body, wall_size, Vector3.ZERO, mat, Basis.IDENTITY, BUILD_RANGE, true)
+	_box(parent, wall_size, pos, mat, Basis.IDENTITY, BUILD_RANGE, true)
 	_collider(body, wall_size, Vector3.ZERO)
 
 

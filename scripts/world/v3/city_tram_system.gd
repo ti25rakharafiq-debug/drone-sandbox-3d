@@ -316,7 +316,7 @@ func _set_lamps(tram: Dictionary) -> void:
 	lamps[1].material_override = tail if forward else head
 
 
-func _process(delta: float) -> void:
+func _physics_process(delta: float) -> void:
 	for tram: Dictionary in _trams:
 		var distance: float = tram["distance"]
 		var direction: float = tram["direction"]

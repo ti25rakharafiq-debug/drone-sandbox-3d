@@ -13,11 +13,13 @@ var _clock: float = 0.0
 var _lake_y: float = 0.0
 var _river_y: float = 0.0
 var _sea_y: float = 0.0
+var _quad_cache: Dictionary = {}
+var _ramp_cache: Dictionary = {}
 
 
 class Vessel extends StaticBody3D:
-	const VIEW_SMALL: float = 700.0
-	const VIEW_BIG: float = 1800.0
+	const VIEW_SMALL: float = 500.0
+	const VIEW_BIG: float = 1300.0
 
 	var hp: float = 60.0
 	var max_hp: float = 60.0
@@ -39,6 +41,7 @@ class Vessel extends StaticBody3D:
 	var fx_script: GDScript
 	var timer: float = 0.0
 	var wreck_age: float = 0.0
+	var idle_t: float = 0.0
 
 	func _ready() -> void:
 		collision_layer = 8
@@ -248,10 +251,23 @@ func _spawn(kind: String, slot: int, mesh: ArrayMesh, size: Vector3, hit_points:
 
 
 func _update_all(delta: float, snap: bool) -> void:
+	var cam: Camera3D = null
+	if not snap and is_inside_tree():
+		cam = get_viewport().get_camera_3d()
 	for v: Vessel in _vessels:
 		if v.is_destroyed:
 			v.tick_wreck(delta)
 			continue
+		var step: float = delta
+		if cam != null:
+			var dist: float = cam.global_position.distance_to(v.global_position)
+			var view: float = Vessel.VIEW_BIG if v.vehicle_type == "ferry_cargo" else Vessel.VIEW_SMALL
+			var interval: float = 0.5 if dist > view + 60.0 else (0.05 if dist > 350.0 else 0.0)
+			v.idle_t += delta
+			if v.idle_t < interval:
+				continue
+			step = v.idle_t
+			v.idle_t = 0.0
 		var pos: Vector3 = v.position
 		var dir: Vector2 = Vector2.RIGHT
 		var i: int = v.slot
@@ -280,7 +296,7 @@ func _update_all(delta: float, snap: bool) -> void:
 			dir = Vector2(1.0 if cos(_clock * 0.018) >= 0.0 else -1.0, 0.0)
 		var yaw: float = atan2(-dir.y, dir.x)
 		if not snap:
-			yaw = lerp_angle(v.rotation.y, yaw, minf(delta * 1.6, 1.0))
+			yaw = lerp_angle(v.rotation.y, yaw, minf(step * 1.6, 1.0))
 		pos.y += sin(_clock * 1.7 + float(i)) * 0.06
 		v.position = pos
 		v.rotation.y = yaw
@@ -315,10 +331,16 @@ func _emitter(amount: int, life: float, size: float, color: Color, is_fire: bool
 	p.scale_amount_max = 1.6
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.visibility_range_end = view
-	var ramp: Gradient = Gradient.new()
-	ramp.set_color(0, color)
-	ramp.set_color(1, Color(color.r, color.g, color.b, 0.0))
-	p.color_ramp = ramp
+	var key: String = "%s_%.2f_%s" % [color.to_html(), size, is_fire]
+	if not _ramp_cache.has(color):
+		var ramp: Gradient = Gradient.new()
+		ramp.set_color(0, color)
+		ramp.set_color(1, Color(color.r, color.g, color.b, 0.0))
+		_ramp_cache[color] = ramp
+	p.color_ramp = _ramp_cache[color]
+	if _quad_cache.has(key):
+		p.mesh = _quad_cache[key]
+		return p
 	var quad: QuadMesh = QuadMesh.new()
 	quad.size = Vector2.ONE * size * 2.0
 	var mat: StandardMaterial3D = StandardMaterial3D.new()
@@ -334,6 +356,7 @@ func _emitter(amount: int, life: float, size: float, color: Color, is_fire: bool
 		if tex is Texture2D:
 			mat.albedo_texture = tex
 	quad.material = mat
+	_quad_cache[key] = quad
 	p.mesh = quad
 	return p
 

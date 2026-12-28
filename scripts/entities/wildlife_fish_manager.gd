@@ -14,6 +14,11 @@ const POOL_CENTER := Vector2(-1065.0, -975.0)
 const POOL_CLEAR_RADIUS := 42.0
 const MOUNTAIN_CENTER := Vector2(-1280.0, -1200.0)
 const MOUNTAIN_STEEP_RADIUS := 280.0
+const VIEW_BEAST := 420.0
+const VIEW_LARGE := 620.0
+const VIEW_BIRD := 520.0
+const VIEW_FISH := 220.0
+const GROUND_INTERVAL := 0.1
 
 ## Pembuat mesh gabungan: satu draw call per bagian bergerak, di-cache per spesies.
 class Mesher:
@@ -88,7 +93,7 @@ class Mesher:
 	static func attach(parent: Node3D, key: String, parts: Array, shadow: bool = false, unshaded: bool = false) -> MeshInstance3D:
 		var mi := MeshInstance3D.new()
 		mi.mesh = mesh(key, parts, unshaded)
-		mi.visibility_range_end = 1200.0
+		mi.visibility_range_end = VIEW_LARGE
 		if not shadow:
 			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent.add_child(mi)
@@ -210,6 +215,8 @@ class Beast extends Animal:
 	var phase := 0.0
 	var far := false
 	var lod_acc := 0.0
+	var ground_t := 0.0
+	var ground_y := 0.0
 
 	func build(id: String) -> void:
 		fauna_id = id
@@ -410,6 +417,8 @@ class Beast extends Animal:
 			band["goal"] = _random_point()
 		var p := Land.safe(home + slot)
 		position = _snap(p)
+		ground_y = position.y
+		ground_t = 0.0
 		rotation = Vector3(0, randf() * TAU, 0)
 
 	func alive_update(delta: float) -> void:
@@ -437,7 +446,11 @@ class Beast extends Animal:
 		if Land.forbidden(next):
 			band["goal"] = home
 			return
-		position = _snap(next)
+		ground_t -= step
+		if ground_t <= 0.0:
+			ground_t = GROUND_INTERVAL
+			ground_y = _snap(next).y
+		position = Vector3(next.x, ground_y, next.y)
 		rotation.y = lerp_angle(rotation.y, atan2(-dir.x, -dir.y), minf(step * 6.0, 1.0))
 		phase += step * v * (5.0 if fauna_id == "rabbit" else 2.6)
 		if far:
@@ -472,6 +485,8 @@ class Bird extends Animal:
 	var far := false
 	var lod_acc := 0.0
 	var eagle := false
+	var floor_y := 0.0
+	var floor_msec := 0
 
 	func build() -> void:
 		points = 100 if eagle else 60
@@ -498,11 +513,16 @@ class Bird extends Animal:
 		speed = randf_range(7.0, 12.0)
 		# ketinggian relatif terhadap terrain supaya tidak menembus bukit
 		center.y = Kit.ground(height_fn, center.x, center.z) + randf_range(40.0, 105.0)
+		floor_msec = 0
 		_orbit()
 
 	func _orbit() -> void:
 		var p := center + Vector3(cos(angle) * radius, sin(angle * 2.0) * 4.0, sin(angle) * radius)
-		p.y = maxf(p.y, Kit.ground(height_fn, p.x, p.z) + 15.0)
+		var now := Time.get_ticks_msec()
+		if now >= floor_msec:
+			floor_msec = now + 300
+			floor_y = Kit.ground(height_fn, p.x, p.z) + 15.0
+		p.y = maxf(p.y, floor_y)
 		position = p
 		rotation.y = atan2(sin(angle), -cos(angle))
 
@@ -694,6 +714,17 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		_fish.append(f)
 		_schools[f.school].append(f)
 	_assign_herds()
+	_apply_view_ranges()
+
+func _apply_view_ranges() -> void:
+	for n in _animals + _fish:
+		var view := VIEW_FISH
+		if n is Bird:
+			view = VIEW_BIRD
+		elif n is Beast:
+			view = VIEW_LARGE if n.fauna_id in ["camel", "elephant", "giraffe"] else VIEW_BEAST
+		for mi in n.find_children("*", "MeshInstance3D", true, false):
+			(mi as MeshInstance3D).visibility_range_end = view
 
 func _spawn_band(id: String, count: int, center: Vector2, roam: float) -> void:
 	var home := Land.safe(center)
