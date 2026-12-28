@@ -39,7 +39,7 @@ window/handheld/orientation=4
 [physics]
 
 common/max_physics_steps_per_frame=1
-common/physics_ticks_per_second=30
+common/physics_ticks_per_second=60
 
 [rendering]
 
