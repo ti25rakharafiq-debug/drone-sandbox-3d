@@ -647,6 +647,7 @@ func _build_visual() -> void:
 	var meshes: Array = _mesh_cache[key]
 	_add_batched(_visual, meshes[0], VEHICLE_VIEW_RANGE)
 	_add_batched(_visual, meshes[1], LIGHT_VIEW_RANGE)
+	_lamps = _visual.get_child(_visual.get_child_count() - 1) as MeshInstance3D
 	match vehicle_type:
 		"motorcycle":
 			_axle(0.0, 0.36, -0.78, 0.14)
@@ -1047,6 +1048,13 @@ var _lod_acc: float = 0.0
 
 var tm_acc := randf() * 0.5
 var _tm_shown := true
+var _lamps: MeshInstance3D
+
+func tm_can_sleep() -> bool:
+	return _resting and (_rider == null or _rider_vel == Vector3.ZERO)
+
+func tm_wreck(step: float) -> void:
+	_tumble(step)
 
 ## Gerak ringan untuk tier menengah: tanpa sensor, slope, atau roda.
 func tm_glide(step: float) -> void:
@@ -1070,6 +1078,8 @@ func tm_detail(on: bool) -> void:
 	if on == _tm_shown:
 		return
 	_tm_shown = on
+	if _lamps != null:
+		_lamps.visible = on
 	for w in _wheels:
 		w.visible = on
 	if _rider != null:
@@ -1084,22 +1094,6 @@ func tm_step(step: float, seen: bool, far: bool) -> void:
 	_drive(step)
 
 func _physics_process(delta: float) -> void:
-	if not is_destroyed:
-		var now := Time.get_ticks_msec()
-		if not is_instance_valid(_lod_cam) or now >= _lod_cam_msec:
-			_lod_cam_msec = now + 500
-			_lod_cam = get_viewport().get_camera_3d()
-		if is_instance_valid(_lod_cam):
-			var d2: float = _lod_cam.global_position.distance_squared_to(global_position)
-			if d2 > 380.0 * 380.0:
-				_lod_acc = 0.0
-				return
-			if d2 > 220.0 * 220.0:
-				_lod_acc += delta
-				if _lod_acc < 0.18:
-					return
-				delta = minf(_lod_acc, 0.2)
-	_lod_acc = 0.0
 	_physics_full(delta)
 
 
@@ -1109,18 +1103,7 @@ func _physics_full(delta: float) -> void:
 		return
 	if _parked:
 		return
-	_view_t -= delta
-	if _view_t <= 0.0:
-		_view_t = 0.15 + randf() * 0.05
-		_seen = in_view(self, global_position)
-		_far = _is_far()
-	_acc += delta
-	var interval := BEHIND_TICK if not _seen else (FAR_TICK if _far else 0.0)
-	if _acc < interval:
-		return
-	var step := minf(_acc, 0.5)
-	_acc = 0.0
-	_drive(step)
+	_drive(delta)
 
 func _drive(delta: float) -> void:
 	var to := _target - position
@@ -1160,15 +1143,16 @@ func _drive(delta: float) -> void:
 			return
 	var near := _seen and not _far
 	_ground_t -= delta
-	if near or _ground_t <= 0.0:
-		_ground_t = FAR_INTERVAL
+	var due := _ground_t <= 0.0
+	if due:
+		_ground_t = 0.1 if near else FAR_INTERVAL
 		position.y = ground(height_fn, position.x, position.z)
 	rotation.y = lerp_angle(rotation.y, atan2(-fwd.x, -fwd.z), minf(delta * 9.0, 1.0))
-	if near:
+	if near and due:
 		var ahead := position + fwd * _half_len
 		var behind := position - fwd * _half_len
 		var slope := atan2(ground(height_fn, ahead.x, ahead.z) - ground(height_fn, behind.x, behind.z), _half_len * 2.0)
-		rotation.x = lerp_angle(rotation.x, clampf(slope, -0.35, 0.35), minf(delta * 6.0, 1.0))
+		rotation.x = lerp_angle(rotation.x, clampf(slope, -0.35, 0.35), 0.6)
 	if _seen and not _far:
 		for w in _wheels:
 			w.rotate_x(-_speed * delta / _wheel_r)

@@ -3,9 +3,9 @@ extends Node3D
 
 const Vehicle = preload("res://scripts/entities/vehicle_actor.gd")
 const FALLBACK := [-320.0, -240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0, 320.0]
-const RING_MIN := 60.0
-const RING_MAX := 360.0
-const RING_DESPAWN := 400.0
+const RING_MIN := 45.0
+const RING_MAX := 130.0
+const RING_DESPAWN := 170.0
 const STREAM_INTERVAL := 0.5
 const MOVES_PER_STREAM := 6
 const SAMPLE_STEP := 25.0
@@ -84,6 +84,7 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 func _spawn(type: String, h: Callable) -> Vehicle:
 	var v := Vehicle.new()
 	add_child(v)
+	v.set_physics_process(false)
 	v.neighbors = _vehicles
 	v.drone_provider = get_drone
 	v.configure(type, _xs, _zs, h)
@@ -211,10 +212,10 @@ func _spot_ok(v: Vehicle, at: Vector3, focus: Vector3, allow_visible: bool) -> b
 	var dist := _flat_distance(at, focus)
 	if dist > RING_MAX or dist < (25.0 if allow_visible else RING_MIN):
 		return false
-	if not allow_visible:
-		var cam := _v39_camera()
-		var seen_at := Vector3(at.x, focus.y if cam == null else 2.0, at.z)
-		if cam != null and cam.global_position.distance_to(seen_at) < Vehicle.VEHICLE_VIEW_RANGE + 10.0 and Vehicle.in_view(self, seen_at):
+	if not allow_visible and _fwd != Vector3.ZERO:
+		var rel := Vector3(at.x, 2.0, at.z) - _eye
+		var seen_dist := rel.length()
+		if seen_dist < 100.0 and rel.dot(_fwd) > -0.2 * seen_dist:
 			return false
 	for o in _vehicles:
 		if o != v and _flat_distance(o.position, at) < 10.0:
@@ -257,6 +258,9 @@ func _on_vehicle_respawned(v: Vehicle) -> void:
 	_relocate(v, _focus(), false)
 
 var _v39_cam: Camera3D
+var _rig: Node
+var _eye := Vector3.ZERO
+var _fwd := Vector3.ZERO
 
 func _v39_camera() -> Camera3D:
 	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
@@ -265,9 +269,9 @@ func _v39_camera() -> Camera3D:
 
 var _rr := 0
 
-func step_traffic(dt: float, cam_pos: Vector3, cam_fwd: Vector3, in_cone: float = 0.25) -> void:
+func step_traffic(dt: float, cam_pos: Vector3, cam_fwd: Vector3, _in_cone: float = 0.25) -> void:
 	var count := _vehicles.size()
-	var budget := 6
+	var budget := 4
 	var next_rr := _rr
 	for k in count:
 		var i := (_rr + k) % count
@@ -275,25 +279,35 @@ func step_traffic(dt: float, cam_pos: Vector3, cam_fwd: Vector3, in_cone: float 
 		if v.is_destroyed:
 			v.visible = true
 			v.tm_detail(true)
-			if not v.is_physics_processing():
-				v.set_physics_process(true)
+			var asleep := v.tm_can_sleep()
+			if v.is_physics_processing() == asleep:
+				v.set_physics_process(not asleep)
+				v.tm_acc = 0.0
+			if asleep:
+				v.tm_acc += dt
+				if v.tm_acc >= 0.5:
+					var wreck_step: float = v.tm_acc
+					v.tm_acc = 0.0
+					v.tm_wreck(wreck_step)
 			continue
 		if v.is_physics_processing():
 			v.set_physics_process(false)
 		var off := v.global_position - cam_pos
-		var d2 := off.length_squared() if cam_fwd != Vector3.ZERO else 0.0
-		var dot := off.dot(cam_fwd)
-		if d2 > 165.0 * 165.0 or (d2 > 45.0 * 45.0 and dot < 0.0):
+		var dist := off.length() if cam_fwd != Vector3.ZERO else 0.0
+		var dot := off.dot(cam_fwd) / dist if dist > 0.01 else 1.0
+		if dist > 135.0 or (dist > 30.0 and dot < 0.0):
 			v.visible = false
-			v.tm_acc = 0.0
+			v.tm_acc = minf(v.tm_acc + dt, 3.0)
 			continue
 		v.visible = true
-		var front := cam_fwd == Vector3.ZERO or dot > in_cone * sqrt(d2)
-		var active := d2 <= 30.0 * 30.0 or (front and d2 <= 75.0 * 75.0)
+		var active := dist <= 60.0 and dot >= 0.42
 		v.tm_detail(active)
-		v.tm_acc = minf(v.tm_acc + dt, 0.5)
+		v.tm_acc = maxf(v.tm_acc, minf(v.tm_acc + dt, 0.5))
 		if active:
-			v.tm_step(v.tm_acc, true, false)
+			if v.tm_acc > 0.5:
+				v.tm_glide(v.tm_acc)
+			else:
+				v.tm_step(v.tm_acc, true, false)
 			v.tm_acc = 0.0
 		elif budget > 0:
 			budget -= 1
@@ -309,10 +323,19 @@ func _physics_process(delta: float) -> void:
 
 func _v40_tick(delta: float) -> void:
 	var cam := _v39_camera()
+	if not is_instance_valid(_rig):
+		_rig = get_tree().get_first_node_in_group("camera_rig")
+	_eye = Vector3.ZERO
+	_fwd = Vector3.ZERO
 	if cam != null:
-		step_traffic(delta, cam.global_position, -cam.global_transform.basis.z)
-	else:
-		step_traffic(delta, Vector3.ZERO, Vector3.ZERO)
+		_eye = cam.global_position
+		_fwd = -cam.global_transform.basis.z
+		if is_instance_valid(_rig):
+			if _rig.has_method("get_cam_pos"):
+				_eye = _rig.call("get_cam_pos")
+			if _rig.has_method("get_cam_forward"):
+				_fwd = _rig.call("get_cam_forward")
+	step_traffic(delta, _eye, _fwd)
 	_stream_t -= delta
 	if _stream_t > 0.0 or _civilians.is_empty():
 		return
