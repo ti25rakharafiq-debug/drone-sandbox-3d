@@ -158,7 +158,7 @@ func get_pairing_id() -> String:
 
 
 func get_latest_input() -> Dictionary:
-    return _source()._last_input.duplicate(true)
+    return _source()._last_input.duplicate()
 
 
 ## -1 jika belum ada paket CTRL pada sesi ini.
@@ -315,7 +315,7 @@ func _net_resend_ok(ip: String, port: int, tel_port: int) -> void:
 ## Setelah main thread macet, CTRL/PING yang antre sudah basi dan dibuang.
 func _net_flush_backlog() -> void:
     _net_drain_stale(discovery_udp, false)
-    _net_drain_stale(control_udp, false)
+    _net_drain_stale(control_udp, true)
     if _linked:
         _last_rx_ms = Time.get_ticks_msec()
 
@@ -333,7 +333,7 @@ func _net_drain_stale(udp: PacketPeerUDP, answer_ping: bool) -> void:
         if answer_ping and type == "PING":
             _reply(udp, ip, port, _client.tel_port, "PONG",
                 {"ts": msg.get("ts", 0), "seq": msg.get("seq", 0)})
-        elif not answer_ping and type == "UNPAIR":
+        elif type == "UNPAIR":
             _end_session("unpair")
 
 
@@ -499,8 +499,9 @@ func _on_ctrl(msg: Dictionary, ip: String) -> void:
 
 
 func _publish_input(ctrl: Dictionary) -> void:
-    EventBus.controller_input_updated.emit(ctrl.duplicate(true))
-    control_received.emit(ctrl.duplicate(true))
+    var copy := ctrl.duplicate()
+    EventBus.controller_input_updated.emit(copy)
+    control_received.emit(copy)
 
 
 func _on_ping(msg: Dictionary, ip: String, port: int) -> void:

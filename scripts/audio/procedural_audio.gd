@@ -68,13 +68,21 @@ func _exit_tree() -> void:
         _player.stop()
 
 
+func _wake() -> void:
+    if _playback != null:
+        set_process(true)
+
+
 func start_drone_hum() -> void:
     _hum_on = true
+    _wake()
 
 
 func update_drone_hum(avg_rpm_norm: float, armed: bool) -> void:
     _rpm_target = clampf(avg_rpm_norm, 0.0, 1.0)
     _armed = armed
+    if armed:
+        _wake()
 
 
 # Dipanggil FlightWorldMain tiap physics frame.
@@ -94,6 +102,8 @@ func set_armed(armed: bool) -> void:
     var first := _armed_override == -1
     _armed_override = next_state
     _armed = armed
+    if armed:
+        _wake()
     # Disarm akibat ledakan tidak perlu bip yang menimpa suara ledakan.
     if not first and (armed or Time.get_ticks_msec() - _last_boom_ms > 1500):
         play_beep("arm" if armed else "disarm")
@@ -165,6 +175,7 @@ func _add_voice(kind: String, dur: float, amp: float, freq: float, delay: float 
     v.freq = freq
     v.delay = delay
     _voices.append(v)
+    _wake()
 
 
 func _process(_delta: float) -> void:
@@ -182,6 +193,7 @@ func _process(_delta: float) -> void:
         _voices.clear()
         _hum_amp = 0.0
         _playback.push_buffer(_buf)
+        set_process(false)
         return
     var dt := 1.0 / RATE
     for i in frames:
@@ -190,7 +202,8 @@ func _process(_delta: float) -> void:
             s += _voice_sample(v, dt)
         # Soft clamp: linear sampai 0.6, lalu melengkung halus menuju 0.95.
         if absf(s) > 0.6:
-            s = signf(s) * (0.6 + 0.35 * tanh((absf(s) - 0.6) / 0.35))
+            var x := (absf(s) - 0.6) / 0.35
+            s = signf(s) * (0.6 + 0.35 * x / (1.0 + x))
         _buf[i] = Vector2(s, s)
     _playback.push_buffer(_buf)
     for i in range(_voices.size() - 1, -1, -1):

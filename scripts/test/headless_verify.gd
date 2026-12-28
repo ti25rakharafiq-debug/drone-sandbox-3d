@@ -289,6 +289,8 @@ func _test_flight() -> void:
     for key in ["voltage", "percent", "current", "esc_temp", "integrity", "ammo", "armed", "arm_block_reason"]:
         if not t.has(key):
             errors.append("Telemetri tanpa kunci " + key)
+    if float(t.get("integrity", 0.0)) < 99.0:
+        errors.append("Drone baru: integrity telemetri harus >= 99")
 
     await _fly(drone, {"throttle": 0.0, "arm": false, "mode": 0}, 90)
     await _fly(drone, {"throttle": 0.0, "arm": true, "mode": 0}, 20)

@@ -9,7 +9,7 @@ signal disconnect_pressed()
 const PULSE_MS := 250
 const ARM_THR_MAX := 0.12
 const MSG_MS := 3000
-const ARM_GRACE_MS := 300
+const ARM_GRACE_MS := 1500
 const FLASH_MS := 700
 const VIBRATE_MS := 180
 const INFO_FONT_MAX := 22
@@ -110,6 +110,7 @@ var _pc_was_armed := false
 var _armed_ms := -100000
 var _msg := ""
 var _msg_until := 0
+var _next_refresh := 0
 
 
 func _ready() -> void:
@@ -406,7 +407,9 @@ func _process(delta: float) -> void:
 	_horizon.roll = rad_to_deg(lerp_angle(deg_to_rad(_horizon.roll), deg_to_rad(roll), w))
 	_horizon.pitch = lerpf(_horizon.pitch, pitch, w)
 	_horizon.queue_redraw()
-	_refresh()
+	if Time.get_ticks_msec() >= _next_refresh:
+		_next_refresh = Time.get_ticks_msec() + 100
+		_refresh()
 
 
 func _refresh() -> void:
@@ -428,7 +431,8 @@ func _refresh() -> void:
 		color = GREEN
 		caption = "ARMED (TAP DISARM)"
 	_arm.text = caption
-	_arm_style.bg_color = color
+	if _arm_style.bg_color != color:
+		_arm_style.bg_color = color
 
 	var now := Time.get_ticks_msec()
 	var age := now - _last_rx
@@ -443,7 +447,9 @@ func _refresh() -> void:
 		_num(["voltage", "battery_v"], 0.0), int(_num(["percent", "battery_pct"], 0.0)),
 		_num(["altitude", "alt"], 0.0), _num(["speed_kmh"], 0.0), link]
 	_fit_info("● " + body)
-	_info.text = "[center][color=%s]●[/color] %s[/center]" % [dot, body]
+	var markup := "[center][color=%s]●[/color] %s[/center]" % [dot, body]
+	if _info.text != markup:
+		_info.text = markup
 	_refresh_payload(now)
 
 	var reason := ""

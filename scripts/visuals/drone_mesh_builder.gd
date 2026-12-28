@@ -29,6 +29,7 @@ var _destroyed: bool = false
 var _flash_active: bool = false
 var _flash_phase: float = 0.0
 var _flash_mat: StandardMaterial3D = null
+var _mesh_cache: Dictionary = {}
 
 func build_drone(config: Dictionary, parts_catalog_ref = null) -> void:
 	_clear()
@@ -115,6 +116,7 @@ func _clear() -> void:
 			remove_child(child)
 			child.queue_free()
 	_groups.clear()
+	_mesh_cache.clear()
 	_base_pos.clear()
 	_discs.clear()
 	_leds.clear()
@@ -461,8 +463,11 @@ func _overlay_material(color: Color) -> StandardMaterial3D:
 func _set_overlay(group_name: String, mat: Material) -> void:
 	if not _groups.has(group_name):
 		return
-	for mesh in _groups[group_name].find_children("*", "MeshInstance3D", true, false):
-		mesh.material_overlay = mat
+	if not _mesh_cache.has(group_name):
+		_mesh_cache[group_name] = _groups[group_name].find_children("*", "MeshInstance3D", true, false)
+	for mesh in _mesh_cache[group_name]:
+		if is_instance_valid(mesh):
+			mesh.material_overlay = mat
 
 func _refresh_overlays() -> void:
 	if _hl_mat == null:
@@ -493,6 +498,7 @@ func _build_receiver() -> void:
 		_put_small("ReceiverGroup", PartGeometryLib.make_tube_between(pos + Vector3(x * 0.007, 0, 0.004), pos + Vector3(x * 0.038, 0.012, 0.035), 0.0014, black))
 
 func _build_wire_group() -> void:
+	_mesh_cache.erase("WiresGroup")
 	_groups["WiresGroup"] = WireHarnessBuilder.new().build_wires(self, _config, _wire_args[0], _wire_args[1], _wire_args[2], _wire_args[3], _wire_args[4])
 	_groups["WiresGroup"].visible = not _exploded
 

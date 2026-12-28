@@ -349,9 +349,16 @@ func _update_basic_arming() -> void:
 func _physics_process(delta: float) -> void:
     step_physics_manual(delta)
 
+var _ray_q: PhysicsRayQueryParameters3D = null
+
 func _ray_distance(from: Vector3, length: float, mask: int) -> float:
-    var query := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * length, mask, [get_rid()])
-    var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(query)
+    if _ray_q == null:
+        _ray_q = PhysicsRayQueryParameters3D.new()
+        _ray_q.exclude = [get_rid()]
+    _ray_q.from = from
+    _ray_q.to = from + Vector3.DOWN * length
+    _ray_q.collision_mask = mask
+    var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(_ray_q)
     if hit.is_empty():
         return -1.0
     return from.distance_to(hit["position"])
@@ -377,8 +384,10 @@ func step_physics_manual(delta: float) -> void:
     _prev_vel = linear_velocity
     _prev_ang = angular_velocity
 
-    var agl: float = _ray_distance(xf.origin, 500.0, 1 | 4)
-    _agl = agl if agl >= 0.0 else maxf(xf.origin.y, 0.0)
+    var agl: float = _agl
+    if _agl < 45.0 or Engine.get_physics_frames() % 2 == 0:
+        agl = _ray_distance(xf.origin, 500.0, 1 | 4)
+        _agl = agl if agl >= 0.0 else maxf(xf.origin.y, 0.0)
 
     var blocked: String = ""
     if damage_model.is_destroyed():
@@ -839,7 +848,7 @@ func get_telemetry() -> Dictionary:
     t["roll_deg"] = rad_to_deg(-asin(clampf(b.x.y, -1.0, 1.0)))
     t["g_force"] = _accel_local.length() / 9.81
     t["rpms"] = _v37_rpm_view
-    t["integrity"] = damage_model.get_overall_integrity()
+    t["integrity"] = damage_model.get_overall_integrity() * 100.0 # persen 0..100
     t["mass_kg"] = mass
     t["payload_type"] = _payload_id
     t["ammo"] = _ammo

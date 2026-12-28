@@ -33,6 +33,7 @@ const FLIGHT_MODES: Array[String] = ["ANGLE", "HORIZON", "ACRO"]
 const DEFAULT_SEED := 20261226
 const NET_FRESH_MS := 1000
 const STATUS_INTERVAL_MS := 2000
+const NET_HOLD_MS := 1500
 const SMOOTH_NET_INPUT := true
 const SMOOTH_RATE := 25.0
 const SMOOTH_KEYS: Array[String] = ["roll", "pitch", "yaw", "throttle"]
@@ -1125,7 +1126,8 @@ func _gather_input(delta: float, connected: bool) -> Dictionary:
         var pulled: Variant = _server_call("get_latest_input")
         if pulled is Dictionary:
             _on_net_input(pulled)
-    if not connected or _net_input.is_empty() or not _net_fresh():
+    var held := Time.get_ticks_msec() - _net_time <= NET_HOLD_MS
+    if not connected or _net_input.is_empty() or not (held or _net_fresh()):
         _smooth.clear()
         var lost := _v37_was_net
         _v37_was_net = false
