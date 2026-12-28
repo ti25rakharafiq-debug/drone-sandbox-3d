@@ -539,26 +539,38 @@ func _test_tank_routes() -> void:
     if s == null or layout == null or not s.can_instantiate():
         return
     var m := _method(s, "_tank_routes")
-    if m.is_empty() or m.args.size() > m.default_args.size():
-        errors.append("ImpactDamageSystem: _tank_routes() tanpa argumen tidak ada")
+    if m.is_empty():
+        errors.append("ImpactDamageSystem: method _tank_routes tidak ada")
         return
+    var fallback := Rect2(510.0, 272.0, 612.0, 612.0)
+    var rect: Rect2 = layout.get_script_constant_map().get("MILITARY_RECT", fallback)
+    var required_args: int = m.args.size() - m.default_args.size()
+    var is_static: bool = (int(m.flags) & METHOD_FLAG_STATIC) != 0
     var routes: Variant = null
-    if int(m.flags) & METHOD_FLAG_STATIC:
-        routes = s.call("_tank_routes")
-    else:
-        var obj: Variant = _make(s)
+    var obj: Variant = null
+    if not is_static:
+        obj = _make(s)
         if obj == null:
             skips.append("ImpactDamageSystem tidak bisa diinstansiasi")
             return
-        routes = obj.call("_tank_routes")
+    var h_fn: Callable = func(_x: float, _z: float) -> float: return 4.0
+    if required_args == 0:
+        routes = s.call("_tank_routes") if is_static else obj.call("_tank_routes")
+    elif required_args <= 3 and m.args.size() >= 3:
+        var wdata: Dictionary = {"military_bounds": rect}
+        routes = s.call("_tank_routes", wdata, rect, h_fn) if is_static else obj.call("_tank_routes", wdata, rect, h_fn)
+    else:
+        if obj != null:
+            _free(obj)
+        errors.append("ImpactDamageSystem: signature _tank_routes tidak didukung (%d arg wajib)" % required_args)
+        return
+    if obj != null:
         _free(obj)
     var points: Array[Vector2] = []
     _collect_points(routes, points)
     if points.is_empty():
         errors.append("ImpactDamageSystem: _tank_routes() tidak berisi titik")
         return
-    var fallback := Rect2(510.0, 272.0, 612.0, 612.0)
-    var rect: Rect2 = layout.get_script_constant_map().get("MILITARY_RECT", fallback)
     var limit := rect.grow(0.5)
     for p in points:
         if not limit.has_point(p):
