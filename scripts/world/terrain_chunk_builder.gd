@@ -78,7 +78,7 @@ const PALETTE: Dictionary = {
 # COLOR.a = bobot pasir: riak gurun di alpha tinggi, butiran tanah/rumput di alpha rendah.
 const TERRAIN_SHADER: String = """
 shader_type spatial;
-render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
+render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert;
 
 uniform sampler2D sand_detail : filter_linear_mipmap_anisotropic, repeat_enable;
 

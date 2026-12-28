@@ -764,7 +764,7 @@ func _find_rig(cam: Camera3D) -> Node:
 
 ## Ring LOD: hanya frekuensi animasi yang turun, mesh tidak pernah disembunyikan.
 func _update_rings() -> void:
-	var cam := get_viewport().get_camera_3d()
+	var cam := _v39_camera()
 	if cam == null:
 		return
 	var cam_pos := cam.global_position
@@ -791,7 +791,41 @@ func _update_rings() -> void:
 
 var _scan_acc: float = 0.0
 
+var _v39_cam: Camera3D
+
+func _v39_camera() -> Camera3D:
+	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
+		_v39_cam = get_viewport().get_camera_3d()
+	return _v39_cam
+
+var _v39_hidden: Dictionary = {}
+
+func _v39_step(delta: float) -> void:
+	var cam := _v39_camera()
+	var cp := cam.global_position if cam != null else Vector3.ZERO
+	var fwd := -cam.global_transform.basis.z if cam != null else Vector3.ZERO
+	for n in _npcs:
+		if n.is_destroyed:
+			if _v39_hidden.erase(n):
+				n.visible = true
+			if not n.is_physics_processing():
+				n.set_physics_process(true)
+			continue
+		if n.is_physics_processing():
+			n.set_physics_process(false)
+		if cam != null:
+			var off: Vector3 = n.global_position - cp
+			var d2 := off.length_squared()
+			var limit := CAMEL_VIEW_RANGE if n.npc_role == ROLE_CAMEL else 160.0
+			if d2 > limit * limit or (d2 > 45.0 * 45.0 and fwd.dot(off) < 0.0):
+				_v39_hidden[n] = true
+				n.visible = false
+			elif _v39_hidden.erase(n):
+				n.visible = true
+		n._physics_process(delta)
+
 func _physics_process(delta: float) -> void:
+	_v39_step(delta)
 	_scan_acc += delta
 	if _scan_acc < 0.25:
 		return

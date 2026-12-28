@@ -774,7 +774,49 @@ func trigger_blast_in_radius(blast_origin: Vector3, radius: float, force: float 
 
 var _scan_acc: float = 0.0
 
+var _v39_cam: Camera3D
+
+func _v39_camera() -> Camera3D:
+	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
+		_v39_cam = get_viewport().get_camera_3d()
+	return _v39_cam
+
+var _v39_hidden: Dictionary = {}
+var _v39_frame := 0
+
+func _v39_step(delta: float) -> void:
+	_v39_frame += 1
+	var cam := _v39_camera()
+	var cp := cam.global_position if cam != null else Vector3.ZERO
+	var fwd := -cam.global_transform.basis.z if cam != null else Vector3.ZERO
+	var split := _animals.size()
+	for i in split + _fish.size():
+		var n = _animals[i] if i < split else _fish[i - split]
+		if n.is_destroyed:
+			if _v39_hidden.erase(n):
+				n.visible = true
+			if not n.is_physics_processing():
+				n.set_physics_process(true)
+			continue
+		if n.is_physics_processing():
+			n.set_physics_process(false)
+		if cam != null:
+			var off: Vector3 = n.global_position - cp
+			var d2 := off.length_squared()
+			if d2 > 200.0 * 200.0 or (d2 > 50.0 * 50.0 and fwd.dot(off) < 0.0):
+				_v39_hidden[n] = true
+				n.visible = false
+				continue
+			if _v39_hidden.erase(n):
+				n.visible = true
+			if d2 > 90.0 * 90.0:
+				if (_v39_frame + i) % 4 == 0:
+					n._physics_process(delta * 4.0)
+				continue
+		n._physics_process(delta)
+
 func _physics_process(delta: float) -> void:
+	_v39_step(delta)
 	_scan_acc += delta
 	if _scan_acc < 0.27:
 		return
@@ -785,7 +827,7 @@ func _physics_process(delta: float) -> void:
 
 func _scan_step(delta: float) -> void:
 	var drone := _drone_cache.fetch(self)
-	var cam := get_viewport().get_camera_3d()
+	var cam := _v39_camera()
 	_scan += delta
 	if _scan >= 0.25:
 		_scan = 0.0
@@ -796,7 +838,7 @@ func _scan_step(delta: float) -> void:
 				var d: float = n.global_position.distance_to(p)
 				# di belakang kamera hanya tick yang diturunkan; mesh tetap tampil
 				n.far = d > FAR_DISTANCE or _behind(cam, n.global_position)
-				n.set_physics_process(n.is_destroyed or d <= SLEEP_DISTANCE)
+				n.set_physics_process(n.is_destroyed)
 				if drone and d < 25.0:
 					n.panic(p, 4.0)
 	_boids(delta, drone)

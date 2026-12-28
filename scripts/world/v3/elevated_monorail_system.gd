@@ -70,14 +70,35 @@ func build(_world_seed: int, _terrain: Object) -> Node3D:
 	return self
 
 
+var _v39_cam: Camera3D
+
+func _v39_camera() -> Camera3D:
+	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
+		_v39_cam = get_viewport().get_camera_3d()
+	return _v39_cam
+
+var _v39_idle := 0.0
+
+func _v39_train_visible() -> bool:
+	var cam := _v39_camera()
+	if cam == null:
+		return true
+	for i in range(0, _cars.size(), CARS_PER_TRAIN):
+		var off: Vector3 = to_global(_sample(_head + _car_offsets[i])) - cam.global_position
+		var d2: float = off.length_squared()
+		if d2 < 80.0 * 80.0 or (d2 < 340.0 * 340.0 and off.dot(cam.global_transform.basis.z) < 0.0):
+			return true
+	return false
+
 func _physics_process(delta: float) -> void:
 	if _total <= 0.0:
 		return
 	_head = fposmod(_head + TRAIN_SPEED * delta, _total)
 	# di luar jarak pandang posisi badan tidak perlu diperbarui
-	var cam: Camera3D = get_viewport().get_camera_3d()
-	if cam != null and cam.global_position.distance_squared_to(global_position) > 420.0 * 420.0:
+	_v39_idle += delta
+	if _v39_idle < 1.0 and not _v39_train_visible():
 		return
+	_v39_idle = 0.0
 	_place_cars()
 
 

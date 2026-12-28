@@ -171,14 +171,25 @@ static func fx(method: String, args: Array) -> bool:
 	return true
 
 # ------------------------------------------------- forward-view bubble ---
+static var _v39_rig: Node
+static var _v39_rig_ms := 0
+
 static func _find_rig(from: Node) -> Node:
+	if is_instance_valid(_v39_rig) and _v39_rig.is_inside_tree():
+		return _v39_rig
+	var now := Time.get_ticks_msec()
+	if now < _v39_rig_ms:
+		return null
+	_v39_rig_ms = now + 1000
 	var n: Node = from.get_viewport().get_camera_3d()
 	while n != null:
 		if n.has_method("is_in_forward_cone"):
+			_v39_rig = n
 			return n
 		n = n.get_parent()
 	var grouped := from.get_tree().get_first_node_in_group("camera_rig")
 	if grouped != null and grouped.has_method("is_in_forward_cone"):
+		_v39_rig = grouped
 		return grouped
 	return null
 
@@ -1028,6 +1039,26 @@ func _is_far() -> bool:
 static var _lod_cam: Camera3D
 static var _lod_cam_msec: int = 0
 var _lod_acc: float = 0.0
+
+var tm_acc := randf() * 0.5
+var _tm_shown := true
+
+func tm_detail(on: bool) -> void:
+	if on == _tm_shown:
+		return
+	_tm_shown = on
+	for w in _wheels:
+		w.visible = on
+	if _rider != null:
+		for c in _rider.get_children():
+			c.visible = on
+
+func tm_step(step: float, seen: bool, far: bool) -> void:
+	if _parked:
+		return
+	_seen = seen
+	_far = far
+	_drive(step)
 
 func _physics_process(delta: float) -> void:
 	if not is_destroyed:

@@ -316,11 +316,16 @@ func _set_lamps(tram: Dictionary) -> void:
 	lamps[1].material_override = tail if forward else head
 
 
+var _v39_cam: Camera3D
+
+func _v39_camera() -> Camera3D:
+	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
+		_v39_cam = get_viewport().get_camera_3d()
+	return _v39_cam
+
 func _physics_process(delta: float) -> void:
-	var cam: Camera3D = get_viewport().get_camera_3d()
+	var cam: Camera3D = _v39_camera()
 	for tram: Dictionary in _trams:
-		if cam != null and cam.global_position.distance_squared_to(tram["cars"][0].global_position) > 360.0 * 360.0:
-			continue
 		var distance: float = tram["distance"]
 		var direction: float = tram["direction"]
 		var is_shuttle: bool = tram["shuttle"]
@@ -342,6 +347,15 @@ func _physics_process(delta: float) -> void:
 				factor = minf(factor, lerpf(0.35, 1.0, smoothstep(0.0, 22.0, gap)))
 			distance = fposmod(distance + SPEED * factor * delta, _loop_length)
 		tram["distance"] = distance
+		if cam != null:
+			var off: Vector3 = tram["cars"][0].global_position - cam.global_position
+			var d2: float = off.length_squared()
+			if d2 > 320.0 * 320.0 or (d2 > 60.0 * 60.0 and off.dot(cam.global_transform.basis.z) > 0.0):
+				# di luar pandangan: cukup segarkan posisi 1x per detik
+				tram["idle"] = float(tram.get("idle", 0.0)) + delta
+				if tram["idle"] < 1.0:
+					continue
+		tram["idle"] = 0.0
 		_place_tram(tram)
 
 

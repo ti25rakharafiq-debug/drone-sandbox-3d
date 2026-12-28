@@ -200,7 +200,7 @@ func _focus() -> Vector3:
 	var drone := get_drone()
 	if drone != null:
 		return drone.global_position
-	var cam := get_viewport().get_camera_3d()
+	var cam := _v39_camera()
 	return cam.global_position if cam != null else Vector3.ZERO
 
 func _flat_distance(a: Vector3, b: Vector3) -> float:
@@ -212,7 +212,7 @@ func _spot_ok(v: Vehicle, at: Vector3, focus: Vector3, allow_visible: bool) -> b
 	if dist > RING_MAX or dist < (25.0 if allow_visible else RING_MIN):
 		return false
 	if not allow_visible:
-		var cam := get_viewport().get_camera_3d()
+		var cam := _v39_camera()
 		var seen_at := Vector3(at.x, focus.y if cam == null else 2.0, at.z)
 		if cam != null and cam.global_position.distance_to(seen_at) < Vehicle.VEHICLE_VIEW_RANGE + 10.0 and Vehicle.in_view(self, seen_at):
 			return false
@@ -256,7 +256,47 @@ func _relocate(v: Vehicle, focus: Vector3, allow_visible: bool) -> bool:
 func _on_vehicle_respawned(v: Vehicle) -> void:
 	_relocate(v, _focus(), false)
 
+var _v39_cam: Camera3D
+
+func _v39_camera() -> Camera3D:
+	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
+		_v39_cam = get_viewport().get_camera_3d()
+	return _v39_cam
+
+func step_traffic(dt: float, cam_pos: Vector3, cam_fwd: Vector3, in_cone: float = 0.25) -> void:
+	for i in _vehicles.size():
+		var v: Vehicle = _vehicles[i]
+		if v.is_destroyed:
+			v.tm_detail(true)
+			if not v.is_physics_processing():
+				v.set_physics_process(true)
+			continue
+		if v.is_physics_processing():
+			v.set_physics_process(false)
+		var off := v.global_position - cam_pos
+		var d2 := off.length_squared() if cam_fwd != Vector3.ZERO else 0.0
+		var front := cam_fwd == Vector3.ZERO or off.dot(cam_fwd) > in_cone * sqrt(d2)
+		var interval := 0.0
+		if d2 > 260.0 * 260.0:
+			interval = 0.5
+		elif d2 > 90.0 * 90.0 and not front:
+			interval = 0.15 + 0.1 * float(i % 3)
+		elif d2 > 170.0 * 170.0:
+			interval = 0.066
+		v.tm_detail(front or d2 <= 90.0 * 90.0)
+		v.tm_acc += dt
+		if v.tm_acc < interval:
+			continue
+		var step := minf(v.tm_acc, 0.5)
+		v.tm_acc = 0.0
+		v.tm_step(step, front, d2 > 240.0 * 240.0)
+
 func _physics_process(delta: float) -> void:
+	var cam := _v39_camera()
+	if cam != null:
+		step_traffic(delta, cam.global_position, -cam.global_transform.basis.z)
+	else:
+		step_traffic(delta, Vector3.ZERO, Vector3.ZERO)
 	_stream_t -= delta
 	if _stream_t > 0.0 or _civilians.is_empty():
 		return

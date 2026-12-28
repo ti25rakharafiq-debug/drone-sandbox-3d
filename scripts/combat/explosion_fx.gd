@@ -7,7 +7,7 @@ const LAYER_DEBRIS := 64
 const MAX_DEBRIS := 24
 const COLOR_STEP := 1.0 / 32.0
 const MAX_TARGET_BLASTS := 5
-const MAX_FLASHES := 2
+const MAX_FLASHES := 1
 const MAX_DECALS := 16
 const MAX_SMOKE_COLUMNS := 5
 const DECAL_LIFETIME := 60.0
@@ -289,7 +289,7 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	parent.add_child(holder)
 
 	# Kilat: dibatasi agar rentetan ledakan tidak membebani iGPU / HP
-	if tree.get_nodes_in_group("blast_flash").size() < MAX_FLASHES:
+	if tree.get_nodes_in_group("blast_flash").size() < MAX_FLASHES and _v39_near(parent, pos):
 		var light := OmniLight3D.new()
 		light.add_to_group("blast_flash")
 		light.light_color = Color(1.0, 0.7, 0.35)
@@ -335,6 +335,11 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	var life := holder.create_tween()
 	life.tween_interval(4.0)
 	life.tween_callback(holder.queue_free)
+
+
+static func _v39_near(from: Node, pos: Vector3) -> bool:
+	var cam := from.get_viewport().get_camera_3d()
+	return cam != null and cam.global_position.distance_squared_to(pos) <= 70.0 * 70.0
 
 
 static func spawn_scorch_decal(parent: Node, pos: Vector3, radius: float = 3.0) -> void:
@@ -483,7 +488,7 @@ func _shockwave() -> void:
 
 
 func _flash() -> void:
-	if get_tree().get_nodes_in_group("blast_flash").size() >= MAX_FLASHES:
+	if get_tree().get_nodes_in_group("blast_flash").size() >= MAX_FLASHES or not _v39_near(self, global_position):
 		return
 	var light := OmniLight3D.new()
 	light.add_to_group("blast_flash")
@@ -528,6 +533,8 @@ func _particles() -> void:
 
 func _throw_debris() -> void:
 	var count := 16 if cookoff else clampi(int(blast_radius * 2.0), 4, 12)
+	if get_tree().get_nodes_in_group("combat_debris").size() >= 12:
+		count = mini(count, 4)
 	for i in count:
 		var dir := Vector3(randf_range(-1, 1), randf_range(0.4, 1.4), randf_range(-1, 1)).normalized()
 		var sz := Vector3(randf_range(0.08, 0.45), randf_range(0.05, 0.18), randf_range(0.08, 0.3))

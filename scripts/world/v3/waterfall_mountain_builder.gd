@@ -46,7 +46,7 @@ void fragment() {
 
 const POOL_SHADER: String = """
 shader_type spatial;
-render_mode unshaded, blend_mix, cull_disabled;
+render_mode unshaded, blend_mix, cull_back;
 uniform vec2 impact = vec2(0.0, 0.0);
 varying vec2 local_pos;
 void vertex() {

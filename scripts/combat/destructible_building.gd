@@ -169,7 +169,11 @@ func _add_roof(poly: PackedVector2Array, color: Color, hit_points: float) -> Seg
 			st.add_vertex(q[k])
 	var mesh := st.commit()
 	roof.node.mesh = mesh
-	roof.shape.shape = mesh.create_trimesh_shape()
+	var bounds := mesh.get_aabb()
+	var roof_box := BoxShape3D.new()
+	roof_box.size = bounds.size
+	roof.shape.shape = roof_box
+	roof.shape.position += bounds.get_center()
 	return roof
 
 

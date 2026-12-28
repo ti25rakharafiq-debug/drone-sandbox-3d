@@ -291,6 +291,7 @@ func _build_visual() -> void:
 	# Lampu peringatan berkedip, jadi materialnya lokal per tank
 	if _warn_mat == null:
 		_warn_mat = FX.make_mat(Color(0.25, 0.02, 0.02)).duplicate() as StandardMaterial3D
+		_warn_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_box(_turret, Vector3(0.16, 0.16, 0.16), Vector3(-0.5, 0.85, -0.5), _warn_mat)
 	_warn_light = OmniLight3D.new()
 	_warn_light.light_color = Color(1, 0.05, 0.02)
@@ -315,11 +316,18 @@ func _build_visual() -> void:
 	_visual.add_child(_dust)
 
 
+var _v39_cam: Camera3D
+
+func _v39_camera() -> Camera3D:
+	if not is_instance_valid(_v39_cam) or not _v39_cam.current:
+		_v39_cam = get_viewport().get_camera_3d()
+	return _v39_cam
+
 func _physics_process(delta: float) -> void:
 	if destroyed:
 		return
 	# Jauh dari kamera: update tiap ~0,2 dtk (mesh tetap tampil, tidak disembunyikan)
-	var cam := get_viewport().get_camera_3d()
+	var cam := _v39_camera()
 	var cam_d2: float = cam.global_position.distance_squared_to(global_position) if cam != null else 0.0
 	if cam_d2 > 480.0 * 480.0:
 		_far_accum = 0.0
@@ -327,9 +335,9 @@ func _physics_process(delta: float) -> void:
 		_warn_light.visible = false
 		return
 	_far_accum += delta
-	if cam_d2 > FAR_RANGE * FAR_RANGE and _far_accum < 0.2:
+	if cam_d2 > 160.0 * 160.0 and _far_accum < 0.3:
 		return
-	var step := minf(_far_accum, 0.25)
+	var step := minf(_far_accum, 0.4)
 	_far_accum = 0.0
 	var before := global_position
 	_patrol(step)
@@ -403,7 +411,6 @@ func _track_drone(delta: float) -> void:
 		get_tree().call_group("procedural_audio", "play_beep", "warning")
 	_locked = now_locked
 	var blink := _locked and fmod(_scan_t, 0.4) < 0.2
-	_warn_light.visible = blink
 	_warn_mat.albedo_color = Color(1, 0.05, 0.02) if blink else Color(0.25, 0.02, 0.02)
 	_tracer_cd -= delta
 	if _locked and _tracer_cd <= 0.0:
@@ -573,6 +580,7 @@ func _start_fire() -> void:
 	glow.light_energy = 2.5
 	glow.omni_range = 7.0
 	glow.position.y = 2.2
+	glow.visible = false
 	_visual.add_child(glow)
 
 
