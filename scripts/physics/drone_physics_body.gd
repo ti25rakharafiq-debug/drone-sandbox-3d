@@ -117,9 +117,12 @@ func set_home_position(pos: Vector3) -> void:
 
 ## Opsional: sumber tinggi terrain dengan sample_height(x, z) atau (x, z, seed).
 ## Tanpa ini, tinggi tanah dibaca dari collision chunk terrain.
-func set_terrain_sampler(sampler: Object, world_seed: int = 0) -> void:
+func set_terrain_sampler(sampler: Object, world_seed: int = 20261226) -> void:
     _terrain_sampler = sampler if sampler != null and sampler.has_method("sample_height") else null
-    _terrain_seed = world_seed
+    if world_seed != 0:
+        _terrain_seed = world_seed
+    elif _terrain_seed == 0:
+        _terrain_seed = 20261226
     _sampler_argc = 0
     if _terrain_sampler != null:
         for m in _terrain_sampler.get_method_list():

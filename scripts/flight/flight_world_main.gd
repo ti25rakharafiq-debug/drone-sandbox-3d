@@ -537,7 +537,7 @@ func _give_terrain_sampler() -> void:
         var params: Array = info["args"]
         var needed: int = params.size() - info["default_args"].size()
         var args: Array = []
-        for i in maxi(needed, mini(params.size(), 1)):
+        for i in maxi(needed, mini(params.size(), 2)):
             var hint: String = str(params[i]["name"]).to_lower()
             var type: int = int(params[i]["type"])
             if type == TYPE_CALLABLE:

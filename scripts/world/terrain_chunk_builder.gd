@@ -249,8 +249,10 @@ func build(world_seed: int) -> Node3D:
 
 
 func _ensure(world_seed: int) -> void:
-	if _ready and world_seed == _seed:
+	if _ready and (world_seed == _seed or world_seed == 0):
 		return
+	if _ready:
+		print("[Terrain] _ensure rebuild! old_seed=%d new_seed=%d" % [_seed, world_seed])
 	_seed = world_seed
 	_base_noise = _make_noise(world_seed, 0.0042, 3)
 	_hill_noise = _make_noise(world_seed + 11, 0.0030, 4)
