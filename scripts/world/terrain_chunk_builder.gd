@@ -198,6 +198,8 @@ static func _sand_texture() -> ImageTexture:
 
 
 func sample_height(x: float, z: float, world_seed: int) -> float:
+	if seed == 0 and _cache_seed != 0:
+		seed = _cache_seed
 	_ensure(world_seed)
 	if not (is_finite(x) and is_finite(z)):
 		return CITY_HEIGHT
