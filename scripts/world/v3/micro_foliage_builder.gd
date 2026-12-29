@@ -5,6 +5,7 @@ extends RefCounted
 
 const CELL_SIZE: float = 80.0
 const GROUND_Y: float = 2.0
+const V6_03_HELPER: String = "res://scripts/visuals/v6_03_foliage.gd"
 const SEA_LEVEL: float = 0.0
 const CITY_LIMIT: float = 330.0
 const CORNER_CUT: float = 540.0
@@ -58,10 +59,12 @@ const STREAM: Array[Vector2] = [
 var _terrain: Object = null
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _cells: Dictionary = {}
+var _world_seed: int = 20261226
 
 
 func build(world_seed: int, terrain: Object) -> Node3D:
 	_terrain = terrain
+	_world_seed = world_seed
 	_cells = {}
 	_rng.seed = hash("micro_foliage_%d" % world_seed)
 	var root: Node3D = Node3D.new()
@@ -74,12 +77,23 @@ func build(world_seed: int, terrain: Object) -> Node3D:
 	_scatter_river_and_coast()
 	_commit(root)
 	_cells = {}
+	_v6_03_extra(root, world_seed)
 	return root
+
+
+# Dimuat saat runtime: error di helper tidak mematikan detail kecil lama.
+func _v6_03_extra(root: Node3D, world_seed: int) -> void:
+	var script: GDScript = load(V6_03_HELPER) as GDScript
+	if script != null and script.can_instantiate():
+		script.call("apply", root, _terrain, world_seed)
 
 
 func _height(x: float, z: float) -> float:
 	if _terrain != null:
-		for method: String in ["get_height", "height_at", "get_height_at", "sample_height"]:
+		# sample_height() milik TerrainChunkBuilder wajib menerima seed.
+		if _terrain.has_method("sample_height"):
+			return float(_terrain.call("sample_height", x, z, _world_seed))
+		for method: String in ["get_height", "height_at", "get_height_at"]:
 			if _terrain.has_method(method):
 				var h: Variant = _terrain.call(method, x, z)
 				if h is float or h is int:
