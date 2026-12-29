@@ -49,7 +49,7 @@ const POOL_CENTER: Vector2 = Vector2(-1065.0, -975.0)
 const POOL_RADIUS: float = 38.0
 const POOL_Y: float = 12.0
 const POOL_FLOOR_Y: float = 8.5
-const CANDI_GUARD_CENTER: Vector2 = Vector2(-900.0, -850.0)
+const CANDI_GUARD_CENTER: Vector2 = Layout.CANDI_CENTER
 const CANDI_GUARD_RADIUS: float = 85.0
 const WATERFALL_STREAM_POINTS: Array[Vector2] = [
 	Vector2(-1065.0, -975.0), Vector2(-1140.0, -760.0), Vector2(-1170.0, -480.0),
@@ -63,7 +63,7 @@ const STREAM_BANK: float = 20.0
 const STREAM_REACH: float = 100.0
 const STREAM_BOUNDS: Rect2 = Rect2(-1290.0, -1095.0, 530.0, 1615.0)
 # Chunk di area ini wajib sel 10 m: parit 14 m tidak terbentuk pada sel 20 m.
-const ESTUARY_AREA: Rect2 = Rect2(-880.0, 1090.0, 130.0, 220.0)
+const ESTUARY_AREA: Rect2 = Rect2(-758.0, 1090.0, 130.0, 220.0)
 
 const PALETTE: Dictionary = {
 	"city": Color(0.37, 0.39, 0.32),
@@ -77,17 +77,20 @@ const PALETTE: Dictionary = {
 	"military": Color(0.47, 0.45, 0.39),
 }
 
-# COLOR.a = bobot pasir: riak gurun di alpha tinggi, butiran tanah/rumput di alpha rendah.
+# COLOR.a = bobot pasir. sand_detail: riak/butiran; ground_detail: RG normal batu, B rumput, A strata.
 const TERRAIN_SHADER: String = """
 shader_type spatial;
-render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert, specular_disabled;
+render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert, specular_schlick_ggx;
 
 uniform sampler2D sand_detail : filter_linear_mipmap, repeat_enable;
+uniform sampler2D ground_detail : filter_linear_mipmap, repeat_enable;
 
-varying vec2 world_xz;
+varying vec3 world_pos;
+varying float slope_up;
 
 void vertex() {
-	world_xz = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz;
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	slope_up = NORMAL.y;
 	if (!OUTPUT_IS_SRGB) {
 		COLOR.rgb = mix(pow((COLOR.rgb + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)), COLOR.rgb * (1.0 / 12.92), lessThan(COLOR.rgb, vec3(0.04045)));
 	}
@@ -95,19 +98,37 @@ void vertex() {
 
 void fragment() {
 	float sand = COLOR.a;
-	vec4 fine = texture(sand_detail, world_xz / 6.0);
-	vec4 broad = texture(sand_detail, world_xz.yx / 47.0);
-	float soil = (0.80 + fine.a * 0.40) * (0.88 + broad.a * 0.24);
-	float dune = (0.76 + fine.b * 0.48) * (0.90 + broad.b * 0.20);
-	ALBEDO = COLOR.rgb * mix(soil, dune, sand);
-	vec2 slope = fine.rg * 2.0 - 1.0;
+	vec2 p = world_pos.xz;
+	vec4 fine = texture(sand_detail, p / 6.0);
+	vec4 broad = texture(sand_detail, p.yx / 47.0);
+	vec4 ground = texture(ground_detail, p / 9.0);
+	vec4 macro = texture(ground_detail, vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) / 173.0);
+	vec4 cliff = texture(ground_detail, vec2((p.x + p.y) / 18.0, world_pos.y / 12.0));
+	float grass = clamp((COLOR.g - max(COLOR.r, COLOR.b)) * 9.0, 0.0, 1.0) * (1.0 - sand);
+	float rock = (1.0 - smoothstep(0.68, 0.86, slope_up)) * (1.0 - sand * 0.7);
+	float wet = (1.0 - smoothstep(0.15, 0.85, world_pos.y)) * smoothstep(-1.2, -0.1, world_pos.y);
+	float soil = (0.82 + fine.a * 0.36) * (0.90 + broad.a * 0.20);
+	float blade = 0.70 + ground.b * 0.60;
+	float dune = (0.80 + fine.b * 0.40) * (0.92 + broad.b * 0.16);
+	vec3 tone = COLOR.rgb * mix(mix(soil, soil * blade, grass), dune, sand);
+	vec3 tint_mix = mix(vec3(1.14, 1.04, 0.82), vec3(0.86, 0.98, 0.90), macro.b);
+	tone *= mix(vec3(1.0), tint_mix * (0.86 + macro.a * 0.28), grass);
+	vec3 stone = mix(COLOR.rgb, vec3(0.16, 0.13, 0.10), 0.55) * (0.55 + cliff.a * 0.90);
+	tone = mix(tone, stone, rock);
+	ALBEDO = tone * mix(1.0, 0.62, wet);
+	ROUGHNESS = mix(0.96, 0.24, wet);
+	SPECULAR = mix(0.04, 0.45, wet);
+	vec2 grain = (fine.rg * 2.0 - 1.0) * mix(0.12, 0.45, sand);
+	vec2 crag = (ground.rg * 2.0 - 1.0) * 0.6;
+	vec2 slope = mix(grain, crag, rock);
 	float near_fade = 1.0 - smoothstep(60.0, 220.0, length(VERTEX));
 	vec3 bump = (VIEW_MATRIX * vec4(slope.x, 0.0, slope.y, 0.0)).xyz;
-	NORMAL = normalize(NORMAL + bump * near_fade * mix(0.12, 0.45, sand));
+	NORMAL = normalize(NORMAL + bump * near_fade);
 }
 """
 
 static var _sand_tex: ImageTexture
+static var _ground_tex: ImageTexture
 static var _terr_cache_ready: bool = false
 static var _terr_cache_seed: int = 0
 static var _terr_cache_shore: float = 0.0
@@ -197,6 +218,42 @@ static func _sand_texture() -> ImageTexture:
 	return _sand_tex
 
 
+static func _noise_bytes(noise_seed: int, freq: float, kind: FastNoiseLite.NoiseType) -> PackedByteArray:
+	var gen: FastNoiseLite = FastNoiseLite.new()
+	gen.seed = noise_seed
+	gen.noise_type = kind
+	gen.frequency = freq
+	gen.fractal_octaves = 3
+	var img: Image = gen.get_seamless_image(256, 256)
+	img.convert(Image.FORMAT_L8)
+	return img.get_data()
+
+
+# Tekstur 256 px bermipmap, dibuat sekali.
+static func ground_texture() -> ImageTexture:
+	if _ground_tex != null:
+		return _ground_tex
+	var grass: PackedByteArray = _noise_bytes(731, 0.11, FastNoiseLite.TYPE_SIMPLEX_SMOOTH)
+	var crag: PackedByteArray = _noise_bytes(977, 0.035, FastNoiseLite.TYPE_CELLULAR)
+	var data: PackedByteArray = PackedByteArray()
+	data.resize(256 * 256 * 4)
+	for y in range(256):
+		for x in range(256):
+			var k: int = y * 256 + x
+			var dx: float = float(crag[y * 256 + (x + 1) % 256] - crag[y * 256 + (x + 255) % 256]) / 255.0
+			var dy: float = float(crag[((y + 1) % 256) * 256 + x] - crag[((y + 255) % 256) * 256 + x]) / 255.0
+			var rough: float = float(crag[k]) / 255.0
+			var strata: float = 0.5 + 0.5 * sin(TAU * 6.0 * float(y) / 256.0 + rough * 4.0)
+			data[k * 4] = int(clampf(0.5 - dx * 2.0, 0.0, 1.0) * 255.0)
+			data[k * 4 + 1] = int(clampf(0.5 - dy * 2.0, 0.0, 1.0) * 255.0)
+			data[k * 4 + 2] = grass[k]
+			data[k * 4 + 3] = int(clampf(strata * 0.45 + rough * 0.55, 0.0, 1.0) * 255.0)
+	var out: Image = Image.create_from_data(256, 256, false, Image.FORMAT_RGBA8, data)
+	out.generate_mipmaps()
+	_ground_tex = ImageTexture.create_from_image(out)
+	return _ground_tex
+
+
 func sample_height(x: float, z: float, world_seed: int) -> float:
 	_ensure(world_seed)
 	if not (is_finite(x) and is_finite(z)):
@@ -241,6 +298,7 @@ func build(world_seed: int) -> Node3D:
 	var mat: ShaderMaterial = ShaderMaterial.new()
 	mat.shader = shader
 	mat.set_shader_parameter("sand_detail", _sand_texture())
+	mat.set_shader_parameter("ground_detail", ground_texture())
 	for cz in range(CHUNKS):
 		for cx in range(CHUNKS):
 			root.add_child(_build_chunk(cx, cz, mat))
@@ -646,7 +704,10 @@ func _raw_height(x: float, z: float, near: PackedInt32Array) -> float:
 
 	var city_d: float = _city_distance(x, z)
 	if city_d < 24.0:
-		h = lerpf(CITY_HEIGHT, h, smoothstep(0.0, 24.0, city_d))
+		# Pelataran militer tetap 4 m walau masuk radius datar kota.
+		var pad_d: float = _rect_distance(x, z, Layout.MILITARY_RECT.grow(8.0))
+		var pad_y: float = lerpf(MILITARY_HEIGHT, CITY_HEIGHT, smoothstep(0.0, 40.0, pad_d))
+		h = lerpf(pad_y, h, smoothstep(0.0, 24.0, city_d))
 	return h
 
 
@@ -889,6 +950,10 @@ func _build_chunk(cx: int, cz: int, mat: Material) -> StaticBody3D:
 			var paved: float = clampf(float(road_info.get("factor", 0.0)), 0.0, 1.0)
 			var beach_sand: float = smoothstep(1190.0, 1210.0, z) * smoothstep(-1.0, 0.2, h) * 0.6
 			color.a = maxf(_sand_weight(x, z, h), beach_sand) * (1.0 - damp * 0.7) * (1.0 - paved)
+			# Fake AO: cekungan lebih gelap, punggung bukit lebih terang.
+			var around: float = (_lookup(x - 20.0, z) + _lookup(x + 20.0, z) + _lookup(x, z - 20.0) + _lookup(x, z + 20.0)) * 0.25
+			var ao: float = clampf(1.0 - (around - h) * 0.06, 0.78, 1.08)
+			color = Color(minf(color.r * ao, 1.0), minf(color.g * ao, 1.0), minf(color.b * ao, 1.0), color.a)
 			colors.append(color)
 	for j in range(cells):
 		for i in range(cells):

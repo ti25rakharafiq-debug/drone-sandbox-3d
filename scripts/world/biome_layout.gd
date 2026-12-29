@@ -5,6 +5,7 @@ extends RefCounted
 
 const Flags := preload("res://scripts/world/v3_feature_flags.gd")
 
+const COMPACT_SCALE: float = 0.85
 const WORLD_SIZE: float = 3600.0
 const HALF_EXTENT: float = 1800.0
 
@@ -16,20 +17,20 @@ const RURAL_RADIUS: float = 960.0
 const CITY_DENSE_RADIUS: float = 220.0
 
 # Skala 1.7x dari repo lama: danau barat daya, gurun timur laut, militer tenggara.
-const LAKE_CENTER: Vector2 = Vector2(-816.0, 544.0)
-const LAKE_RADIUS: float = 290.0
-const DESERT_RECT: Rect2 = Rect2(544.0, -1292.0, 782.0, 782.0)
-const DESERT_CAMP: Vector2 = Vector2(935.0, -901.0)
-const MILITARY_RECT: Rect2 = Rect2(510.0, 272.0, 612.0, 612.0)
-const MILITARY_CENTER: Vector2 = Vector2(816.0, 578.0)
-const FOREST_TRAILHEAD: Vector2 = Vector2(-731.0, -663.0)
+const LAKE_CENTER: Vector2 = Vector2(-816.0, 544.0) * COMPACT_SCALE
+const LAKE_RADIUS: float = 290.0 * COMPACT_SCALE
+const DESERT_RECT: Rect2 = Rect2(Vector2(544.0, -1292.0) * COMPACT_SCALE, Vector2(782.0, 782.0) * COMPACT_SCALE)
+const DESERT_CAMP: Vector2 = Vector2(935.0, -901.0) * COMPACT_SCALE
+const MILITARY_RECT: Rect2 = Rect2(Vector2(510.0, 272.0) * COMPACT_SCALE, Vector2(612.0, 612.0) * COMPACT_SCALE)
+const MILITARY_CENTER: Vector2 = Vector2(816.0, 578.0) * COMPACT_SCALE
+const FOREST_TRAILHEAD: Vector2 = Vector2(-731.0, -663.0) * COMPACT_SCALE
 
 # Landmark.
-const PYRAMID_CENTER: Vector2 = Vector2(1150.0, -1090.0)
-const OASIS_CENTER: Vector2 = Vector2(730.0, -1110.0)
-const CANDI_CENTER: Vector2 = Vector2(-900.0, -850.0)
-const MILITARY_GATE: Vector2 = Vector2(510.0, 578.0)
-const LAKE_BEACH: Vector2 = Vector2(-548.0, 365.0)
+const PYRAMID_CENTER: Vector2 = Vector2(1150.0, -1090.0) * COMPACT_SCALE
+const OASIS_CENTER: Vector2 = Vector2(730.0, -1110.0) * COMPACT_SCALE
+const CANDI_CENTER: Vector2 = Vector2(-900.0, -850.0) * COMPACT_SCALE
+const MILITARY_GATE: Vector2 = Vector2(510.0, 578.0) * COMPACT_SCALE
+const LAKE_BEACH: Vector2 = Vector2(-548.0, 365.0) * COMPACT_SCALE
 
 const HIGHWAY_HALF_WIDTH: float = 8.0
 const HIGHWAY_BLEND_WIDTH: float = 22.0
@@ -207,28 +208,28 @@ static func _ensure_roads() -> void:
 		return
 	# Barat daya: tepi barat kota ke pantai danau.
 	_add_road("danau", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
-		Vector2(-320, 80), Vector2(-375, 90), Vector2(-440, 160), Vector2(-500, 270), LAKE_BEACH,
+		Vector2(-320, 80), Vector2(-348, 88), Vector2(-390, 142), Vector2(-428, 232), LAKE_BEACH,
 	])
 	# Timur laut: tepi timur kota ke kamp gurun, lanjut jalan tanah ke piramida.
 	_add_road("gurun", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
-		Vector2(320, -240), Vector2(365, -280), Vector2(420, -375), Vector2(500, -490),
-		Vector2(640, -620), Vector2(800, -765), DESERT_CAMP,
+		Vector2(320, -240), Vector2(354, -272), Vector2(400, -350), Vector2(465, -440),
+		Vector2(560, -540), Vector2(680, -655), DESERT_CAMP,
 	])
 	_add_road("piramida", "dirt", DIRT_WIDTH, [
-		DESERT_CAMP, Vector2(1000, -955), Vector2(1085, -1035),
+		DESERT_CAMP, Vector2(850, -812), Vector2(922, -880),
 	])
 	# Tenggara: tepi timur kota ke gerbang barat markas.
 	_add_road("militer", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
-		Vector2(320, 80), Vector2(375, 95), Vector2(420, 170), Vector2(430, 295),
-		Vector2(440, 420), Vector2(465, 535), MILITARY_GATE,
+		Vector2(320, 80), Vector2(355, 95), Vector2(388, 160), Vector2(392, 250),
+		Vector2(396, 350), Vector2(405, 450), MILITARY_GATE,
 	])
 	# Barat laut: tepi utara kota ke trailhead, lanjut jalan tanah ke candi.
 	_add_road("hutan", "highway", HIGHWAY_HALF_WIDTH * 2.0, [
-		Vector2(-160, -320), Vector2(-175, -375), Vector2(-250, -430), Vector2(-365, -470),
-		Vector2(-490, -525), Vector2(-625, -600), FOREST_TRAILHEAD,
+		Vector2(-160, -320), Vector2(-172, -366), Vector2(-232, -412), Vector2(-325, -445),
+		Vector2(-430, -485), Vector2(-540, -530), FOREST_TRAILHEAD,
 	])
 	_add_road("candi", "dirt", DIRT_WIDTH, [
-		FOREST_TRAILHEAD, Vector2(-800, -725), Vector2(-865, -810),
+		FOREST_TRAILHEAD, Vector2(-680, -616), Vector2(-735, -690),
 	])
 	# Taman utara: satu akses lurus lalu melingkar.
 	_add_road("akses_taman", "park_loop", PARK_LOOP_WIDTH, [
