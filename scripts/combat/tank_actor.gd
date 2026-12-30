@@ -4,6 +4,7 @@ extends CharacterBody3D
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
+const Mil = preload("res://scripts/visuals/v6_08_military.gd")
 const MAX_HP := 140.0
 const DETECT_RANGE := 120.0
 const MOVE_SPEED := 3.2
@@ -98,6 +99,8 @@ func _ready() -> void:
 	_add_shape(Vector3(3.4, 1.2, 6.0), Vector3(0, 1.0, 0))
 	_turret_shape = _add_shape(Vector3(2.4, 0.8, 2.8), Vector3(0, 2.0, 0.2))
 	_build_visual()
+	# Di luar _visual agar tidak ikut digosongkan saat cook-off
+	add_child(Mil.ao_quad(5.2, 8.0))
 
 
 func setup(patrol_points: Array, height_fn: Callable = Callable()) -> void:
@@ -204,7 +207,11 @@ func _build_mesh_cache() -> void:
 	_vcol_mat = StandardMaterial3D.new()
 	_vcol_mat.vertex_color_use_as_albedo = true
 	_vcol_mat.vertex_color_is_srgb = true
-	_vcol_mat.roughness = 0.85
+	_vcol_mat.roughness = 0.72
+	_vcol_mat.metallic = 0.15
+	_vcol_mat.albedo_texture = Mil.camo_texture()
+	_vcol_mat.uv1_triplanar = true
+	_vcol_mat.uv1_scale = Vector3.ONE * 0.4
 
 	var olive := Color(0.29, 0.33, 0.17)
 	var dark := Color(0.09, 0.09, 0.08)
@@ -224,6 +231,16 @@ func _build_mesh_cache() -> void:
 			_pc(hull, 0.36, 0.72, Vector3(side * 1.45, 0.42, -2.4 + i * 0.96), olive, Vector3(0, 0, PI / 2))
 		for i in 6:
 			_pb(hull_detail, Vector3(0.14, 0.38, 0.65), Vector3(side * 1.86, 0.92, -2.1 + i * 0.82), era)
+	# Mata rantai dan hub roda
+	var link := Color(0.17, 0.16, 0.14)
+	for side in [-1.0, 1.0]:
+		for i in 22:
+			_pb(hull_detail, Vector3(0.72, 0.08, 0.17), Vector3(side * 1.45, 0.17, -2.83 + i * 0.27), link)
+		for i in 4:
+			for end_z in [-3.02, 3.02]:
+				_pb(hull_detail, Vector3(0.7, 0.09, 0.07), Vector3(side * 1.45, 0.28 + i * 0.18, end_z), link)
+		for i in 6:
+			_pc(hull_detail, 0.13, 0.82, Vector3(side * 1.45, 0.42, -2.4 + i * 0.96), dark, Vector3(0, 0, PI / 2))
 	for i in 4:
 		_pb(hull_detail, Vector3(0.52, 0.16, 0.45), Vector3(-0.9 + i * 0.6, 1.42, -2.35), era, Vector3(0.3, 0, 0))
 

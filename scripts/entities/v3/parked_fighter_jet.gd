@@ -4,6 +4,7 @@ extends StaticBody3D
 
 const SELF_PATH: String = "res://scripts/entities/v3/parked_fighter_jet.gd"
 const FX_PATH: String = "res://scripts/combat/explosion_fx.gd"
+const Mil = preload("res://scripts/visuals/v6_08_military.gd")
 const APRON_RECT: Rect2 = Rect2(640.0, 780.0, 320.0, 75.0)
 const SQUADRON_SIZE: int = 5
 const SPACING: float = 52.0
@@ -45,7 +46,7 @@ static func spawn_squadron(parent: Node3D, base_rect: Rect2, height_fn: Callable
 	var out: Array = []
 	if not is_instance_valid(parent):
 		return out
-	var rect: Rect2 = base_rect if base_rect.size.x > 0.0 and base_rect.size.y > 0.0 else APRON_RECT
+	var rect: Rect2 = apron_rect(base_rect)
 	var center: Vector2 = rect.get_center()
 	var spacing: float = minf(SPACING, (rect.size.x - 14.0) / float(SQUADRON_SIZE - 1))
 	var script: GDScript = load(SELF_PATH) as GDScript
@@ -61,7 +62,20 @@ static func spawn_squadron(parent: Node3D, base_rect: Rect2, height_fn: Callable
 		jet.rotation.y = 0.2
 		parent.add_child(jet)
 		out.append(jet)
+	Mil.apply(parent, height_fn)
 	return out
+
+
+## Rect militer penuh dipetakan ke strip apron secara proporsional (ikut skala map).
+static func apron_rect(base_rect: Rect2) -> Rect2:
+	if base_rect.size.x <= 0.0 or base_rect.size.y <= 0.0:
+		return APRON_RECT
+	# Rect pendek dianggap sudah berupa apron
+	if base_rect.size.y < 200.0:
+		return base_rect
+	var from: Vector2 = Vector2(130.0 / 612.0, 508.0 / 612.0)
+	var span: Vector2 = Vector2(320.0 / 612.0, 75.0 / 612.0)
+	return Rect2(base_rect.position + base_rect.size * from, base_rect.size * span)
 
 
 static func _height(height_fn: Callable, x: float, z: float) -> float:
@@ -103,6 +117,7 @@ func _ready() -> void:
 	_model.visibility_range_end = VIEW_RANGE
 	_model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_model)
+	add_child(Mil.ao_quad(13.0, 19.0))
 	_shape(Vector3(2.2, 2.2, 16.0), Vector3(0.0, 2.0, -0.5))
 	_shape(Vector3(11.6, 0.5, 4.4), Vector3(0.0, 1.9, 2.0))
 	_shape(Vector3(4.2, 2.4, 2.6), Vector3(0.0, 3.6, 5.6))
@@ -262,7 +277,11 @@ static func _paint() -> StandardMaterial3D:
 		_paint_mat = StandardMaterial3D.new()
 		_paint_mat.vertex_color_use_as_albedo = true
 		_paint_mat.vertex_color_is_srgb = true
-		_paint_mat.roughness = 0.6
+		_paint_mat.roughness = 0.5
+		_paint_mat.metallic = 0.25
+		_paint_mat.albedo_texture = Mil.camo_texture()
+		_paint_mat.uv1_triplanar = true
+		_paint_mat.uv1_scale = Vector3.ONE * 0.3
 	return _paint_mat
 
 
