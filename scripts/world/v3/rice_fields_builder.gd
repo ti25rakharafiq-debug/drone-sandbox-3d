@@ -3,9 +3,11 @@ extends RefCounted
 ## Persawahan v3.0: 10 klaster petak 12x12 m, pematang, irigasi, dan saung bambu.
 ## Tidak mengubah terrain; hanya menempel di atas permukaannya.
 
+const V609 := preload("res://scripts/visuals/v6_09_landmarks.gd")
+# v6_09-patched
 const TILE: float = 12.0
 const GROUND_Y: float = 2.0
-const SKIRT: float = 2.0
+const SKIRT: float = 3.5
 const SOIL_LIFT: float = 0.08
 const BUND_WIDTH: float = 0.9
 const BUND_RISE: float = 0.34
@@ -32,6 +34,7 @@ const CLUSTERS: Array[Dictionary] = [
 ]
 
 var _terrain: Object = null
+var _world_seed: int = 20261226
 var _box: BoxMesh = null
 var _matte: StandardMaterial3D = null
 var _water: StandardMaterial3D = null
@@ -42,6 +45,7 @@ var _saung: ArrayMesh = null
 
 func build(world_seed: int, terrain: Object) -> Node3D:
 	_terrain = terrain
+	_world_seed = world_seed
 	_prepare_resources()
 	var root: Node3D = Node3D.new()
 	root.name = "RiceFields"
@@ -60,7 +64,7 @@ func build(world_seed: int, terrain: Object) -> Node3D:
 func _prepare_resources() -> void:
 	_box = BoxMesh.new()
 	_box.size = Vector3.ONE
-	_matte = _material(0.95, 0.0)
+	_matte = V609.surface_mat("concrete", 0.95, 0.5, false)
 	_water = _material(0.08, 0.35)
 	_leaf = _material(0.9, 0.0)
 	_clumps = [_clump_mesh(0.34, 0.11), _clump_mesh(0.72, 0.20), _clump_mesh(0.82, 0.24)]
@@ -77,12 +81,9 @@ func _material(roughness: float, metallic: float) -> StandardMaterial3D:
 
 
 func _height(x: float, z: float) -> float:
-	if _terrain != null:
-		for method: String in ["get_height", "height_at", "get_height_at", "sample_height"]:
-			if _terrain.has_method(method):
-				var h: Variant = _terrain.call(method, x, z)
-				if h is float or h is int:
-					return float(h)
+	if _terrain != null and _terrain.has_method("sample_height"):
+		var h: Variant = _terrain.call("sample_height", x, z, _world_seed)
+		return float(h)
 	return GROUND_Y
 
 

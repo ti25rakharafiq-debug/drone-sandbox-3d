@@ -5,6 +5,8 @@ extends RefCounted
 const TerrainB := preload("res://scripts/world/terrain_chunk_builder.gd")
 const TERRAIN_PATH: String = "res://scripts/world/terrain_chunk_builder.gd"
 const LAYOUT_PATH: String = "res://scripts/world/biome_layout.gd"
+const V609 := preload("res://scripts/visuals/v6_09_landmarks.gd")
+# v6_09-patched
 const CACTUS_COUNT: int = 110
 const ROCK_COUNT: int = 110
 const GRASS_COUNT: int = 900
@@ -382,10 +384,14 @@ func _compose(parts: Array) -> ArrayMesh:
 	var colors: PackedColorArray = PackedColorArray()
 	var indices: PackedInt32Array = PackedInt32Array()
 	for part: Array in parts:
-		var prim: PrimitiveMesh = part[0]
 		var xf: Transform3D = part[1]
 		var color: Color = part[2]
-		var arrays: Array = prim.get_mesh_arrays()
+		var arrays: Array = []
+		if part[0] is Array:
+			arrays = part[0]
+		else:
+			arrays = (part[0] as PrimitiveMesh).get_mesh_arrays()
+		var painted: bool = arrays[Mesh.ARRAY_COLOR] != null
 		var pv: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 		var pn: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
 		var tri: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
@@ -394,7 +400,10 @@ func _compose(parts: Array) -> ArrayMesh:
 		for i in range(pv.size()):
 			verts.append(xf * pv[i])
 			normals.append((nb * pn[i]).normalized())
-			colors.append(color)
+			if painted:
+				colors.append(arrays[Mesh.ARRAY_COLOR][i])
+			else:
+				colors.append(color)
 		for i in range(tri.size()):
 			indices.append(base + tri[i])
 	var out: Array = []
@@ -446,7 +455,9 @@ func _pyramid_body(root: Node3D, solids: StaticBody3D, c: Vector2, half_base: fl
 		var w: float = half_base * 2.0 * (1.0 - float(i) / float(tiers))
 		var size: Vector3 = Vector3(w, tier_h, w)
 		var local: Vector3 = Vector3(0.0, (i + 0.5) * tier_h, 0.0)
-		parts.append([_box(size), _at(local), sand_a if i % 2 == 0 else sand_b])
+		var shade: float = lerpf(0.70, 1.0, clampf(float(i) / 3.0, 0.0, 1.0))
+		var tone: Color = sand_a if i % 2 == 0 else sand_b
+		parts.append([_box(size), _at(local), Color(tone.r * shade, tone.g * shade, tone.b * shade)])
 		var shape: BoxShape3D = BoxShape3D.new()
 		shape.size = size
 		_collider(solids, shape, Vector3(c.x, base_y, c.y) + local, yaw)
@@ -454,7 +465,8 @@ func _pyramid_body(root: Node3D, solids: StaticBody3D, c: Vector2, half_base: fl
 	parts.append([cap, _at(Vector3(0.0, tiers * tier_h + tier_h * 0.7, 0.0), Vector3.ONE, PI * 0.25), Color(0.78, 0.61, 0.22)])
 	# Pintu masuk gelap di sisi depan.
 	parts.append([_box(Vector3(half_base * 0.18, tier_h * 1.3, 1.0)), _at(Vector3(0.0, tier_h * 0.65, half_base + 0.1)), Color(0.14, 0.09, 0.05)])
-	_place(root, _compose(parts), Vector3(c.x, base_y, c.y), yaw, PYRAMID_RANGE, true)
+	var body: MeshInstance3D = _place(root, _compose(parts), Vector3(c.x, base_y, c.y), yaw, PYRAMID_RANGE, true)
+	body.material_override = V609.surface_mat("sandstone", 0.95, 0.16)
 
 
 func _guardian_mesh() -> ArrayMesh:
@@ -518,7 +530,24 @@ func _build_pyramids(root: Node3D, solids: StaticBody3D, world_seed: int, terrai
 		var lintel: BoxShape3D = BoxShape3D.new()
 		lintel.size = Vector3(26.0, 2.6, 4.0)
 		_collider(solids, lintel, gate + Vector3(0.0, 16.2, 0.0), yaw)
-		_place(root, _compose(parts), gate, yaw, LANDMARK_RANGE, true)
+		var gate_node: MeshInstance3D = _place(root, _compose(parts), gate, yaw, LANDMARK_RANGE, true)
+		gate_node.material_override = V609.surface_mat("sandstone", 0.95, 0.3)
+
+	# Sepasang obelisk di belakang gerbang.
+	for x: float in [-17.0, 17.0]:
+		var foot: Vector3 = _local_ground(_pyramid, yaw, Vector2(x, 78.0), world_seed, terrain)
+		if not _road_clear(Vector2(foot.x, foot.z), 3.0):
+			continue
+		var obelisk: ArrayMesh = _compose([
+			[_box(Vector3(3.4, 1.6, 3.4)), _at(Vector3(0.0, 0.2, 0.0)), dark],
+			[_cyl(1.25, 0.75, 13.0, 4), _at(Vector3(0.0, 7.5, 0.0), Vector3.ONE, PI * 0.25), stone],
+			[_cyl(0.75, 0.0, 1.6, 4), _at(Vector3(0.0, 14.8, 0.0), Vector3.ONE, PI * 0.25), Color(0.78, 0.61, 0.22)]
+		])
+		var needle: MeshInstance3D = _place(root, obelisk, foot, yaw, LANDMARK_RANGE, false)
+		needle.material_override = V609.surface_mat("sandstone", 0.9, 0.3)
+		var needle_shape: BoxShape3D = BoxShape3D.new()
+		needle_shape.size = Vector3(2.0, 15.0, 2.0)
+		_collider(solids, needle_shape, foot + Vector3(0.0, 7.5, 0.0), yaw)
 
 	# Reruntuhan pilar di kiri dan kanan jalur upacara.
 	var heights: Array[float] = [7.0, 3.5, 5.5, 2.0]
@@ -534,7 +563,8 @@ func _build_pyramids(root: Node3D, solids: StaticBody3D, world_seed: int, terrai
 			[_cyl(0.8, 0.7, tall, 8), _at(Vector3(0.0, 0.8 + tall * 0.5, 0.0)), stone],
 			[_box(Vector3(1.8, 0.8, 1.8)), _at(Vector3(side * 2.4, 0.2, 1.2), Vector3.ONE, 0.6, 0.25), stone]
 		])
-		_place(root, pillar, p, yaw, ROCK_RANGE, false)
+		var ruin: MeshInstance3D = _place(root, pillar, p, yaw, ROCK_RANGE, false)
+		ruin.material_override = V609.surface_mat("sandstone", 0.95, 0.35)
 		var shape: CylinderShape3D = CylinderShape3D.new()
 		shape.radius = 0.8
 		shape.height = tall
@@ -550,16 +580,34 @@ func _palm_mesh() -> ArrayMesh:
 		var tilt: float = atan((lean[i + 1] - lean[i]) / 2.4)
 		parts.append([_cyl(0.42 - i * 0.05, 0.36 - i * 0.05, 2.55, 6), _at(Vector3(0.0, 1.2 + i * 2.4, mid), Vector3.ONE, 0.0, tilt), bark])
 	var crown: Vector3 = Vector3(0.0, 7.2, 1.1)
-	for i in range(8):
-		var a: float = TAU * i / 8.0
-		var out: Vector3 = Vector3(sin(a), 0.0, cos(a))
-		var leaf: Color = Color(0.22, 0.48, 0.18) if i % 2 == 0 else Color(0.30, 0.55, 0.20)
-		parts.append([_box(Vector3(0.9, 0.08, 2.2)), _at(crown + out * 1.0 + Vector3(0.0, 0.35, 0.0), Vector3.ONE, a, -0.35), leaf])
-		parts.append([_box(Vector3(0.6, 0.08, 2.0)), _at(crown + out * 2.8 + Vector3(0.0, 0.15, 0.0), Vector3.ONE, a, 0.55), leaf])
 	for i in range(4):
 		var a: float = TAU * i / 4.0 + 0.4
 		parts.append([_ball(5, 3), _at(crown + Vector3(sin(a) * 0.45, -0.45, cos(a) * 0.45), Vector3(0.28, 0.4, 0.28)), Color(0.80, 0.45, 0.10)])
-	return _compose(parts)
+	return _add_fronds(_compose(parts), crown)
+
+
+func _add_fronds(palm: ArrayMesh, crown: Vector3) -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_material(V609.palm_leaf_mat())
+	var reach: Array[float] = [0.0, 1.5, 2.9, 4.0]
+	var lift: Array[float] = [0.0, 0.75, 0.55, -0.45]
+	for i in range(9):
+		var a: float = TAU * i / 9.0
+		var out: Vector3 = Vector3(sin(a), 0.0, cos(a))
+		var across: Vector3 = Vector3(out.z, 0.0, -out.x) * 0.85
+		var sag: float = 0.35 if i % 2 == 0 else 0.0
+		for k in range(3):
+			var p: Vector3 = crown + out * reach[k] + Vector3(0.0, lift[k] - sag * k / 3.0, 0.0)
+			var q: Vector3 = crown + out * reach[k + 1] + Vector3(0.0, lift[k + 1] - sag * (k + 1) / 3.0, 0.0)
+			var u0: float = float(k) / 3.0
+			var u1: float = float(k + 1) / 3.0
+			var corners: Array = [[p - across, Vector2(u0, 0.0)], [q - across, Vector2(u1, 0.0)], [q + across, Vector2(u1, 1.0)], [p + across, Vector2(u0, 1.0)]]
+			for n: int in [0, 1, 2, 0, 2, 3]:
+				st.set_normal(Vector3.UP)
+				st.set_uv(corners[n][1])
+				st.add_vertex(corners[n][0])
+	return st.commit(palm)
 
 
 func _build_oasis(root: Node3D, solids: StaticBody3D, rng: RandomNumberGenerator, world_seed: int, terrain: TerrainB) -> void:
@@ -584,6 +632,11 @@ func _build_oasis(root: Node3D, solids: StaticBody3D, rng: RandomNumberGenerator
 	var water: CylinderMesh = _cyl(OASIS_RADIUS, OASIS_RADIUS, 0.1, 20)
 	water.material = water_mat
 	_place(root, water, Vector3(c.x, level + 0.08, c.y), 0.0, LANDMARK_RANGE, false)
+	var damp_mat: StandardMaterial3D = _mat(Color(0.34, 0.25, 0.14)).duplicate()
+	damp_mat.roughness = 0.35
+	var damp: CylinderMesh = _cyl(OASIS_RADIUS + 1.9, OASIS_RADIUS + 1.9, 0.04, 20)
+	damp.material = damp_mat
+	_place(root, damp, Vector3(c.x, level + 0.03, c.y), 0.0, LANDMARK_RANGE, false)
 	var pool: CylinderShape3D = CylinderShape3D.new()
 	pool.radius = OASIS_RADIUS + 2.0
 	pool.height = depth
@@ -630,22 +683,56 @@ func _build_oasis(root: Node3D, solids: StaticBody3D, rng: RandomNumberGenerator
 
 
 # arms: tiap entri Vector3(arah radian, tinggi siku, panjang lengan naik).
+# Batang berusuk (punggung terang, alur gelap) dengan kubah di ujung. Alas di y = 0.
+func _ribbed(radius: float, height: float) -> Array:
+	var ridge: Color = Color(0.36, 0.55, 0.24)
+	var groove: Color = Color(0.15, 0.32, 0.15)
+	var segments: int = 16
+	var profile: Array[Vector3] = [Vector3(radius, 0.0, 0.0), Vector3(radius * 0.95, height, 0.0)]
+	for k in range(1, 5):
+		var phi: float = PI * 0.5 * float(k) / 4.0
+		profile.append(Vector3(radius * 0.95 * cos(phi), height + radius * 0.95 * sin(phi), phi))
+	var verts: PackedVector3Array = PackedVector3Array()
+	var normals: PackedVector3Array = PackedVector3Array()
+	var colors: PackedColorArray = PackedColorArray()
+	var indices: PackedInt32Array = PackedInt32Array()
+	for ring: Vector3 in profile:
+		for s in range(segments):
+			var a: float = TAU * s / segments
+			var raised: bool = s % 2 == 0
+			var r: float = ring.x * (1.14 if raised else 0.88)
+			verts.append(Vector3(cos(a) * r, ring.y, sin(a) * r))
+			normals.append(Vector3(cos(a) * cos(ring.z), sin(ring.z), sin(a) * cos(ring.z)))
+			colors.append(ridge if raised else groove)
+	for k in range(profile.size() - 1):
+		for s in range(segments):
+			var t: int = (s + 1) % segments
+			var p: int = k * segments
+			var q: int = p + segments
+			indices.append_array(PackedInt32Array([p + s, p + t, q + t, p + s, q + t, q + s]))
+	var out: Array = []
+	out.resize(Mesh.ARRAY_MAX)
+	out[Mesh.ARRAY_VERTEX] = verts
+	out[Mesh.ARRAY_NORMAL] = normals
+	out[Mesh.ARRAY_COLOR] = colors
+	out[Mesh.ARRAY_INDEX] = indices
+	return out
+
+
+# arms: tiap entri Vector3(arah radian, tinggi siku, panjang lengan naik).
 func _cactus_mesh(arms: Array, flower: Color) -> ArrayMesh:
-	var green: Color = Color(0.20, 0.45, 0.22)
-	var light: Color = Color(0.26, 0.52, 0.26)
+	var green: Color = Color(0.24, 0.43, 0.19)
 	var parts: Array = [
-		[_cyl(0.52, 0.46, 5.2, 8), _at(Vector3(0.0, 2.6, 0.0)), green],
-		[_ball(8, 3), _at(Vector3(0.0, 5.2, 0.0), Vector3(0.46, 0.46, 0.46)), light],
-		[_ball(5, 3), _at(Vector3(0.0, 5.7, 0.0), Vector3(0.22, 0.16, 0.22)), flower]
+		[_ribbed(0.50, 5.0), _at(Vector3.ZERO), green],
+		[_ball(5, 3), _at(Vector3(0.0, 5.55, 0.0), Vector3(0.20, 0.14, 0.20)), flower]
 	]
 	for arm: Vector3 in arms:
 		var out: Vector3 = Vector3(sin(arm.x), 0.0, cos(arm.x))
 		var elbow: Vector3 = out * 1.25 + Vector3(0.0, arm.y, 0.0)
 		parts.append([_cyl(0.27, 0.27, 1.25, 6), _at(out * 0.62 + Vector3(0.0, arm.y, 0.0), Vector3.ONE, arm.x, PI * 0.5), green])
-		parts.append([_ball(6, 3), _at(elbow, Vector3(0.29, 0.29, 0.29)), green])
-		parts.append([_cyl(0.29, 0.26, arm.z, 6), _at(elbow + Vector3(0.0, arm.z * 0.5, 0.0)), green])
-		parts.append([_ball(6, 3), _at(elbow + Vector3(0.0, arm.z, 0.0), Vector3(0.26, 0.26, 0.26)), light])
-		parts.append([_ball(5, 3), _at(elbow + Vector3(0.0, arm.z + 0.3, 0.0), Vector3(0.14, 0.11, 0.14)), flower])
+		parts.append([_ball(6, 3), _at(elbow, Vector3(0.31, 0.31, 0.31)), green])
+		parts.append([_ribbed(0.28, arm.z), _at(elbow), green])
+		parts.append([_ball(5, 3), _at(elbow + Vector3(0.0, arm.z + 0.3, 0.0), Vector3(0.13, 0.10, 0.13)), flower])
 	return _compose(parts)
 
 

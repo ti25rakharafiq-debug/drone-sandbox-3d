@@ -3,6 +3,8 @@ extends RefCounted
 ## Akun 05 - 10 rumah ibadah (5 jenis x 2), statis dan ringan.
 ## Lokal: lantai dasar y = 0, pintu depan menghadap +Z.
 
+const V609 := preload("res://scripts/visuals/v6_09_landmarks.gd")
+# v6_09-patched
 const FLAGS_PATH: String = "res://scripts/world/v3_feature_flags.gd"
 const BIOME_PATH: String = "res://scripts/world/biome_layout.gd"
 const GROUND_Y: float = 2.0
@@ -54,7 +56,9 @@ class MeshData:
 		for p: Vector3 in [a, p1, p2]:
 			verts.append(p)
 			normals.append(n)
-			colors.append(color)
+			# Fake AO: gelap di kaki bangunan.
+			var shade: float = lerpf(0.72, 1.0, clampf(p.y / 1.6, 0.0, 1.0))
+			colors.append(Color(color.r * shade, color.g * shade, color.b * shade, color.a))
 
 	func quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, outward: Vector3, color: Color) -> void:
 		tri(a, b, c, outward, color)
@@ -107,10 +111,7 @@ func _load_script(path: String) -> GDScript:
 
 
 func _make_materials() -> void:
-	_mat_solid = StandardMaterial3D.new()
-	_mat_solid.vertex_color_use_as_albedo = true
-	_mat_solid.vertex_color_is_srgb = true
-	_mat_solid.roughness = 0.82
+	_mat_solid = V609.surface_mat("concrete", 0.82, 0.4)
 	_mat_glow = StandardMaterial3D.new()
 	_mat_glow.vertex_color_use_as_albedo = true
 	_mat_glow.vertex_color_is_srgb = true
@@ -551,6 +552,12 @@ func _vihara() -> void:
 	for i in range(3):
 		_cyl(_deco, s + Vector3(0.0, 6.9 + float(i) * 0.75, 0.0), 1.1 - float(i) * 0.3, 0.16, gold, 14)
 	_collide(s + Vector3(0.0, 1.5, 0.0), Vector3(4.0, 5.0, 4.0))
+
+	# Stupika di empat sudut dasar stupa.
+	var mini_bell: Array[Vector2] = [Vector2(0.55, 0.0), Vector2(0.48, 0.55), Vector2(0.2, 0.85), Vector2(0.05, 1.45)]
+	for sx: float in [-2.8, 2.8]:
+		for sz: float in [-2.8, 2.8]:
+			_revolve(_deco, s + Vector3(sx, 0.8, sz), mini_bell, 8, white)
 
 	# Lentera batu.
 	var stone: Color = Color(0.58, 0.57, 0.53)
