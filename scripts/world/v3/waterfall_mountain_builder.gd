@@ -22,35 +22,10 @@ const STREAM: Array[Vector2] = [
 	Vector2(-1030, 80), Vector2(-940, 290), Vector2(-880, 400)
 ]
 
-const FALL_SHADER: String = """
-shader_type spatial;
-render_mode unshaded, cull_back;
-uniform float speed = 1.6;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-void fragment() {
-	vec2 p = vec2(UV.x * 18.0, UV.y * 2.2 - TIME * speed * 3.0);
-	vec2 i = floor(p);
-	float n = mix(hash(i), hash(i + vec2(0.0, 1.0)), fract(p.y));
-	ALBEDO = mix(vec3(0.20, 0.66, 0.72), vec3(0.94, 0.98, 1.0), smoothstep(0.5, 0.85, n));
-}
-"""
+const V6Water := preload("res://scripts/visuals/v6_04_water.gd")
+const FALL_SHADER: String = V6Water.FALL_SHADER
 
-const POOL_SHADER: String = """
-shader_type spatial;
-render_mode unshaded, cull_back;
-uniform vec2 impact = vec2(0.0, 0.0);
-varying vec2 local_pos;
-void vertex() {
-	local_pos = VERTEX.xz;
-}
-void fragment() {
-	float d = distance(local_pos, impact);
-	vec3 col = mix(vec3(0.04, 0.34, 0.40), vec3(0.14, 0.58, 0.60), smoothstep(10.0, 37.0, length(local_pos)));
-	float ring = smoothstep(0.55, 0.95, sin(d * 1.7 - TIME * 5.0)) * (1.0 - smoothstep(4.0, 14.0, d));
-	float foam = clamp(ring + 1.0 - smoothstep(2.0, 7.0, d), 0.0, 1.0);
-	ALBEDO = mix(col, vec3(0.93, 0.98, 1.0), foam);
-}
-"""
+const POOL_SHADER: String = V6Water.WATER_SHADER
 
 var _seed: int = 0
 var _terrain: Object = null
@@ -366,6 +341,8 @@ func _add_mesh(root: Node3D, node_name: String, mesh: Mesh, mat: Material, pos: 
 	mi.name = node_name
 	mi.mesh = mesh
 	mi.material_override = mat
+	if mat is ShaderMaterial:
+		mi.set_meta("v6_04_done", true)
 	mi.position = pos
 	mi.visibility_range_end = range_end
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -429,8 +406,7 @@ func _build_falls(root: Node3D) -> void:
 				prev = pos
 				prev_side = side
 				prev_v = along
-		var mat: ShaderMaterial = _shader_mat(FALL_SHADER)
-		mat.set_shader_parameter("speed", 1.6 + float(layer) * 0.7)
+		var mat: ShaderMaterial = V6Water.fall_material(1.6 + float(layer) * 0.7)
 		_add_mesh(root, "Curug%d" % layer, st.commit(), mat, origin, RANGE_FALL)
 
 
@@ -443,8 +419,7 @@ func _build_pool(root: Node3D) -> void:
 		for p: Vector3 in [Vector3.ZERO, Vector3(cos(a0), 0, sin(a0)) * POOL_RADIUS, Vector3(cos(a1), 0, sin(a1)) * POOL_RADIUS]:
 			st.set_normal(Vector3.UP)
 			st.add_vertex(p)
-	var mat: ShaderMaterial = _shader_mat(POOL_SHADER)
-	mat.set_shader_parameter("impact", _world(285.0, 0.0) - POOL)
+	var mat: ShaderMaterial = V6Water.pool_material(_world(285.0, 0.0) - POOL)
 	_add_mesh(root, "PlungePool", st.commit(), mat, Vector3(POOL.x, POOL_Y, POOL.y), RANGE_FALL)
 
 
@@ -467,12 +442,13 @@ func _build_mist(root: Node3D) -> void:
 	mat.vertex_color_use_as_albedo = true
 	mat.albedo_texture = tex
 	var quad: QuadMesh = QuadMesh.new()
-	quad.size = Vector2(5.0, 5.0)
+	quad.size = Vector2(6.0, 6.0)
 	quad.material = mat
 	var fx: CPUParticles3D = CPUParticles3D.new()
 	fx.name = "Mist"
 	fx.mesh = quad
-	fx.amount = 28
+	fx.amount = 32
+	fx.fixed_fps = 24
 	fx.lifetime = 2.2
 	fx.preprocess = 2.2
 	fx.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
@@ -484,7 +460,15 @@ func _build_mist(root: Node3D) -> void:
 	fx.gravity = Vector3(0.0, -4.0, 0.0)
 	fx.scale_amount_min = 0.6
 	fx.scale_amount_max = 1.8
-	fx.color = Color(0.88, 0.95, 1.0, 0.45)
+	fx.color = Color(0.88, 0.95, 1.0, 0.36)
+	var fade: Gradient = Gradient.new()
+	fade.offsets = PackedFloat32Array([0.0, 0.2, 1.0])
+	fade.colors = PackedColorArray([Color(1, 1, 1, 0), Color(1, 1, 1, 1), Color(1, 1, 1, 0)])
+	fx.color_ramp = fade
+	var grow: Curve = Curve.new()
+	grow.add_point(Vector2(0.0, 0.45))
+	grow.add_point(Vector2(1.0, 1.0))
+	fx.scale_amount_curve = grow
 	var w: Vector2 = _world(285.0, 0.0)
 	fx.position = Vector3(w.x, POOL_Y + 1.0, w.y)
 	fx.visibility_range_end = 140.0
@@ -498,8 +482,7 @@ func _build_mist(root: Node3D) -> void:
 
 
 func _build_stream(root: Node3D) -> void:
-	var mat: ShaderMaterial = _shader_mat(FALL_SHADER)
-	mat.set_shader_parameter("speed", 0.45)
+	var mat: ShaderMaterial = V6Water.water_material(V6Water.STREAM)
 	var pts: Array[Vector2] = []
 	for s in range(STREAM.size() - 1):
 		var steps: int = maxi(1, ceili(STREAM[s].distance_to(STREAM[s + 1]) / 6.0))

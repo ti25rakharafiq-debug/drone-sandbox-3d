@@ -26,28 +26,8 @@ const APRON_RECT: Rect2 = Rect2(640.0, 780.0, 320.0, 75.0)
 const APRON_MARGIN: float = 8.0
 const COAST_Z: float = 1250.0
 
-const WATER_SHADER: String = """
-shader_type spatial;
-render_mode cull_back, diffuse_lambert, specular_disabled;
-uniform vec3 deep_color : source_color = vec3(0.02, 0.17, 0.38);
-uniform vec3 shallow_color : source_color = vec3(0.10, 0.62, 0.62);
-uniform vec3 sky_color : source_color = vec3(0.45, 0.66, 0.80);
-uniform vec3 foam_color : source_color = vec3(0.82, 0.90, 0.90);
-varying vec3 wpos;
-void vertex() {
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-void fragment() {
-	float w = sin((wpos.x + wpos.z) * 0.35 + TIME * 1.4);
-	NORMAL = normalize((VIEW_MATRIX * vec4(w * 0.05, 1.0, w * 0.03, 0.0)).xyz);
-	float f = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
-	float edge = smoothstep(0.50, 0.97, UV.x);
-	float foam = smoothstep(0.945, 0.98, UV.x + w * 0.014) * (1.0 - smoothstep(1.02, 1.06, UV.x));
-	vec3 water = mix(mix(deep_color, shallow_color, edge), sky_color, f * f * 0.65);
-	ALBEDO = mix(water, foam_color, foam * 0.75);
-	ROUGHNESS = 0.3;
-}
-"""
+const V6Water := preload("res://scripts/visuals/v6_04_water.gd")
+const WATER_SHADER: String = V6Water.WATER_SHADER
 
 var _mats: Dictionary = {}
 var _box_meshes: Dictionary = {}
@@ -536,10 +516,6 @@ func _shore_radii(world_seed: int, terrain: TerrainB) -> PackedFloat32Array:
 
 # Danau dan sungai dipisah agar jarak pandang masing-masing dihitung dari pusatnya sendiri.
 func _build_water(root: Node3D, shore: PackedFloat32Array) -> void:
-	var shader: Shader = Shader.new()
-	shader.code = WATER_SHADER
-	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
 	var center: Vector3 = _lake_center()
 	var outer: float = _lake_radius() * WATER_RADIUS / LAKE_RADIUS
 
@@ -557,7 +533,7 @@ func _build_water(root: Node3D, shore: PackedFloat32Array) -> void:
 			var d0: Vector3 = Vector3(cos(a0), 0.0, sin(a0))
 			var d1: Vector3 = Vector3(cos(a1), 0.0, sin(a1))
 			_water_quad(lake, [d0 * r0, d0 * r1, d1 * r0, d1 * r1], [r0 / shore[i], r1 / shore[i], r0 / shore[j], r1 / shore[j]])
-	_add_water(root, "Water", lake, center, mat)
+	_add_water(root, "Water", lake, center + Vector3(0.0, 0.03, 0.0), V6Water.water_material(V6Water.LAKE))
 
 	var script: Script = load(TERRAIN_PATH) as Script
 	var half: float = _terrain_half()
@@ -578,7 +554,7 @@ func _build_water(root: Node3D, shore: PackedFloat32Array) -> void:
 			var u1: float = absf(o1) / 24.0
 			_water_quad(river, [Vector3(x0 + o0, 0.0, z) - origin, Vector3(x0 + o1, 0.0, z) - origin, Vector3(x1 + o0, 0.0, z2) - origin, Vector3(x1 + o1, 0.0, z2) - origin], [u0, u1, u0, u1])
 		z = z2
-	_add_water(root, "River", river, origin, mat)
+	_add_water(root, "River", river, origin, V6Water.water_material(V6Water.RIVER))
 
 
 func _water_quad(st: SurfaceTool, p: Array, u: Array) -> void:
@@ -593,6 +569,7 @@ func _add_water(root: Node3D, node_name: String, st: SurfaceTool, origin: Vector
 	water.mesh = st.commit()
 	water.position = origin
 	water.material_override = mat
+	water.set_meta("v6_04_done", true)
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if water.mesh != null:
 		var ext: Vector3 = water.mesh.get_aabb().size

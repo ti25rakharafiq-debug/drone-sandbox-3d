@@ -8,22 +8,8 @@ const Z_END: float = 1800.0
 const HALF_X: float = 1800.0
 const HARBOR: Vector2 = Vector2(-780.0, 1235.0)
 
-const SEA_SHADER: String = """
-shader_type spatial;
-render_mode cull_back;
-varying vec3 wpos;
-void vertex() {
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	VERTEX.y += sin(wpos.x * 0.009 + TIME * 0.9) * 0.12 + sin(wpos.z * 0.02 - TIME * 1.1) * 0.10;
-}
-void fragment() {
-	float deep = smoothstep(1260.0, 1360.0, wpos.z);
-	float wobble = sin(wpos.x * 0.023 - TIME * 0.5) * 6.0;
-	float foam = 1.0 - smoothstep(1.5, 5.0, abs(wpos.z - 1236.0 - wobble));
-	ALBEDO = mix(mix(vec3(0.10, 0.66, 0.64), vec3(0.02, 0.18, 0.40), deep), vec3(0.90, 0.96, 0.97), foam);
-	ROUGHNESS = 0.2;
-}
-"""
+const V6Water := preload("res://scripts/visuals/v6_04_water.gd")
+const SEA_SHADER: String = V6Water.WATER_SHADER
 
 var _seed: int = 0
 var _terrain: Object = null
@@ -116,15 +102,14 @@ func _build_sea(root: Node3D) -> void:
 	mesh.size = Vector2(300.0, depth)
 	mesh.subdivide_width = 1
 	mesh.subdivide_depth = 5
-	var shader: Shader = Shader.new()
-	shader.code = SEA_SHADER
-	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = shader
+	var mat: ShaderMaterial = V6Water.water_material(V6Water.SEA)
 	# Petak 300 m berbagi mesh dan material agar bisa di-cull per jarak.
 	for i in range(int(HALF_X * 2.0 / 300.0)):
 		for j in range(2):
 			var pos: Vector3 = Vector3(-HALF_X + (i + 0.5) * 300.0, SEA_LEVEL, Z_START + (j + 0.5) * depth)
-			_mesh(root, mesh, mat, pos, 285.0).name = "Sea_%d_%d" % [i, j]
+			var tile: MeshInstance3D = _mesh(root, mesh, mat, pos, 285.0)
+			tile.name = "Sea_%d_%d" % [i, j]
+			tile.set_meta("v6_04_done", true)
 
 
 func _build_harbor(root: Node3D) -> void:
