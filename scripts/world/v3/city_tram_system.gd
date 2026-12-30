@@ -15,6 +15,7 @@ const TRAM_HALF_LEN: float = 7.75
 const STATIC_RANGE: float = 200.0
 const TRAM_RANGE: float = 170.0
 const CHUNK: float = 80.0
+const V607 := preload("res://scripts/visuals/v6_07_transit.gd")
 
 class TramCar extends AnimatableBody3D:
 	## Tram tidak bisa hancur: benturan hanya dilaporkan.
@@ -32,10 +33,16 @@ var _trams: Array[Dictionary] = []
 var _mats: Dictionary = {}
 var _batches: Dictionary = {}
 var _static_body: StaticBody3D
+var _ground: Object
+var _ground_seed: int = 20261226
+var _feet: PackedVector3Array = PackedVector3Array()
 
 
 func build(world_seed: int, _terrain: Object) -> Node3D:
 	name = "CityTramSystem"
+	_ground = _terrain
+	_ground_seed = world_seed
+	_feet = PackedVector3Array()
 	for child: Node in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -52,7 +59,16 @@ func build(world_seed: int, _terrain: Object) -> Node3D:
 	_build_halts()
 	_commit_batches()
 	_build_trams(world_seed)
+	set_meta("v6_07_feet", _feet)
+	set_meta("v6_07_ao_size", 1.1)
+	V607.decorate(self, _ground, _ground_seed)
 	return self
+
+
+func _pole_foot(base: Vector3) -> void:
+	var foot: float = V607.foot_y(_ground, _ground_seed, base.x, base.z, 0.1, 2.0)
+	_collider(Vector3(base.x, (foot + 7.75) * 0.5, base.z), Vector3(0.2, 7.75 - foot, 0.2))
+	_feet.append(Vector3(base.x, foot + V607.FOOT_SINK, base.z))
 
 
 # ---------- Jalur ----------
@@ -124,7 +140,12 @@ func _build_tracks() -> void:
 			var right: Vector3 = dir.cross(Vector3.UP)
 			for side: float in [-1.0, 1.0]:
 				var offset: Vector3 = right * (GAUGE_HALF * side)
-				_segment("rail", a + offset, b + offset, Vector2(0.09, 0.05), steel)
+				_segment("rail", a + offset, b + offset, Vector2(0.11, 0.09), steel)
+			var bed: Vector3 = Vector3(0.0, -0.055, 0.0)
+			_segment("bed", a + bed, b + bed, Vector2(2.6, 0.02), _mat(Color(0.16, 0.16, 0.17)))
+			for edge: float in [-1.38, 1.38]:
+				var lip: Vector3 = right * edge + Vector3(0.0, -0.035, 0.0)
+				_segment("curb", a + lip, b + lip, Vector2(0.16, 0.06), _mat(Color(0.66, 0.64, 0.58)))
 			var lift: Vector3 = Vector3(0.0, WIRE_Y - RAIL_Y, 0.0)
 			_segment("wire", a + lift, b + lift, Vector2(0.03, 0.03), wire)
 			while carry < length:
@@ -153,10 +174,10 @@ func _build_catenary() -> void:
 				var center: Vector3 = Vector3(t, 0.0, fixed) if along_x else Vector3(fixed, 0.0, t)
 				var out: Vector3 = Vector3(0.0, 0.0, side) if along_x else Vector3(side, 0.0, 0.0)
 				var base: Vector3 = center + out * 8.0
-				_segment("pole", base + Vector3(0.0, 2.0, 0.0), base + Vector3(0.0, 7.75, 0.0), Vector2(0.18, 0.18), metal)
+				_segment("pole", Vector3(base.x, V607.foot_y(_ground, _ground_seed, base.x, base.z, 0.1, 2.0), base.z), base + Vector3(0.0, 7.75, 0.0), Vector2(0.18, 0.18), metal)
 				_segment("arm", base + Vector3(0.0, 7.55, 0.0), center + Vector3(0.0, 7.55, 0.0), Vector2(0.07, 0.07), metal)
 				_segment("arm", center + Vector3(0.0, 7.55, 0.0), center + Vector3(0.0, WIRE_Y, 0.0), Vector2(0.04, 0.04), metal)
-				_collider(base + Vector3(0.0, 4.85, 0.0), Vector3(0.2, 5.7, 0.2))
+				_pole_foot(base)
 				side = -side
 			t += 24.0
 
@@ -181,7 +202,10 @@ func _build_halt(title: String, pos: Vector3, yaw: float) -> void:
 	var glass: StandardMaterial3D = _mat(Color(0.55, 0.75, 0.85, 0.3), 0.0, 0.2, 0.1)
 	var sign_mat: StandardMaterial3D = _mat(Color(0.95, 0.93, 0.85), 0.5)
 	_box(halt, Vector3(0.0, 0.08, 0.0), Vector3(7.0, 0.16, 2.2), grey)
-	_box(halt, Vector3(0.0, 2.85, 0.0), Vector3(7.2, 0.14, 2.4), red)
+	_box(halt, Vector3(0.0, 2.85, 0.0), Vector3(7.2, 0.14, 2.4), V607.canopy_material())
+	_box(halt, Vector3(0.0, 2.75, 0.75), Vector3(6.2, 0.05, 0.12), V607.lamp_material())
+	var low: float = V607.foot_y(_ground, _ground_seed, pos.x, pos.z, 1.1, 2.0) - pos.y
+	_box(halt, Vector3(0.0, (low + 0.02) * 0.5, 0.0), Vector3(7.0, maxf(0.02 - low, 0.05), 2.2), _mat(Color(0.3, 0.3, 0.31)))
 	_box(halt, Vector3(0.0, 2.96, 0.0), Vector3(6.6, 0.08, 1.8), grey)
 	for px: float in [-3.2, 3.2]:
 		_box(halt, Vector3(px, 1.46, -0.9), Vector3(0.1, 2.65, 0.1), grey)
@@ -260,7 +284,8 @@ func _make_car_mesh() -> ArrayMesh:
 	var cream: StandardMaterial3D = _mat(Color(0.82, 0.79, 0.70))
 	var window: StandardMaterial3D = _mat(Color(0.14, 0.17, 0.28), 0.12, 0.4, 0.15)
 	var dark: StandardMaterial3D = _mat(Color(0.07, 0.07, 0.08))
-	var parts: Dictionary = {red: [], cream: [], window: [], dark: []}
+	var gold: StandardMaterial3D = _mat(Color(0.98, 0.76, 0.12))
+	var parts: Dictionary = {red: [], cream: [], window: [], dark: [], gold: []}
 	parts[red].append([Vector3(0.0, 1.05, 0.0), Vector3(2.4, 1.3, 7.5)])
 	parts[red].append([Vector3(0.0, 2.85, 0.0), Vector3(2.4, 0.3, 7.5)])
 	for z: float in [-3.65, -1.85, 0.0, 1.85, 3.65]:
@@ -268,6 +293,10 @@ func _make_car_mesh() -> ArrayMesh:
 	parts[window].append([Vector3(0.0, 2.2, 0.0), Vector3(2.34, 1.0, 7.44)])
 	parts[cream].append([Vector3(0.0, 3.12, 0.0), Vector3(2.2, 0.25, 7.2)])
 	parts[cream].append([Vector3(0.0, 1.55, 0.0), Vector3(2.43, 0.1, 7.53)])
+	parts[gold].append([Vector3(0.0, 1.22, 0.0), Vector3(2.44, 0.14, 7.52)])
+	for z: float in [-0.92, 0.92]:
+		parts[dark].append([Vector3(0.0, 1.55, z), Vector3(2.46, 2.1, 0.9)])
+		parts[window].append([Vector3(0.0, 2.05, z), Vector3(2.48, 0.85, 0.7)])
 	for z: float in [-2.4, 2.4]:
 		parts[dark].append([Vector3(0.0, 0.33, z), Vector3(1.9, 0.3, 1.7)])
 		for x: float in [-GAUGE_HALF, GAUGE_HALF]:

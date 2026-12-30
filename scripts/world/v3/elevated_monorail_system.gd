@@ -26,6 +26,7 @@ const BOGIE_HALF: float = 2.8
 const BUILD_RANGE: float = 200.0
 const TRAIN_RANGE: float = 170.0
 const CHUNK_SIZE: float = 80.0
+const V607 := preload("res://scripts/visuals/v6_07_transit.gd")
 
 
 class MonoCar extends AnimatableBody3D:
@@ -46,10 +47,16 @@ var _car_offsets: PackedFloat32Array = PackedFloat32Array()
 var _mats: Dictionary = {}
 var _unit_box: BoxMesh
 var _batches: Dictionary = {}
+var _ground: Object
+var _ground_seed: int = 20261226
+var _feet: PackedVector3Array = PackedVector3Array()
 
 
 func build(_world_seed: int, _terrain: Object) -> Node3D:
 	name = "ElevatedMonorailSystem"
+	_ground = _terrain
+	_ground_seed = _world_seed
+	_feet = PackedVector3Array()
 	for child: Node in get_children():
 		remove_child(child)
 		child.queue_free()
@@ -67,6 +74,9 @@ func build(_world_seed: int, _terrain: Object) -> Node3D:
 	_build_trains()
 	_commit_batches()
 	_place_cars()
+	set_meta("v6_07_feet", _feet)
+	set_meta("v6_07_ao_size", 3.8)
+	V607.decorate(self, _ground, _ground_seed)
 	return self
 
 
@@ -177,6 +187,8 @@ func _box(parent: Node3D, box_size: Vector3, pos: Vector3, mat: Material, rot: B
 	# Hanya dicatat; _commit_batches() menggabungkannya per induk/material/chunk.
 	var cell: Vector3i = Vector3i((pos / CHUNK_SIZE).floor())
 	cell.y = 0
+	if parent is MonoCar:
+		cell = Vector3i.ZERO
 	var key: Array = [parent.get_instance_id(), mat.get_instance_id(), far, shadow, cell]
 	if not _batches.has(key):
 		_batches[key] = {"parent": parent, "mat": mat, "far": far, "shadow": shadow, "xf": []}
@@ -233,7 +245,7 @@ func _static_body(parent: Node3D, body_name: String) -> StaticBody3D:
 
 func _build_viaduct() -> void:
 	var body: StaticBody3D = _static_body(self, "Viaduct")
-	var concrete: StandardMaterial3D = _mat("concrete", Color(0.66, 0.66, 0.64), 0.9)
+	var concrete: StandardMaterial3D = V607.concrete_material(Color(0.66, 0.66, 0.64))
 	var rail: StandardMaterial3D = _mat("rail", Color(0.35, 0.38, 0.42), 0.5, 0.5)
 	for i: int in range(_path.size() - 1):
 		var a: Vector3 = Vector3(_path[i].x, MONORAIL_Y, _path[i].y)
@@ -248,7 +260,13 @@ func _build_viaduct() -> void:
 		var piece_len: float = length / float(pieces)
 		for k: int in range(pieces):
 			var shift: Vector3 = rot.z * (piece_len * (float(k) + 0.5) - length * 0.5)
-			_box(body, Vector3(2.4, 1.4, piece_len), beam_pos + shift, concrete, rot)
+			_box(body, Vector3(2.4, 0.45, piece_len), mid + shift + Vector3(0.0, -0.225, 0.0), concrete, rot)
+			_box(body, Vector3(1.2, 0.95, piece_len), mid + shift + Vector3(0.0, -0.925, 0.0), concrete, rot)
+			for edge: float in [-1.19, 1.19]:
+				_box(body, Vector3(0.08, 0.4, piece_len), mid + shift + rot.x * edge + Vector3(0.0, -0.15, 0.0), concrete, rot)
+			if length > 6.0:
+				var joint: Vector3 = mid + rot.z * (piece_len * float(k) - length * 0.5 + 0.1) + Vector3(0.0, -0.225, 0.0)
+				_box(body, Vector3(2.46, 0.47, 0.09), joint, _mat("joint", Color(0.12, 0.12, 0.12), 0.9), rot)
 			for side: float in [-1.15, 1.15]:
 				_box(body, Vector3(0.1, 0.35, piece_len), mid + shift + rot.x * side + Vector3(0.0, 0.17, 0.0), rail, rot)
 
@@ -271,7 +289,7 @@ func _near_road(p: Vector3) -> bool:
 
 func _build_pillars() -> void:
 	var body: StaticBody3D = _static_body(self, "Pillars")
-	var concrete: StandardMaterial3D = _mat("pillar", Color(0.58, 0.58, 0.56), 0.9)
+	var concrete: StandardMaterial3D = V607.concrete_material(Color(0.58, 0.58, 0.56))
 	var count: int = maxi(1, roundi(_total / PILLAR_SPACING))
 	var step: float = _total / float(count)
 	var shifts: Array[float] = [0.0, 2.0, -2.0, 4.0, -4.0, 6.0, -6.0, 8.0, -8.0, 10.0, -10.0, 12.0, -12.0, 14.0, -14.0]
@@ -289,8 +307,12 @@ func _build_pillars() -> void:
 
 func _add_pillar(body: StaticBody3D, p: Vector3, rot: Basis, mat: Material) -> void:
 	var top: float = 18.6
-	var height: float = top - GROUND_Y
-	var column_pos: Vector3 = Vector3(p.x, GROUND_Y + height * 0.5, p.z)
+	var foot: float = V607.foot_y(_ground, _ground_seed, p.x, p.z, 0.7, GROUND_Y)
+	var height: float = maxf(top - foot, 1.0)
+	var column_pos: Vector3 = Vector3(p.x, top - height * 0.5, p.z)
+	var surface: float = foot + V607.FOOT_SINK
+	_box(body, Vector3(2.1, 0.7, 2.1), Vector3(p.x, surface + 0.05, p.z), _mat("footing", Color(0.24, 0.24, 0.24), 0.95), rot)
+	_feet.append(Vector3(p.x, surface, p.z))
 	_box(body, Vector3(1.4, height, 1.4), column_pos, mat, rot)
 	_collider(body, Vector3(1.4, height, 1.4), column_pos, rot)
 	var cap_pos: Vector3 = Vector3(p.x, 20.15, p.z)
@@ -413,6 +435,12 @@ func _build_station(parent: Node3D, flat: Vector3, along: Vector3, cross: Vector
 	for k: int in range(-2, 3):
 		var bench_pos: Vector3 = flat + cross * 6.4 + along * float(k) * 6.0 + Vector3(0.0, 23.15, 0.0)
 		_box(body, Vector3(0.6, 0.7, 2.0), bench_pos, yellow, rot, 250.0)
+	var canopy_pos: Vector3 = flat + cross * 5.5 + Vector3(0.0, 27.4, 0.0)
+	_box(body, Vector3(3.2, 0.18, length - 4.0), canopy_pos, V607.canopy_material(), rot, 300.0)
+	_box(body, Vector3(0.14, 0.06, length - 6.0), canopy_pos + Vector3(0.0, -0.13, 0.0), V607.lamp_material(), rot, 250.0)
+	for k: int in range(4):
+		var post: Vector3 = flat + cross * 6.85 + along * (float(k) - 1.5) * 8.0 + Vector3(0.0, 25.1, 0.0)
+		_box(body, Vector3(0.14, 4.6, 0.14), post, _mat("post", Color(0.22, 0.24, 0.28), 0.5, 0.5), rot, 250.0)
 	var sign_label: Label3D = Label3D.new()
 	sign_label.name = "StationSign"
 	sign_label.text = "STASIUN LIZIBA"
@@ -462,6 +490,16 @@ func _dress_car(car: Node3D, nose: int) -> void:
 	_box(car, Vector3(2.0, 0.8, CAR_LENGTH - 1.0), Vector3(0.0, 0.4, 0.0), under, Basis.IDENTITY, r)
 	for side: float in [-1.45, 1.45]:
 		_box(car, Vector3(0.4, 1.4, CAR_LENGTH - 0.6), Vector3(side, 0.1, 0.0), silver, Basis.IDENTITY, r)
+	var orange: StandardMaterial3D = _mat("livery_orange", Color(0.96, 0.45, 0.08), 0.4, 0.2)
+	var door: StandardMaterial3D = _mat("door", Color(0.34, 0.37, 0.42), 0.35, 0.5)
+	_box(car, Vector3(3.47, 0.14, body_len + 0.03), Vector3(0.0, 1.95, shift), orange, Basis.IDENTITY, r)
+	for dz: float in [-1.6, 1.6]:
+		_box(car, Vector3(3.49, 2.7, 1.1), Vector3(0.0, 2.55, shift + dz), door, Basis.IDENTITY, r)
+		_box(car, Vector3(3.51, 1.0, 0.8), Vector3(0.0, 3.25, shift + dz), dark, Basis.IDENTITY, r)
+		_box(car, Vector3(3.52, 2.7, 0.05), Vector3(0.0, 2.55, shift + dz), under, Basis.IDENTITY, r)
+	for bz: float in [-BOGIE_HALF, BOGIE_HALF]:
+		for side: float in [-1.68, 1.68]:
+			_box(car, Vector3(0.08, 0.6, 1.8), Vector3(side, 0.3, bz), under, Basis.IDENTITY, r)
 	if nose == 0:
 		return
 	var d: float = float(nose)
