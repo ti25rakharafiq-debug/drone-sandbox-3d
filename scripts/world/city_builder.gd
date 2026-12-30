@@ -14,6 +14,7 @@ const HOUSE_RANGE: float = 380.0
 const CITY_LIMIT: float = 330.0
 const BIOME_PATH: String = "res://scripts/world/biome_layout.gd"
 const PARKS_PATH: String = "res://scripts/world/city_parks_props.gd"
+const V6City := preload("res://scripts/visuals/v6_06_city.gd")
 # Garis potong sudut grid: |x| + |z| = CORNER_CUT.
 const CORNER_CUT: float = 540.0
 const GRID_HALF: float = 320.0
@@ -137,6 +138,7 @@ func build(world_seed: int, terrain: TerrainChunkBuilder = null) -> Dictionary:
 	_build_suburbs(root, rng)
 	_decorate_parks(root, parks)
 	_add_occluders(slots)
+	V6City.apply(root, _terrain, world_seed)
 	return {
 		"root": root,
 		"road_grid_coords": ROADS.filter(func(c: float) -> bool: return CORNER_CUT - absf(c) >= 240.0),
@@ -539,16 +541,9 @@ func _build_crosswalks(root: Node3D) -> void:
 func _build_blocks(root: Node3D, rng: RandomNumberGenerator, slots: Array, sidewalks: Array, spots: Array[Vector3], parks: Array) -> void:
 	var styles: Array[String] = ["glass", "concrete", "brick", "sand", "slate"]
 	var facades: Array[Color] = [Color(0.25, 0.42, 0.55), Color(0.60, 0.60, 0.58), Color(0.60, 0.30, 0.22), Color(0.78, 0.66, 0.46), Color(0.28, 0.30, 0.36)]
-	var shader: Shader = Shader.new()
-	shader.code = WINDOW_SHADER
 	var window_mats: Array[ShaderMaterial] = []
-	for color: Color in facades:
-		var sm: ShaderMaterial = ShaderMaterial.new()
-		sm.shader = shader
-		sm.set_shader_parameter("facade", color)
-		sm.set_shader_parameter("glass", Color(0.08, 0.12, 0.18))
-		sm.set_shader_parameter("ground_y", GROUND_Y)
-		window_mats.append(sm)
+	for i in range(facades.size()):
+		window_mats.append(V6City.facade_material(facades[i], styles[i]))
 
 	var walk: StandardMaterial3D = _mat(Color(0.62, 0.61, 0.58))
 	var curb: StandardMaterial3D = _mat(Color(0.45, 0.45, 0.43))
@@ -736,6 +731,10 @@ func _add_roof(body: StaticBody3D, zones: Array[Rect2], height: float, rng: Rand
 		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 4.0, 0.0), Vector3(0.25, 8.0, 0.25), _mat(Color(0.18, 0.18, 0.2)), 130.0, false)
 		_box(body, pos + Vector3(0.0, tier.y * 0.5 + 8.2, 0.0), Vector3(0.5, 0.4, 0.5), _mat(Color(1.0, 0.15, 0.1), 1.5), 130.0, false)
 		return
+	# Sekitar separuh atap datar rendah mendapat toren; tidak memakai rng agar denah tetap.
+	if height < 28.0 and posmod(int(body.position.x + body.position.z * 3.0), 2) == 0:
+		var spot: Vector2 = main.get_center() - main.size * 0.22
+		body.set_meta("v6_toren", Vector3(spot.x, top, spot.y))
 	var units: SurfaceTool = SurfaceTool.new()
 	for i in range(rng.randi_range(2, 4)):
 		var zone: Rect2 = zones[i % zones.size()].grow(-2.6)

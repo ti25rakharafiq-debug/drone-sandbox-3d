@@ -3,6 +3,26 @@ extends StaticBody3D
 ## Bangunan multi-segmen yang bisa dirusak dan diruntuhkan.
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
+const V6City = preload("res://scripts/visuals/v6_06_city.gd")
+const GLASS_SHADER := """
+shader_type spatial;
+render_mode specular_schlick_ggx;
+varying float lit;
+varying float local_y;
+void vertex() {
+	lit = COLOR.a;
+	local_y = VERTEX.y + 0.5;
+}
+void fragment() {
+	vec3 cool = mix(vec3(0.10, 0.18, 0.27), vec3(0.34, 0.52, 0.68), local_y);
+	vec3 warm = mix(vec3(0.45, 0.28, 0.12), vec3(0.95, 0.76, 0.42), local_y);
+	float on = step(0.5, lit);
+	ALBEDO = mix(cool, warm * 0.5, on);
+	EMISSION = warm * on * 0.55;
+	METALLIC = 0.3 * (1.0 - on);
+	ROUGHNESS = 0.18;
+}
+"""
 const POINTS := 300
 const SEG_RANGE := 190.0
 const SEG_MARGIN := 20.0
@@ -10,7 +30,7 @@ const DETAIL_RANGE := 95.0
 const DETAIL_MARGIN := 15.0
 const MAX_CRACKS := 12
 
-static var _glass_mat: StandardMaterial3D
+static var _glass_mat: ShaderMaterial
 static var _box_cache: Dictionary = {}
 
 class Segment:
@@ -110,10 +130,23 @@ func build(size: Vector3, style: String, base_color: Color) -> void:
 		roof.node.add_child(pole)
 	_build_window_mesh()
 	_build_intact_mesh()
+	_add_grounding()
 	total_hp = max_total_hp
 	destroyed = false
 	_scars = 0
 	_cracks = 0
+
+
+# Fake AO: bayangan lembut di kaki gedung.
+func _add_grounding() -> void:
+	var skirt := MeshInstance3D.new()
+	skirt.name = "V6_06_Skirt"
+	skirt.mesh = V6City.skirt_mesh()
+	skirt.scale = Vector3(_size.x + 3.2, 1.0, _size.z + 3.2)
+	skirt.position.y = 0.14
+	skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_set_range(skirt, SEG_RANGE, SEG_MARGIN)
+	add_child(skirt)
 
 
 func _is_l() -> bool:
@@ -239,18 +272,22 @@ func _build_window_mesh() -> void:
 	if _window_xforms.is_empty():
 		return
 	if _glass_mat == null:
-		_glass_mat = FX.make_mat(Color(0.35, 0.6, 0.75)).duplicate() as StandardMaterial3D
-		_glass_mat.metallic = 0.6
-		_glass_mat.roughness = 0.15
+		var shader := Shader.new()
+		shader.code = GLASS_SHADER
+		_glass_mat = ShaderMaterial.new()
+		_glass_mat.shader = shader
 	var mesh := BoxMesh.new()
 	mesh.size = Vector3.ONE
 	mesh.material = _glass_mat
 	_windows_mm = MultiMesh.new()
 	_windows_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_windows_mm.use_colors = true
 	_windows_mm.mesh = mesh
 	_windows_mm.instance_count = _window_xforms.size()
 	for i in _window_xforms.size():
 		_windows_mm.set_instance_transform(i, _window_xforms[i])
+		var lit := 1.0 if posmod(i * 7919 + int(_size.x * 13.0 + _size.y * 7.0), 10) < 3 else 0.0
+		_windows_mm.set_instance_color(i, Color(1.0, 1.0, 1.0, lit))
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = _windows_mm
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

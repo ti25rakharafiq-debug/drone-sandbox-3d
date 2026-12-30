@@ -485,9 +485,29 @@ func _variant(type: int, variant: int) -> Dictionary:
                         _box(st, Vector3(fx, 0.35, 5.4), Vector3(0.12, 0.9, 0.12), BAMBOO_COL)
                 for x: float in [-2.8, 2.8]:
                     _box(st, Vector3(x, 0.55, 5.4), Vector3(3.3, 0.1, 0.08), BAMBOO_COL)
+    _yard_props(st, type, variant)
     var data: Dictionary = {"mesh": st.commit(), "boxes": boxes, "radius": radius}
     _cache[key] = data
     return data
+
+
+# Prop halaman menyatu dengan mesh rumah (tanpa draw call tambahan).
+func _yard_props(st: SurfaceTool, type: int, variant: int) -> void:
+    var clay: Color = Color(0.72, 0.36, 0.20)
+    var leaf: Color = Color(0.18, 0.48, 0.20)
+    var front: float = 6.2 if type == 2 or type == 3 else 4.8
+    for i in range(2 + variant):
+        var x: float = -3.4 + float(i) * 0.9
+        _box(st, Vector3(x, 0.22, front), Vector3(0.42, 0.44, 0.42), clay)
+        _box(st, Vector3(x, 0.68, front), Vector3(0.6, 0.5, 0.6), leaf.lightened(0.08 * float(i % 2)))
+    if variant != 2:
+        return
+    var iron: Color = Color(0.26, 0.27, 0.29)
+    for x: float in [4.9, 6.1]:
+        for z: float in [-4.6, -3.4]:
+            _box(st, Vector3(x, 1.0, z), Vector3(0.14, 4.6, 0.14), iron)
+    _box(st, Vector3(5.5, 3.35, -4.0), Vector3(1.6, 0.12, 1.6), iron)
+    _box(st, Vector3(5.5, 4.2, -4.0), Vector3(1.4, 1.6, 1.4), Color(0.92, 0.44, 0.08))
 
 
 # Badan rumah + pondasi turun 2.5 m + collider.
@@ -516,7 +536,8 @@ func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, color: Color, out
         second = c
         third = b
     for v: Vector3 in [a, second, third]:
-        st.set_color(color)
+        # Fake AO: makin dekat tanah makin gelap.
+        st.set_color(color.darkened(0.32 * (1.0 - smoothstep(0.0, 1.5, v.y))))
         st.set_normal(n)
         st.add_vertex(v)
 
