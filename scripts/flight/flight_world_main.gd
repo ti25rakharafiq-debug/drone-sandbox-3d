@@ -56,6 +56,8 @@ const FALL_THROUGH_DEPTH := 0.6
 const TANK_TARGET := 6
 const TANK_PATH := "res://scripts/combat/tank_actor.gd"
 # Titik jaga di dalam MILITARY_RECT. Dua pertama mengapit gerbang barat, di luar badan jalan.
+# Koordinat acuan di rect lama; dipetakan proporsional ke Layout.MILITARY_RECT.
+const MIL_REF_RECT := Rect2(510.0, 272.0, 612.0, 612.0)
 const TANK_POSTS: Array[Vector2] = [Vector2(540, 556), Vector2(540, 600), Vector2(660, 360),
     Vector2(980, 380), Vector2(980, 700), Vector2(660, 700), Vector2(900, 660), Vector2(740, 480)]
 # Apron pangkalan udara harus bebas tank.
@@ -63,7 +65,8 @@ const AIRBASE_APRON_RECT := Rect2(640.0, 780.0, 320.0, 75.0)
 const APRON_PATROL_MAX_Z := 755.5
 # Cabang dunia yang lampu/ornamennya tidak boleh disembunyikan _remove_beacons().
 const PROTECTED_PROPS: Array[String] = ["tunnelglow", "monorail", "lighthouse", "mercusuar",
-    "coast", "worship"]
+    "coast", "worship", "streetlamp", "lamppost", "candi", "temple", "pyramid",
+    "station", "radar", "runway", "beaconok"]
 
 var zones := {
     "city": Vector3(0, 2, 0),
@@ -167,10 +170,23 @@ var _v37_failsafe_on := false
 var _v37_data := {}
 var _v37_no_telemetry := {}
 
+# v6.0
+const V6_HELPERS: Array[String] = ["01_terrain_polish", "02_atmosphere", "03_foliage",
+    "04_water", "05_roads", "06_city", "07_transit", "08_military", "09_landmarks",
+    "10_life", "11_polish"]
+const V6_QUALITY_NAMES: Array[String] = ["KENTANG", "SEIMBANG", "TINGGI"]
+# SEIMBANG sama dengan nilai bawaan WorldManager.
+const V6_SHADOW_DIST: Array[float] = [20.0, 34.0, 55.0]
+const V6_FOG_BEGIN: Array[float] = [90.0, 115.0, 135.0]
+const V6_FOG_END: Array[float] = [220.0, 275.0, 285.0]
+var _v6_quality: int = 1
+
 
 func _ready() -> void:
     Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
     _config = _load_config()
+    _v6_quality = clampi(int(Engine.get_meta("v6_quality", 1)), 0, 2)
+    Engine.set_meta("v6_quality", _v6_quality)
 
     _audio = _make_node("audio")
     if _audio != null:
@@ -614,6 +630,8 @@ func _finish_spawn() -> void:
     if _guards_pending:
         _guards_pending = false
         _reinforce_military()
+        # Sekali per dunia (awal dan setelah reset_world).
+        _v6_apply_helpers()
     _home = _safe_spawn(_home)
     _home_pos = _home
     _place_drone(_home)
@@ -656,11 +674,16 @@ func _reinforce_military() -> void:
         return
     var post := 0
     while count < TANK_TARGET and post < TANK_POSTS.size():
-        if not _spawn_guard_tank(script, TANK_POSTS[post], post):
+        if not _spawn_guard_tank(script, _mil_point(TANK_POSTS[post]), post):
             break
         count += 1
         post += 1
     print("[Flight] Tank di markas militer: %d" % count)
+
+
+func _mil_point(ref: Vector2) -> Vector2:
+    var rel: Vector2 = (ref - MIL_REF_RECT.position) / MIL_REF_RECT.size
+    return Layout.MILITARY_RECT.position + rel * Layout.MILITARY_RECT.size
 
 
 func _spawn_guard_tank(script: GDScript, spot: Vector2, index: int) -> bool:
@@ -671,11 +694,16 @@ func _spawn_guard_tank(script: GDScript, spot: Vector2, index: int) -> bool:
         return false
     var at := Vector3(spot.x, _ground_y(spot.x, spot.y, 4.0), spot.y)
     var patrol := PackedVector3Array()
+    var ratio: Vector2 = Layout.MILITARY_RECT.size / MIL_REF_RECT.size
+    var inner: Rect2 = Layout.MILITARY_RECT.grow(-4.0)
+    var apron_from: float = _mil_point(AIRBASE_APRON_RECT.position).x
+    var apron_to: float = _mil_point(AIRBASE_APRON_RECT.end).x
+    var patrol_max_z: float = _mil_point(Vector2(MIL_REF_RECT.position.x, APRON_PATROL_MAX_Z)).y
     for offset in [Vector2.ZERO, Vector2(36, 0), Vector2(36, 36), Vector2(0, 36)]:
-        var p: Vector2 = spot + offset
-        p = p.clamp(Layout.MILITARY_RECT.position, Layout.MILITARY_RECT.end)
-        if p.x >= AIRBASE_APRON_RECT.position.x and p.x <= AIRBASE_APRON_RECT.end.x:
-            p.y = minf(p.y, APRON_PATROL_MAX_Z)
+        var p: Vector2 = spot + offset * ratio
+        p = p.clamp(inner.position, inner.end)
+        if p.x >= apron_from and p.x <= apron_to:
+            p.y = minf(p.y, patrol_max_z)
         patrol.append(Vector3(p.x, _ground_y(p.x, p.y, 4.0), p.y))
     tank.position = at
     # Argumen setup disusun mengikuti signature asli TankActor (tipe, lalu nama).
@@ -1026,11 +1054,102 @@ func _cache_fx() -> void:
 
 func _unhandled_key_input(event: InputEvent) -> void:
     var key := event as InputEventKey
+    if key != null and key.pressed and not key.echo and key.keycode == KEY_F4 \
+            and not (key.ctrl_pressed or key.alt_pressed or key.meta_pressed):
+        _v6_cycle_quality()
+        return
     if key != null and key.pressed and not key.echo \
             and not (key.ctrl_pressed or key.alt_pressed or key.meta_pressed) \
             and (key.physical_keycode == KEY_B or key.physical_keycode == KEY_G) \
             and _keyboard.v37_accepts_detonate():
         _on_action("trigger_payload")
+
+
+# ---------- v6.0: helper visual dan preset kualitas ----------
+
+func _v6_world_root() -> Node:
+    if _world == null or not is_instance_valid(_world):
+        return null
+    var generated: Node = _world.get_node_or_null("GeneratedWorld")
+    return generated if generated != null else _world
+
+
+func _v6_find_env() -> WorldEnvironment:
+    var host: Node = _v6_world_root()
+    if host == null:
+        return null
+    var found: Array[Node] = host.find_children("*", "WorldEnvironment", true, false)
+    if found.is_empty():
+        return null
+    return found[0] as WorldEnvironment
+
+
+func _v6_find_sun() -> DirectionalLight3D:
+    var host: Node = _v6_world_root()
+    if host == null:
+        return null
+    for item: Node in host.find_children("*", "DirectionalLight3D", true, false):
+        var lamp: DirectionalLight3D = item as DirectionalLight3D
+        if lamp.shadow_enabled:
+            return lamp
+    return null
+
+
+func _v6_apply_quality() -> void:
+    var world_env: WorldEnvironment = _v6_find_env()
+    if world_env != null and world_env.environment != null:
+        var settings: Environment = world_env.environment
+        settings.fog_depth_begin = V6_FOG_BEGIN[_v6_quality]
+        settings.fog_depth_end = V6_FOG_END[_v6_quality]
+        settings.glow_enabled = _v6_quality == 2
+        settings.glow_intensity = 0.4
+        settings.glow_bloom = 0.0
+    var sun_light: DirectionalLight3D = _v6_find_sun()
+    if sun_light != null:
+        sun_light.directional_shadow_max_distance = V6_SHADOW_DIST[_v6_quality]
+
+
+# File yang belum ada atau tidak cocok dilewati, jadi urutan push bebas.
+func _v6_call_helper(suffix: String) -> void:
+    var host: Node = _v6_world_root()
+    var path: String = "res://scripts/visuals/v6_%s.gd" % suffix
+    if host == null or not ResourceLoader.exists(path):
+        return
+    var helper: Variant = load(path)
+    if not (helper is GDScript) or not helper.can_instantiate():
+        push_warning("[V6] Gagal dimuat: " + path)
+        return
+    var args: Array = [host, _terrain, _seed_used]
+    if suffix == "02_atmosphere":
+        args = [host, _v6_find_env(), _v6_find_sun(), _v6_quality]
+    var script_res: GDScript = helper
+    for info: Dictionary in script_res.get_script_method_list():
+        if info["name"] != "apply":
+            continue
+        var params: Array = info["args"]
+        var defaults: Array = info["default_args"]
+        var is_static: bool = (int(info["flags"]) & METHOD_FLAG_STATIC) != 0
+        if is_static and params.size() - defaults.size() <= args.size() and _types_ok(params, args):
+            script_res.callv("apply", args.slice(0, mini(args.size(), params.size())))
+        else:
+            push_warning("[V6] Signature apply() tidak cocok: " + path)
+        return
+    push_warning("[V6] apply() tidak ditemukan: " + path)
+
+
+func _v6_apply_helpers() -> void:
+    # Preset dulu, supaya v6_02_atmosphere punya kata akhir.
+    _v6_apply_quality()
+    for suffix: String in V6_HELPERS:
+        _v6_call_helper(suffix)
+
+
+func _v6_cycle_quality() -> void:
+    _v6_quality = (_v6_quality + 1) % V6_QUALITY_NAMES.size()
+    Engine.set_meta("v6_quality", _v6_quality)
+    _v6_apply_quality()
+    _v6_call_helper("02_atmosphere")
+    _hud.notify_event("Kualitas: " + V6_QUALITY_NAMES[_v6_quality])
 
 
 # ---------- Jaringan dan input ----------

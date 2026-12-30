@@ -82,6 +82,8 @@ func _process(_delta: float) -> void:
     var ram := Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0
     lines.append("Static RAM: %s" % ("n/a (release)" if ram <= 0.0 else "%.0f MB" % ram))
     lines.append("Video RAM: %.0f MB" % (Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0))
+    var preset: int = clampi(int(Engine.get_meta("v6_quality", 1)), 0, 2)
+    lines.append("Preset (F4): %s" % ["KENTANG", "SEIMBANG", "TINGGI"][preset])
     var hlod := get_tree().get_first_node_in_group("hlod_proxy_manager")
     if hlod != null and hlod.has_method("get_stats"):
         var st: Dictionary = hlod.call("get_stats")
