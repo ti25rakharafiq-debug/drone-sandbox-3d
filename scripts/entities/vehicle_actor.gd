@@ -20,6 +20,8 @@ const FAR_DISTANCE := 240.0
 const FAR_INTERVAL := 0.25
 const BEHIND_TICK := 0.4
 const FAR_TICK := 0.066
+const V605_RIDE := 0.1 # V6_05: tinggi visual di atas overlay jalan
+const V605_SHADOW_RANGE := 70.0
 const STATS := {
 	"motorcycle": {"hp": 35.0, "points": 100, "half_len": 1.1, "roof": 1.35},
 	"car": {"hp": 70.0, "points": 150, "half_len": 2.1, "roof": 1.35},
@@ -112,7 +114,7 @@ static func burnt_material() -> StandardMaterial3D:
 	return _burnt_mat
 
 static func char_meshes(node: Node, burnt: bool) -> void:
-	if node is MeshInstance3D:
+	if node is MeshInstance3D and not node.has_meta("V6_05_keep"):
 		node.material_override = burnt_material() if burnt else null
 	for c in node.get_children():
 		char_meshes(c, burnt)
@@ -318,8 +320,13 @@ static func batch_material(kind: String) -> StandardMaterial3D:
 		elif kind == "glow":
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		elif kind == "veh_body":
-			m.roughness = 0.4
-			m.metallic = 0.15
+			m.roughness = 0.3
+			m.metallic = 0.2
+		elif kind == "veh_matte":
+			m.roughness = 0.85
+		elif kind == "veh_glow":
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			m.albedo_color = Color(1.3, 1.3, 1.3)
 		elif kind == "veh_glass":
 			# kaca opak mengilap: tanpa biaya sorting transparansi
 			m.roughness = 0.08
@@ -639,15 +646,18 @@ func _build_visual() -> void:
 			_:
 				_design_car(body, glass, lamp, paint, vehicle_type == "suv")
 		var body_mesh := ArrayMesh.new()
-		body.commit(body_mesh, batch_material("veh_body"))
+		var military := vehicle_type == "mil_truck" or vehicle_type == "mil_jeep"
+		body.commit(body_mesh, batch_material("veh_matte" if military else "veh_body"))
 		glass.commit(body_mesh, batch_material("veh_glass"))
 		var glow_mesh := ArrayMesh.new()
-		lamp.commit(glow_mesh, batch_material("glow"))
+		lamp.commit(glow_mesh, batch_material("veh_glow"))
 		_mesh_cache[key] = [body_mesh, glow_mesh]
 	var meshes: Array = _mesh_cache[key]
 	_add_batched(_visual, meshes[0], VEHICLE_VIEW_RANGE)
 	_add_batched(_visual, meshes[1], LIGHT_VIEW_RANGE)
 	_lamps = _visual.get_child(_visual.get_child_count() - 1) as MeshInstance3D
+	_visual.position.y = V605_RIDE
+	_v605_add_shadow()
 	match vehicle_type:
 		"motorcycle":
 			_axle(0.0, 0.36, -0.78, 0.14)
@@ -668,6 +678,39 @@ func _build_visual() -> void:
 		_:
 			for z: float in [-1.35, 1.35]:
 				_axle(0.92, 0.42, z, 0.28)
+
+# V6_05: contact shadow murah (satu quad, mesh dan tekstur dipakai bersama).
+var _v605_shadow: MeshInstance3D
+
+func _v605_add_shadow() -> void:
+	var key := "v605_shadow_%s" % vehicle_type
+	if not _mesh_cache.has(key):
+		if not _mesh_cache.has("v605_shadow_mat"):
+			var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+			for y in 64:
+				for x in 64:
+					var u: float = absf((x + 0.5) / 32.0 - 1.0)
+					var v: float = absf((y + 0.5) / 32.0 - 1.0)
+					var edge: float = pow(pow(u, 4.0) + pow(v, 4.0), 0.25)
+					img.set_pixel(x, y, Color(0, 0, 0, 0.55 * (1.0 - smoothstep(0.5, 1.0, edge))))
+			img.generate_mipmaps()
+			var m := StandardMaterial3D.new()
+			m.albedo_texture = ImageTexture.create_from_image(img)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			_mesh_cache["v605_shadow_mat"] = m
+		var plane := PlaneMesh.new()
+		var wide := 1.3 if vehicle_type == "motorcycle" else 2.8
+		plane.size = Vector2(wide, _half_len * 2.0 + 0.7)
+		plane.material = _mesh_cache["v605_shadow_mat"]
+		_mesh_cache[key] = plane
+	_v605_shadow = MeshInstance3D.new()
+	_v605_shadow.mesh = _mesh_cache[key]
+	_v605_shadow.position.y = 0.04
+	_v605_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_v605_shadow.visibility_range_end = V605_SHADOW_RANGE
+	_v605_shadow.set_meta("V6_05_keep", true)
+	_visual.add_child(_v605_shadow)
 
 ## Satu poros (roda kiri-kanan) = satu mesh berputar. track 0 = roda tunggal motor.
 func _axle(track: float, radius: float, z: float, width: float) -> void:
@@ -721,6 +764,12 @@ func _design_car(body: MeshBatch, glass: MeshBatch, lamp: MeshBatch, paint: Colo
 			body.box(Vector3(0.07, 0.07, 1.9), Vector3(sx, roof_y + 0.15, 0.7), DARK)
 	else:
 		body.hull(1.3, 2.03, 0.82, 1.84, 1.3, 1.97, 1.03, 0.97, 1.7, paint)
+	# V6_05: lengkung roda, side skirt, pilar kaca
+	for sx: float in [-0.97, 0.97]:
+		for z: float in [-1.35, 1.35]:
+			body.box(Vector3(0.06, 0.1, 1.04), Vector3(sx, 0.9, z), DARK)
+		body.box(Vector3(0.05, 0.14, 1.6), Vector3(sx, 0.46, 0.0), DARK)
+	body.hull(-0.96, -0.86, 0.83, 1.8, -0.43, -0.34, roof_y + 0.01, roof_y + 0.01, 1.52, paint)
 	_mirrors(body, 0.98, 1.05, -0.72, paint)
 	_face(body, lamp, 0.95, 2.06, 0.7)
 
@@ -947,6 +996,8 @@ func respawn() -> void:
 	_scorched = false
 	if _visual:
 		char_meshes(_visual, false)
+	if _v605_shadow:
+		_v605_shadow.visible = true
 	if _smoke:
 		_smoke.emitting = false
 		_fire.emitting = false
@@ -1250,6 +1301,8 @@ func _destroy(impulse: Vector3, explosive: bool) -> void:
 	_spin = Vector3(randf_range(-6, 6), randf_range(-5, 5), randf_range(-6, 6)) * boost
 	set_deferred("collision_layer", 0)
 	char_meshes(_visual, true)
+	if _v605_shadow:
+		_v605_shadow.visible = false
 	_ensure_particles()
 	_aim_particles()
 	_smoke.emitting = true

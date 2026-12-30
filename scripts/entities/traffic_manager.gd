@@ -2,6 +2,7 @@ class_name TrafficManager
 extends Node3D
 
 const Vehicle = preload("res://scripts/entities/vehicle_actor.gd")
+const Roads = preload("res://scripts/visuals/v6_05_roads.gd") # V6_05
 const FALLBACK := [-320.0, -240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0, 320.0]
 const RING_MIN := 45.0
 const RING_MAX := 130.0
@@ -80,6 +81,34 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 			v.assign_loop(_loops[i % _loops.size()])
 			v.respawn()
 	_setup_military(world_data, routes, h)
+	call_deferred("_v605_roads", world_data.get("sidewalk_segments", []), h)
+
+# Setengah lebar jalan kota ditaksir dari jarak trotoar ke garis grid terdekat.
+func _v605_roads(sidewalks: Array, h: Callable) -> void:
+	var root := get_parent()
+	if root == null:
+		return
+	var gaps: Array[float] = []
+	for seg: Variant in sidewalks:
+		if not (seg is Array) or seg.size() < 2:
+			continue
+		var a: Vector3 = Vector3(seg[0].x, 0, seg[0].y) if seg[0] is Vector2 else (seg[0] if seg[0] is Vector3 else Vector3.INF)
+		var b: Vector3 = Vector3(seg[1].x, 0, seg[1].y) if seg[1] is Vector2 else (seg[1] if seg[1] is Vector3 else Vector3.INF)
+		if not (a.is_finite() and b.is_finite()):
+			continue
+		var along_x: bool = absf(b.x - a.x) > absf(b.z - a.z)
+		var coord: float = a.z if along_x else a.x
+		var best := INF
+		for line: float in (_zs if along_x else _xs):
+			best = minf(best, absf(coord - line))
+		if best > 4.0 and best < 16.0:
+			gaps.append(best)
+	if not gaps.is_empty():
+		gaps.sort()
+		root.set_meta(Roads.META_HALF, clampf(gaps[int(gaps.size() / 2.0)] - 1.5, 5.0, 10.0))
+	else:
+		push_warning("[V6_05] trotoar tidak terbaca: detail jalan kota dilewati")
+	Roads.apply(root, h)
 
 func _spawn(type: String, h: Callable) -> Vehicle:
 	var v := Vehicle.new()
