@@ -76,6 +76,10 @@ static var _biome_texture: ImageTexture = null
 static var _biome_tried := false
 static var _roads: Array = []
 static var _marks: Array = []
+# Batas peta mengikuti BiomeLayout.HALF_EXTENT dan COMPACT_SCALE bila ada.
+static var _half := WORLD_HALF
+static var _scale_k := 1.0
+static var _coast_z := COAST_Z
 
 var _blasts: Array[Dictionary] = []
 
@@ -106,17 +110,34 @@ static func _bake_biomes() -> void:
     if methods.has("get_highways"):
         _roads = layout.call("get_highways")
     var constants: Dictionary = layout.get_script_constant_map()
+    var half: Variant = constants.get("HALF_EXTENT", WORLD_HALF)
+    if half is float or half is int:
+        _half = maxf(float(half), 100.0)
+    var flag_map := {}
+    var flags: Variant = constants.get("Flags")
+    if flags is GDScript:
+        flag_map = flags.get_script_constant_map()
+    var compact: Variant = constants.get("COMPACT_SCALE", flag_map.get("COMPACT_SCALE", _half / WORLD_HALF))
+    if compact is float or compact is int:
+        _scale_k = float(compact)
+    var coast: Variant = flag_map.get("COAST_Z", COAST_Z * _scale_k)
+    if coast is float or coast is int:
+        _coast_z = float(coast)
     _marks.clear()
     for item in LANDMARKS:
-        var spot: Variant = constants.get(item[1], item[2])
-        _marks.append([item[0], spot if spot is Vector2 else item[2], item[3], item[4]])
+        var backup: Vector2 = item[2]
+        backup *= _scale_k
+        if item[0] == "LAUT":
+            backup.y = minf(_coast_z + 200.0 * _scale_k, _half - 50.0)
+        var spot: Variant = constants.get(item[1], backup)
+        _marks.append([item[0], spot if spot is Vector2 else backup, item[3], item[4]])
     if not methods.has("get_weights"):
         return
     var image := Image.create(BIOME_CELLS, BIOME_CELLS, false, Image.FORMAT_RGBA8)
-    var cell := WORLD_HALF * 2.0 / BIOME_CELLS
+    var cell := _half * 2.0 / BIOME_CELLS
     for py in BIOME_CELLS:
         for px in BIOME_CELLS:
-            var at := Vector2((px + 0.5) * cell - WORLD_HALF, (py + 0.5) * cell - WORLD_HALF)
+            var at := Vector2((px + 0.5) * cell - _half, (py + 0.5) * cell - _half)
             var weights: Variant = layout.call("get_weights", at.x, at.y)
             var color := Color(0.25, 0.40, 0.22)
             if weights is Dictionary:
@@ -130,9 +151,9 @@ static func _bake_biomes() -> void:
                 if total > 0.001:
                     mix /= total
                     color = Color(mix.x, mix.y, mix.z)
-            if at.y >= COAST_Z:
+            if at.y >= _coast_z:
                 color = SEA_COLOR
-            elif at.distance_to(MOUNTAIN_CENTER) < MOUNTAIN_MAP_RADIUS:
+            elif at.distance_to(MOUNTAIN_CENTER * _scale_k) < MOUNTAIN_MAP_RADIUS * _scale_k:
                 color = MOUNTAIN_COLOR
             color.a = 0.92
             image.set_pixel(px, py, color)
@@ -240,7 +261,7 @@ func _process(delta: float) -> void:
 
 
 func _map(world: Vector3) -> Vector2:
-    var uv := Vector2(world.x, world.z) / (WORLD_HALF * 2.0) + Vector2(0.5, 0.5)
+    var uv := Vector2(world.x, world.z) / (_half * 2.0) + Vector2(0.5, 0.5)
     return uv.clamp(Vector2(0.02, 0.02), Vector2(0.98, 0.98)) * size
 
 
@@ -304,7 +325,7 @@ func _draw_landmarks() -> void:
                 pos.y = clampf(at.y - 5.0, LABEL_SIZE + 1.0, size.y - 18.0)
                 area.position.y = pos.y - LABEL_SIZE
         used.append(area)
-        draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, 3, Color.BLACK)
+        draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, 4, Color.BLACK)
         draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, LABEL_SIZE, Color.WHITE)
 
 

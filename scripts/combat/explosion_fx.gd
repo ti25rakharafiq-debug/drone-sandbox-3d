@@ -3,6 +3,7 @@ extends Node3D
 ## Ledakan prosedural tanpa tekstur eksternal.
 
 const SELF_PATH := "res://scripts/combat/explosion_fx.gd"
+const Polish = preload("res://scripts/visuals/v6_11_polish.gd")
 const LAYER_DEBRIS := 64
 const MAX_DEBRIS := 12
 const COLOR_STEP := 1.0 / 32.0
@@ -28,7 +29,7 @@ const BLAST_KINDS := {
 ## Material dibagi pakai antar semua objek. JANGAN diubah langsung; duplicate() dulu.
 static var _mat_cache: Dictionary = {}
 static var _particle_mats: Dictionary = {}
-const TEX_SIZE := 64
+const TEX_SIZE := 128
 static var _soft_tex: ImageTexture
 static var _soft_mats: Dictionary = {}
 static var _soft_quad: QuadMesh
@@ -151,7 +152,7 @@ static func soft_texture() -> ImageTexture:
 		return _soft_tex
 	var noise := FastNoiseLite.new()
 	noise.seed = 4711
-	noise.frequency = 0.085
+	noise.frequency = 0.0425
 	var img := Image.create(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
 	var half := TEX_SIZE * 0.5
 	for y in TEX_SIZE:
@@ -323,6 +324,9 @@ static func spawn_target_blast(parent: Node, pos: Vector3, kind: String = "mediu
 	soften(embers, clampf(radius * 0.03, 0.05, 0.18), true)
 	holder.add_child(embers)
 	embers.emitting = true
+
+	if _v39_near(parent, pos):
+		Polish.spawn_sparks(holder, radius, fire_color)
 
 	var gray := dark + 0.12
 	var smoke := make_particles(int(cfg.get("puffs", 16)), 3.2, radius * 0.16, Color(gray, gray, gray, 0.75), false, false)
@@ -521,6 +525,8 @@ func _particles() -> void:
 	soften(fire, blast_radius * 0.11, true)
 	add_child(fire)
 	fire.emitting = true
+	if _v39_near(self, global_position):
+		Polish.spawn_sparks(self, blast_radius, Color(1.0, 0.6, 0.15))
 
 	var dark := 0.2 if cookoff else 0.46
 	var smoke := make_particles(22, 4.0, blast_radius * 0.14, Color(dark, dark, dark, 0.8), false, false)

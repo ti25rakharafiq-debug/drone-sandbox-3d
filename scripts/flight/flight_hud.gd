@@ -199,7 +199,7 @@ func _label(parent: Node, font_size: int) -> Label:
     label.add_theme_font_size_override("font_size", font_size)
     label.add_theme_color_override("font_color", Color(0.9, 1.0, 0.92))
     label.add_theme_color_override("font_outline_color", Color.BLACK)
-    label.add_theme_constant_override("outline_size", 4)
+    label.add_theme_constant_override("outline_size", 5)
     parent.add_child(label)
     return label
 
@@ -412,6 +412,12 @@ func update_hud(d: Dictionary) -> void:
     var right_text := "ALT %.1f m\nSPD %.0f km/h\nHOME %.1f m\n\nTank %d\nKendaraan %d\nGedung %d\nNPC %d" % [
         d.get("altitude", 0.0), d.get("speed_kmh", 0.0), d.get("home_distance", 0.0),
         stats.get("tank", 0), stats.get("kendaraan", 0), stats.get("gedung", 0), stats.get("npc", 0)]
+    if d.has("draw_calls"):
+        right_text += "\n\nDRAW %s" % _num(d.get("draw_calls"), "%d")
+    if d.has("primitives"):
+        right_text += "\nPRIM %s" % _num(d.get("primitives"), "%d")
+    if d.has("vram_mb"):
+        right_text += "\nVRAM %s" % _num(d.get("vram_mb"), "%.0f MB")
     _set_text(_right, right_text)
     var pairing: String = d.get("pairing_id", "")
     _pairing.visible = not d.get("connected", false) and pairing != ""

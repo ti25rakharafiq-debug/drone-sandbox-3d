@@ -3,6 +3,7 @@ extends Node
 ## Damage AoE dan penempatan target.
 
 const FX = preload("res://scripts/combat/explosion_fx.gd")
+const Polish = preload("res://scripts/visuals/v6_11_polish.gd")
 const Tank = preload("res://scripts/combat/tank_actor.gd")
 const Building = preload("res://scripts/combat/destructible_building.gd")
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
@@ -213,6 +214,7 @@ func _payload_visuals(world: Node, origin: Vector3, radius: float, cause: String
 	if origin.y - floor_y < 6.0:
 		var at := Vector3(origin.x, floor_y, origin.z)
 		FX.spawn_scorch_decal(world, at, clampf(radius * 0.22, 2.0, 6.0))
+		Polish.spawn_dust_ring(world, at, clampf(radius * 0.3, 2.0, 7.0))
 		FX.spawn_smoke_column(world, at + Vector3.UP * 0.5, 6.0, scale_f)
 
 

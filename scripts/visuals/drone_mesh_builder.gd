@@ -4,6 +4,7 @@ extends Node3D
 
 const CATALOG_PATH: String = "res://scripts/data/parts_catalog.gd"
 const BLUR_RPM: float = 2500.0
+const Polish = preload("res://scripts/visuals/v6_11_polish.gd")
 
 var prop_nodes: Array = []
 var prop_dirs: Array = []
@@ -13,6 +14,7 @@ var _groups: Dictionary = {}
 var _base_pos: Dictionary = {}
 var _discs: Array = []
 var _leds: Array = []
+var _halos: Array = []
 var _config: Dictionary = {}
 var _catalog: Variant = null
 var _camera_mount := Transform3D(Basis(), Vector3(0, 0.02, -0.08))
@@ -120,6 +122,7 @@ func _clear() -> void:
 	_base_pos.clear()
 	_discs.clear()
 	_leds.clear()
+	_halos.clear()
 	prop_nodes.clear()
 	prop_dirs.clear()
 
@@ -178,7 +181,7 @@ func _motor_plan(layout: String) -> Array:
 	return [[45, 225, -45, 135], [1, 1, -1, -1]]
 
 func _build_frame(frame: Dictionary, positions: Array, diameter: float, ducted: bool, shell: bool, kind: String) -> void:
-	var carbon: StandardMaterial3D = PartGeometryLib.get_carbon_material()
+	var carbon: StandardMaterial3D = Polish.carbon_material()
 	var alu: StandardMaterial3D = _mat(_color(frame, "#3b82f6"), 0.85, 0.3)
 	var scale_xz: float = clampf(float(frame.get("arm_len_m", 0.11)) / 0.11, 0.7, 2.0)
 	for y in [0.0, 0.028]:
@@ -233,6 +236,7 @@ func _build_motors_props(positions: Array, dirs: Array, coax: bool, diameter: fl
 		_put("MotorsGroup", PartGeometryLib.make_cylinder(r, 0.003, bell, base + Vector3(0, up * 0.0045, 0)))
 		_put("MotorsGroup", PartGeometryLib.make_cylinder(r, 0.006, bell, base + Vector3(0, up * 0.0155, 0)))
 		_put_small("MotorsGroup", PartGeometryLib.make_cylinder(0.0022, 0.012, steel, base + Vector3(0, up * 0.024, 0), -1.0, 8))
+		_put_small("MotorsGroup", PartGeometryLib.make_cylinder(r * 0.55, 0.0015, steel, base + Vector3(0, up * 0.0192, 0)))
 
 		var node: Node3D = PartGeometryLib.make_propeller_mesh(diameter, blades, pitch, blade_mat, int(dirs[i]))
 		node.name = "Prop%d" % i
@@ -394,6 +398,9 @@ func _build_leds(positions: Array) -> void:
 		led.rotation.y = atan2(-m.x, -m.z)
 		_put_small("LedsGroup", led)
 		_leds.append(mat)
+		var halo: MeshInstance3D = Polish.led_halo(led.position, PartGeometryLib.hex_to_color(hex))
+		_put_small("LedsGroup", halo)
+		_halos.append(halo.material_override)
 
 ## RPM motor ke-i secara aman: array kosong atau tipe tak dikenal menghasilkan 0.
 func _rpm_at(motor_rpms: Array, index: int) -> float:
@@ -432,6 +439,8 @@ func update_visuals(motor_rpms: Array, delta: float, armed: bool, dmg_ratio: flo
 		on = fmod(_time, 1.2) < 0.6
 	for mat in _leds:
 		mat.emission_energy_multiplier = 2.2 if on else 0.05
+	for halo_mat in _halos:
+		halo_mat.albedo_color.a = 0.45 if on else 0.0
 
 	var hot: bool = esc_temp_c > 90.0
 	if hot != _overheat:
