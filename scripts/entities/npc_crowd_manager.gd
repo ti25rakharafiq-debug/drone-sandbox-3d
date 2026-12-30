@@ -2,6 +2,7 @@ class_name NpcCrowdManager
 extends Node3D
 
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
+const Life = preload("res://scripts/visuals/v6_10_life.gd")
 const Layout = preload("res://scripts/world/biome_layout.gd")
 const FALLBACK := [-320.0, -240.0, -160.0, -80.0, 0.0, 80.0, 160.0, 240.0, 320.0]
 const FAR_DISTANCE := 180.0
@@ -125,11 +126,11 @@ class HumanFactory extends RefCounted:
 	static func human(role: int, v: int, mat: Material) -> Array:
 		var skins := [Color(0.93, 0.74, 0.58), Color(0.78, 0.56, 0.40), Color(0.60, 0.42, 0.29), Color(0.85, 0.65, 0.48)]
 		var hairs := [Color(0.08, 0.06, 0.05), Color(0.25, 0.14, 0.07), Color(0.12, 0.09, 0.07), Color(0.55, 0.38, 0.18)]
-		var tops := [Color(0.20, 0.36, 0.62), Color(0.72, 0.22, 0.20), Color(0.88, 0.86, 0.80), Color(0.18, 0.48, 0.40)]
+		var tops := [Color(0.20, 0.36, 0.62), Color(0.72, 0.22, 0.20), Color(0.88, 0.86, 0.80), Color(0.18, 0.48, 0.40), Color(0.85, 0.58, 0.14), Color(0.45, 0.24, 0.52), Color(0.80, 0.38, 0.22), Color(0.24, 0.55, 0.68)]
 		var bottoms := [Color(0.16, 0.20, 0.30), Color(0.30, 0.27, 0.22), Color(0.13, 0.13, 0.14), Color(0.42, 0.36, 0.26)]
 		var skin: Color = skins[v]
 		var hair: Color = hairs[(v + role) % 4]
-		var top: Color = tops[(v + role) % 4]
+		var top: Color = tops[(v + role * 3) % 8]
 		var pants: Color = bottoms[v]
 		var shoe := Color(0.10, 0.08, 0.07)
 		var sleeve_long := true
@@ -315,6 +316,7 @@ class Pedestrian extends Kit.Creature:
 		rotation = Vector3.ZERO
 		visible = true
 		set_fade(0.0)
+		body_mi.rotation = Vector3.ZERO
 		for limb in limbs:
 			limb.rotation = Vector3.ZERO
 		super()
@@ -365,6 +367,7 @@ class Pedestrian extends Kit.Creature:
 		for limb in limbs:
 			limb.rotation = Vector3.ZERO
 		body_mi.position.y = 0.0
+		body_mi.rotation = Vector3.ZERO
 
 	func _advance_segment() -> void:
 		var last := route.size() - 2
@@ -448,6 +451,7 @@ class Pedestrian extends Kit.Creature:
 		if unseen:
 			return
 		var swing := sin(phase) * (0.9 if run else 0.48)
+		body_mi.rotation.z = sin(phase) * (0.025 if camel else 0.045)
 		if camel:
 			# langkah unta: dua kaki di sisi yang sama bergerak serempak
 			for i in limbs.size():
@@ -536,6 +540,7 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 			p.build()
 			p.respawn()
 			_npcs.append(p)
+	v6_10_refresh()
 
 func _parts(role: int, v: int) -> Array:
 	if _mat == null:
@@ -872,6 +877,7 @@ func _v39_step(delta: float) -> void:
 		_glide_acc.erase(n)
 		n._physics_process(delta)
 	_rr = next_rr
+	_v6_shadows(cp, cam != null)
 
 func _physics_process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
@@ -903,6 +909,19 @@ func _scan_step(delta: float) -> void:
 			if d < 9.0 or (d < 18.0 and speed > 15.0):
 				n.panic(pos, 3.0)
 	_scan = 0.0
+
+var _v6_blobs: MultiMeshInstance3D
+
+func v6_10_refresh() -> void:
+	_v6_blobs = Life.blobs(self, _npcs.size())
+
+func _v6_shadows(cp: Vector3, has_cam: bool) -> void:
+	for i in _npcs.size():
+		var n: Pedestrian = _npcs[i]
+		var size_xz: Vector2 = Vector2.ZERO
+		if has_cam and n.visible and not n.is_destroyed and n.position.distance_squared_to(cp) < 3600.0:
+			size_xz = Vector2(1.5, 2.8) if n.npc_role == ROLE_CAMEL else Vector2(0.85, 0.85)
+		Life.put(_v6_blobs, i, n.position + Vector3(0.0, 0.05, 0.0), size_xz, n.rotation.y)
 
 func reset_all() -> void:
 	for n in _npcs:

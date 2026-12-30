@@ -2,6 +2,7 @@ class_name WildlifeFishManager
 extends Node3D
 
 const Kit = preload("res://scripts/entities/vehicle_actor.gd")
+const Life = preload("res://scripts/visuals/v6_10_life.gd")
 const LAYOUT_PATH := "res://scripts/world/biome_layout.gd"
 const TERRAIN_PATH := "res://scripts/world/terrain_chunk_builder.gd"
 const FAR_DISTANCE := 240.0
@@ -214,6 +215,7 @@ class Beast extends Animal:
 	var run_v := 8.0
 	var phase := 0.0
 	var far := false
+	var near_pov := false
 	var lod_acc := 0.0
 	var ground_t := 0.0
 	var ground_y := 0.0
@@ -235,7 +237,7 @@ class Beast extends Animal:
 			"tiger": _predator("tiger", Color(0.95, 0.47, 0.05), 1.35, 120)
 			"wolf": _predator("wolf", Color(0.5, 0.52, 0.55), 1.15, 90)
 			"boar": _hoofed("boar", Color(0.22, 0.17, 0.14), 0.55, 70)
-			_: _hoofed("deer", Color(0.55, 0.34, 0.17), 0.95, 80)
+			_: _hoofed("deer", Color(0.66, 0.39, 0.18), 0.95, 80)
 
 	func _finish(size: Vector3, s: float) -> void:
 		model.scale = Vector3.ONE * s
@@ -398,6 +400,9 @@ class Beast extends Animal:
 				body.append([Vector3(sx * 1.8, head_y + 0.45, -0.75), Vector3(0.06, 0.55, 0.06), Color(0.85, 0.78, 0.62), Vector3(0, 0, -sx * 2.0)])
 			else:
 				body.append([Vector3(sx, head_y - 0.12, -1.1), Vector3(0.05, 0.05, 0.2), Color.IVORY])
+		if id == "deer":
+			body.append([Vector3(0, h - 0.06, 0), Vector3(0.5, 0.14, 1.1), c.lightened(0.45)])
+			body.append([Vector3(0, h + 0.28, 0.67), Vector3(0.36, 0.36, 0.08), Color(0.95, 0.90, 0.80)])
 		Mesher.attach(model, id + "_body", body, true)
 		_legs(id, 0.2, 0.45, h, 0.14, c.darkened(0.3))
 		_finish(Vector3(0.8, h + 0.8, 1.8), 1.2)
@@ -459,6 +464,7 @@ class Beast extends Animal:
 
 	func _animate(run: bool) -> void:
 		var amp := 0.7 if run else 0.42
+		model.rotation.z = sin(phase) * 0.035 if near_pov and segments.is_empty() else 0.0
 		for i in legs.size():
 			legs[i].rotation.x = sin(phase + (PI if i == 1 or i == 2 else 0.0)) * amp
 		if fauna_id == "rabbit":
@@ -551,6 +557,7 @@ class Fish extends Kit.Creature:
 	var swim := Vector3.ZERO
 	var tail: Node3D
 	var phase := 0.0
+	var near_pov := false
 
 	func build() -> void:
 		points = 20
@@ -715,6 +722,7 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		_schools[f.school].append(f)
 	_assign_herds()
 	_apply_view_ranges()
+	v6_10_refresh()
 
 func _apply_view_ranges() -> void:
 	for n in _animals + _fish:
@@ -817,6 +825,9 @@ func _v39_step(delta: float) -> void:
 			continue
 		if n.is_physics_processing():
 			n.set_physics_process(false)
+		if cam != null and (n is Beast or n is Fish):
+			var rel: Vector3 = n.global_position - cp
+			n.near_pov = rel.length_squared() < 2500.0 and fwd.dot(rel) > 0.0
 		if cam != null:
 			var off: Vector3 = n.global_position - cp
 			var d2 := off.length_squared()
@@ -837,6 +848,7 @@ func _v39_step(delta: float) -> void:
 				_glide_acc[n] = acc
 				continue
 		n._physics_process(delta)
+	_v6_shadows(cp, cam != null)
 
 func _physics_process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
@@ -930,6 +942,23 @@ func _boids(delta: float, drone: Node3D) -> void:
 			if absf(f.swim.x) + absf(f.swim.z) > 0.01:
 				f.rotation.y = atan2(-f.swim.x, -f.swim.z)
 			f.tail.rotation.y = sin(f.phase) * 0.6
+			f.rotation.z = sin(f.phase * 0.5) * 0.12 if f.near_pov else 0.0
+
+var _v6_blobs: MultiMeshInstance3D
+
+func v6_10_refresh() -> void:
+	_v6_blobs = Life.blobs(self, _animals.size())
+
+func _v6_shadows(cp: Vector3, has_cam: bool) -> void:
+	var sizes: Dictionary = {"elephant": Vector2(3.6, 5.0), "giraffe": Vector2(2.0, 3.0), "camel": Vector2(1.8, 3.2), "rabbit": Vector2(1.0, 1.4), "cat": Vector2(1.0, 1.8), "snake": Vector2(0.9, 4.0)}
+	for i in _animals.size():
+		if not (_animals[i] is Beast):
+			continue
+		var n: Beast = _animals[i]
+		var size_xz: Vector2 = Vector2.ZERO
+		if has_cam and n.visible and not n.is_destroyed and n.position.distance_squared_to(cp) < 4900.0:
+			size_xz = sizes.get(n.fauna_id, Vector2(1.4, 2.6))
+		Life.put(_v6_blobs, i, Vector3(n.position.x, n.ground_y, n.position.z), size_xz, n.rotation.y)
 
 func reset_all() -> void:
 	for n in _animals + _fish:

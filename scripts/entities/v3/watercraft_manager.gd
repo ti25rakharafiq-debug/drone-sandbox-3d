@@ -2,6 +2,7 @@ class_name WatercraftManager
 extends Node3D
 ## 7 sampan (sungai + tepi danau), 5 speedboat (danau), 4 feri/kargo (laut).
 
+const Life = preload("res://scripts/visuals/v6_10_life.gd")
 const FX_PATH: String = "res://scripts/combat/explosion_fx.gd"
 const LAKE_CENTER: Vector2 = Vector2(-816.0, 544.0)
 const SEA_LANES: Array[float] = [1380.0, 1520.0, 1660.0]
@@ -96,6 +97,8 @@ class Vessel extends StaticBody3D:
 		smoke.emitting = false
 		if wake != null:
 			wake.visible = true
+		for extra: Node3D in model.get_children():
+			extra.visible = true
 
 	## Dipanggil manager saat bangkai: miring dan turun perlahan, lalu respawn.
 	func tick_wreck(delta: float) -> void:
@@ -117,6 +120,8 @@ class Vessel extends StaticBody3D:
 		timer = respawn_time
 		wreck_age = 0.0
 		model.material_override = burnt_mat
+		for extra: Node3D in model.get_children():
+			extra.visible = false
 		fire.emitting = true
 		smoke.emitting = true
 		if wake != null:
@@ -166,14 +171,32 @@ func setup(world_data: Dictionary, height_fn: Callable = Callable()) -> void:
 		_spawn("sampan", i, mesh, Vector3(5.8, 1.4, 1.8), 45.0, 100, 0.7, 25.0, fx, paint, burnt)
 	for i in range(5):
 		var stripe: Color = Color("#d62828") if i % 2 == 0 else Color("#1d5fbf")
-		var boat: Vessel = _spawn("speedboat", i, _speedboat_mesh(stripe), Vector3(6.6, 1.8, 2.4), 60.0, 180, 0.9, 25.0, fx, paint, burnt)
-		boat.wake = _make_wake()
-		boat.add_child(boat.wake)
+		_spawn("speedboat", i, _speedboat_mesh(stripe), Vector3(6.6, 1.8, 2.4), 60.0, 180, 0.9, 25.0, fx, paint, burnt)
 	for i in range(4):
 		var cargo: bool = i % 2 == 1
 		var hull: Color = Color("#8c2f24") if cargo else Color("#1f4e79")
 		_spawn("ferry_cargo", i, _ferry_mesh(hull, cargo), Vector3(32.0, 6.0, 9.0), 160.0, 400, 2.2, 30.0, fx, paint, burnt)
+	v6_10_refresh()
 	_update_all(0.0, true)
+
+
+var _v6_blobs: MultiMeshInstance3D
+
+func v6_10_refresh() -> void:
+	_v6_blobs = Life.blobs(self, _vessels.size())
+
+## Oleng ombak + Fake AO, hanya untuk kapal dekat di depan kamera.
+func _v6_sway(v: Vessel, index: int, cam: Camera3D) -> void:
+	var rel: Vector3 = v.global_position - cam.global_position
+	var near: bool = rel.length_squared() < 22500.0 and rel.dot(-cam.global_transform.basis.z) > 0.0
+	var size_xz: Vector2 = Vector2.ZERO
+	var amp: float = 0.012 if v.vehicle_type == "ferry_cargo" else 0.045
+	if near:
+		v.model.rotation = Vector3(sin(_clock * 1.3 + float(index)) * amp, 0.0, sin(_clock * 0.9 + float(index) * 2.0) * amp * 0.4)
+		size_xz = Vector2(v.half_extents.x * 2.3, v.half_extents.z * 3.0)
+	else:
+		v.model.rotation = Vector3.ZERO
+	Life.put(_v6_blobs, index, v.position + Vector3(0.0, 0.07, 0.0), size_xz, v.rotation.y)
 
 
 var _rig: Node
@@ -273,6 +296,10 @@ func _spawn(kind: String, slot: int, mesh: ArrayMesh, size: Vector3, hit_points:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	v.add_child(mi)
 	v.model = mi
+	mi.add_child(Life.lamps(v.half_extents))
+	var factor: float = 2.4 if big else (1.0 if kind == "speedboat" else 0.5)
+	v.wake = Life.wake(-v.half_extents.x, factor, 260.0 if big else 160.0)
+	v.add_child(v.wake)
 
 	var box: BoxShape3D = BoxShape3D.new()
 	box.size = size
@@ -302,6 +329,7 @@ func _update_all(delta: float, snap: bool) -> void:
 		if v.is_destroyed:
 			v.visible = true
 			v.tick_wreck(delta)
+			Life.put(_v6_blobs, _vessels.find(v), v.position, Vector2.ZERO, 0.0)
 			continue
 		var step: float = delta
 		if cam != null:
@@ -350,6 +378,8 @@ func _update_all(delta: float, snap: bool) -> void:
 		pos.y += sin(_clock * 1.7 + float(i)) * 0.06
 		v.position = pos
 		v.rotation.y = yaw
+		if cam != null:
+			_v6_sway(v, _vessels.find(v), cam)
 
 
 func _river_x(z: float) -> float:
@@ -508,6 +538,9 @@ func _sampan_mesh(wood: Color, roofed: bool) -> ArrayMesh:
 		_box_part(Vector3(0.3, 0.6, 0.4), Vector3(0.2, 0.85, 0.0), Color("#2f6f8f")),
 		_box_part(Vector3(0.3, 0.3, 0.3), Vector3(0.2, 1.3, 0.0), Color("#c58c65")),
 	]
+	for side: float in [-0.81, 0.81]:
+		parts.append(_box_part(Vector3(4.2, 0.09, 0.04), Vector3(-0.4, 0.42, side), wood.lightened(0.28)))
+		parts.append(_box_part(Vector3(4.2, 0.09, 0.04), Vector3(-0.4, 0.18, side), Color("#7a2e22")))
 	if roofed:
 		for z: float in [-0.65, 0.65]:
 			parts.append(_box_part(Vector3(0.08, 1.1, 0.08), Vector3(-1.7, 1.1, z), dark))
@@ -543,6 +576,7 @@ func _ferry_mesh(hull: Color, cargo: bool) -> ArrayMesh:
 		_cyl_part(0.7, 3.2, Vector3(-13.0, 9.0, 0.0), Color("#c0392b")),
 		_cyl_part(0.72, 0.6, Vector3(-13.0, 10.4, 0.0), Color("#222222")),
 	]
+	parts.append(_box_part(Vector3(26.1, 0.5, 9.1), Vector3(-3.0, 0.3, 0.0), Color("#3a1c18")))
 	if cargo:
 		var colors: Array[Color] = [Color("#d1495b"), Color("#2e86ab"), Color("#edae49"), Color("#3c8d5a")]
 		for i in range(4):
